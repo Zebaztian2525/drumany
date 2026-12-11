@@ -67,8 +67,6 @@ const PANEL_RADIUS: u8 = 6;
 const PANEL_TITLE_FONT_SIZE: f32 = 12.0;
 /// The EN / SV buttons in the top right corner.
 const LANGUAGE_BUTTON_WIDTH: f32 = 24.0;
-/// Between the Undo / Redo buttons and the language buttons.
-const HISTORY_BUTTONS_GAP: f32 = 12.0;
 const LANGUAGE_BUTTON_HEIGHT: f32 = 15.0;
 /// The bold font family of the panel titles (Open Sans Bold, see `assets/fonts`).
 const BOLD: &str = "bold";
@@ -228,15 +226,7 @@ pub(crate) fn draw_editor(
 
     editor_ui.patterns.follow(&params.pattern);
     let patterns = panel(ui, pattern_panel, s, t().pattern_panel);
-    let languages_left = language_buttons(ui, pattern_panel, s);
-    history_buttons(
-        ui,
-        pattern_panel,
-        s,
-        languages_left,
-        &params.pattern,
-        &mut editor_ui.history,
-    );
+    language_buttons(ui, pattern_panel, s);
     // (The A–H control notes go under the buttons, in the room below them.)
     pattern_bar::draw(
         ui,
@@ -245,6 +235,7 @@ pub(crate) fn draw_editor(
         &params.pattern,
         playhead.is_some(),
         &mut editor_ui.patterns,
+        &mut editor_ui.history,
     );
 
     // MIDI import on the left, MIDI control on the right.
@@ -329,10 +320,9 @@ fn shortcuts(ui: &egui::Ui, pattern: &crate::pattern::Pattern, history: &mut His
 
 /// "EN" and "SV" in the top right corner (the right end of `panel`'s title strip): the language,
 /// for every Drumany. The one in use is lit.
-fn language_buttons(ui: &egui::Ui, panel: Rect, s: f32) -> f32 {
+fn language_buttons(ui: &egui::Ui, panel: Rect, s: f32) {
     let (width, height) = (LANGUAGE_BUTTON_WIDTH * s, LANGUAGE_BUTTON_HEIGHT * s);
-    let left = panel.right() - PANEL_PADDING * s - 2.0 * width - BUTTON_GAP * s;
-    let mut x = left;
+    let mut x = panel.right() - PANEL_PADDING * s - 2.0 * width - BUTTON_GAP * s;
     let y = panel.top() + (PANEL_HEADER * s - height) / 2.0;
     for lang in Lang::ALL {
         let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
@@ -350,58 +340,6 @@ fn language_buttons(ui: &egui::Ui, panel: Rect, s: f32) -> f32 {
         ui.interact(rect, Id::new(("language-tip", lang.code())), Sense::hover())
             .on_hover_text(t().language_tooltip);
         x += width + BUTTON_GAP * s;
-    }
-    left
-}
-
-/// Undo and Redo, as curved arrows, in the PATTERN panel's title strip left of the language
-/// buttons (whose left edge is `right`): dimmed when there is nothing to undo or redo, the
-/// tooltip says what.
-fn history_buttons(
-    ui: &egui::Ui,
-    panel: Rect,
-    s: f32,
-    right: f32,
-    pattern: &crate::pattern::Pattern,
-    history: &mut History,
-) {
-    let size = Vec2::new(LANGUAGE_BUTTON_WIDTH, LANGUAGE_BUTTON_HEIGHT) * s;
-    let y = panel.top() + (PANEL_HEADER * s - size.y) / 2.0;
-    let redo_rect =
-        Rect::from_min_size(Pos2::new(right - HISTORY_BUTTONS_GAP * s - size.x, y), size);
-    let undo_rect = redo_rect.translate(Vec2::new(-(size.x + BUTTON_GAP * s), 0.0));
-    let undo_label = history.undo_label().map(str::to_owned);
-    let redo_label = history.redo_label().map(str::to_owned);
-    let buttons = [
-        (
-            false,
-            undo_rect,
-            undo_label,
-            t().undo_tooltip,
-            t().nothing_to_undo,
-        ),
-        (
-            true,
-            redo_rect,
-            redo_label,
-            t().redo_tooltip,
-            t().nothing_to_redo,
-        ),
-    ];
-    for (redo, rect, label, tooltip, nothing) in buttons {
-        let id = if redo { "history-redo" } else { "history-undo" };
-        let enabled = label.is_some();
-        let tip = label.as_deref().map_or_else(|| nothing.to_owned(), tooltip);
-        let response =
-            crate::widgets::arrow_button(ui, s, id, rect, redo, enabled).on_hover_text(tip);
-        if enabled && response.clicked() {
-            if redo {
-                history.redo(pattern);
-            } else {
-                history.undo(pattern);
-            }
-            history.rebase(pattern);
-        }
     }
 }
 
@@ -1372,7 +1310,7 @@ mod tests {
     /// and the first and last two in Swedish (`-sv`). For looking at, not checking: run with
     /// `--ignored`.
     /// The Undo and Redo arrows, 8 times their size at the start size: usable (top) and dimmed
-    /// (bottom), beside EN / SV at the same scale; then the title strip at 1:1. In
+    /// (bottom), beside EN / SV at the same scale; then the PATTERN bar at 1:1. In
     /// `target/preview/history-icons.ppm`. Run with `--ignored`.
     #[test]
     #[ignore]
@@ -1424,13 +1362,21 @@ mod tests {
                         );
                     }
                 }
-                // At 1:1, in a title strip as in the window.
-                let strip = Rect::from_min_size(
+                // At 1:1, in the PATTERN bar as in the window.
+                let bar = Rect::from_min_size(
                     Pos2::new(0.0, height as f32 - 50.0),
-                    Vec2::new(width as f32, PANEL_HEADER),
+                    Vec2::new(width as f32, TOOLBAR_HEIGHT),
                 );
-                let right = language_buttons(ui, strip, 1.0);
-                history_buttons(ui, strip, 1.0, right, &params.pattern, &mut history);
+                let mut patterns = PatternBarUi::new(&params.pattern);
+                crate::pattern_bar::draw(
+                    ui,
+                    bar,
+                    1.0,
+                    &params.pattern,
+                    false,
+                    &mut patterns,
+                    &mut history,
+                );
             },
         );
     }

@@ -13,6 +13,7 @@
 //! [`draw_midi_settings`] draws the MIDI control settings, right-aligned in the import row.
 
 use crate::editor::{corner_radius, BUTTON_FONT_SIZE};
+use crate::history::History;
 use crate::i18n::t;
 use crate::midi_control::{Quantize, MAX_BASE_NOTE};
 use crate::pattern::{note_name, Pattern, MAX_BARS, NUM_PATTERNS, NUM_STEPS, PATTERN_NAMES};
@@ -32,9 +33,12 @@ const RATE_LABEL_GAP: f32 = 2.5;
 /// The letter never goes nearer the button's left edge than this.
 const LETTER_MIN_INSET: f32 = 2.0;
 const GAP: f32 = 4.0;
-const GROUP_GAP: f32 = 16.0;
+const GROUP_GAP: f32 = 12.0;
 /// Text buttons get this much room on each side of their text.
-const BUTTON_PADDING: f32 = 10.0;
+const BUTTON_PADDING: f32 = 6.0;
+/// The Undo / Redo arrow buttons' width, and the room between them and Copy.
+const ARROW_BUTTON_WIDTH: f32 = 26.0;
+const HISTORY_GAP: f32 = 10.0;
 const FRAME_WIDTH: f32 = 1.5;
 /// The playing pattern's mark: a bar at the bottom of its button.
 const PLAYING_MARK_HEIGHT: f32 = 3.0;
@@ -98,6 +102,7 @@ pub fn draw(
     pattern: &Pattern,
     running: bool,
     bar: &mut PatternBarUi,
+    history: &mut History,
 ) {
     let h = rect.height();
     let playing = pattern.playing();
@@ -323,7 +328,7 @@ pub fn draw(
         }
     }
 
-    // Copy / Paste / Clear, from the right.
+    // Undo / Redo, Copy / Paste / Clear, from the right.
     let mut right = rect.right();
     let mut right_button = |text: &str| {
         let width = text_width(ui, s, text) + 2.0 * BUTTON_PADDING * s;
@@ -337,6 +342,11 @@ pub fn draw(
     let clear = right_button(t().clear);
     let paste = right_button(t().paste);
     let copy = right_button(t().copy);
+    right -= (HISTORY_GAP - GAP) * s;
+    let arrow = Vec2::new(ARROW_BUTTON_WIDTH * s, h);
+    let redo = Rect::from_min_size(Pos2::new(right - arrow.x, rect.top()), arrow);
+    let undo = redo.translate(Vec2::new(-(arrow.x + GAP * s), 0.0));
+    history_buttons(ui, s, undo, redo, pattern, history);
     if text_button(ui, s, "pattern-copy", copy, t().copy, false, true) {
         bar.clipboard = Some(slot.snapshot());
     }
@@ -476,6 +486,53 @@ pub fn draw_midi_settings(ui: &egui::Ui, rect: Rect, s: f32, pattern: &Pattern) 
         pattern.set_midi_thru(!thru);
     }
     left
+}
+
+/// Undo and Redo as curved arrows: dimmed when there is nothing to undo or redo, the tooltip says
+/// what.
+fn history_buttons(
+    ui: &egui::Ui,
+    s: f32,
+    undo_rect: Rect,
+    redo_rect: Rect,
+    pattern: &Pattern,
+    history: &mut History,
+) {
+    let undo_label = history.undo_label().map(str::to_owned);
+    let redo_label = history.redo_label().map(str::to_owned);
+    let buttons = [
+        (
+            false,
+            undo_rect,
+            undo_label,
+            t().undo_tooltip,
+            t().nothing_to_undo,
+        ),
+        (
+            true,
+            redo_rect,
+            redo_label,
+            t().redo_tooltip,
+            t().nothing_to_redo,
+        ),
+    ];
+    for (redo, rect, label, tooltip, nothing) in buttons {
+        let id = if redo { "history-redo" } else { "history-undo" };
+        let enabled = label.is_some();
+        let tip = label.as_deref().map_or_else(|| nothing.to_owned(), tooltip);
+        let response =
+            crate::widgets::arrow_button(ui, s, id, rect, redo, enabled).on_hover_text(tip);
+        // For the layout test: the arrows take room like a button.
+        crate::widgets::log_text(if redo { "Redo" } else { "Undo" }, rect, rect, true);
+        if enabled && response.clicked() {
+            if redo {
+                history.redo(pattern);
+            } else {
+                history.undo(pattern);
+            }
+            history.rebase(pattern);
+        }
+    }
 }
 
 /// Test log: each pattern letter drawn next to a Rate label, and the label.

@@ -135,9 +135,6 @@ files:
 - Windows: `%APPDATA%\drumany\config.json`
 - macOS: `~/Library/Application Support/drumany/config.json`
 
-Next to them, the curved arrows **Undo** (↶) and **Redo** (↷) step back and forth through your changes (see [Undo and
-Redo](#undo-and-redo)).
-
 ### PATTERN
 
 ![The PATTERN panel](images/pattern.png)
@@ -155,6 +152,8 @@ From left to right:
   chain at all (see [Auto-Advance](#auto-advance-and-the-chain)).
 - **Auto-Advance**: play the chain of patterns automatically.
 - **Follow playback**: when the playing pattern changes, show it.
+- **Undo** and **Redo**, the two curved arrows (↶ ↷): step back and forth through your changes
+  (see [Undo and Redo](#undo-and-redo)).
 - **Copy**, **Paste**, **Clear**: for the shown pattern (see [Copy, Paste and
   Clear](#copy-paste-and-clear)).
 
@@ -200,7 +199,7 @@ Nine knobs that shape how the pattern is played. They are ordinary Bitwig parame
 
 ### Undo and Redo
 
-**Undo** and **Redo**, the two curved arrows (↶ ↷) at the top right of the PATTERN panel, take back and bring back what you
+**Undo** and **Redo**, the two curved arrows (↶ ↷) just before Copy in the PATTERN panel, take back and bring back what you
 changed in the window, one step at a time, up to 100 steps:
 
 - steps, accents (in a row and in the Accent lane), ratchets and velocities;
@@ -473,7 +472,7 @@ Makes the rows mirror the kit, keeping your beat:
 The rows are then sorted by note, the red rows after them and the empty ones last. Steps move with their rows in all patterns.
 
 The status line tells you what happened ("From track: Drums – 9 matched, 3 new from kit");
-hover over it for the full list. **Undo** (top right of the PATTERN panel) puts everything back
+hover over it for the full list. **Undo** (the ↶ arrow before Copy in the PATTERN panel) puts everything back
 as it was.
 
 ### The kit's name is left out
