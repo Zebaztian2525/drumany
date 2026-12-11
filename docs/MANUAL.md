@@ -135,6 +135,14 @@ files:
 - Windows: `%APPDATA%\drumany\config.json`
 - macOS: `~/Library/Application Support/drumany/config.json`
 
+The **?** button left of EN / SV turns help tips on (lit, the default) and off. Help tips
+explain how something is used: clicking and dragging in the grid, Note, Acc, L, M, S and V, the
+knobs, Match by name, the MIDI settings and so on. They show after the mouse has rested on
+something for a moment, so they don't pop up while you move across the grid. Tooltips that show
+information (a whole row name that is cut short, the details of a status line, what Undo and
+Redo will do, a pattern's own Rate) are always shown. Like the language, the choice applies to
+every Drumany and is kept in the settings file.
+
 ### PATTERN
 
 ![The PATTERN panel](images/pattern.png)
@@ -609,5 +617,6 @@ trick works with ½× for a half-time breakdown.
 | Status line | Hover | Details of the last Get/Match |
 | Undo / Redo arrows (↶ ↷) | Click | Take back / bring back the last change (hover: which) |
 | Window | Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y (⌘ on macOS) | Undo / Redo, if the window gets the keys |
+| ? | Click | Help tips on / off (for every Drumany) |
 | EN / SV | Click | Language (for every Drumany) |
 | Window corner | Drag | Resize |

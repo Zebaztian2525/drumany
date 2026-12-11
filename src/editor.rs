@@ -67,6 +67,8 @@ const PANEL_RADIUS: u8 = 6;
 const PANEL_TITLE_FONT_SIZE: f32 = 12.0;
 /// The EN / SV buttons in the top right corner.
 const LANGUAGE_BUTTON_WIDTH: f32 = 24.0;
+/// Between the "?" (help tips) button and EN.
+const HELP_BUTTON_GAP: f32 = 8.0;
 const LANGUAGE_BUTTON_HEIGHT: f32 = 15.0;
 /// The bold font family of the panel titles (Open Sans Bold, see `assets/fonts`).
 const BOLD: &str = "bold";
@@ -162,6 +164,7 @@ pub fn create(
         |ctx, _| {
             // The language every Drumany uses, from the config file.
             i18n::load();
+            crate::help::load();
             ctx.set_visuals(visuals());
             ctx.set_fonts(fonts());
         },
@@ -319,11 +322,22 @@ fn shortcuts(ui: &egui::Ui, pattern: &crate::pattern::Pattern, history: &mut His
 }
 
 /// "EN" and "SV" in the top right corner (the right end of `panel`'s title strip): the language,
-/// for every Drumany. The one in use is lit.
+/// for every Drumany. The one in use is lit. Left of them, "?": help tips on (lit) or off.
 fn language_buttons(ui: &egui::Ui, panel: Rect, s: f32) {
     let (width, height) = (LANGUAGE_BUTTON_WIDTH * s, LANGUAGE_BUTTON_HEIGHT * s);
     let mut x = panel.right() - PANEL_PADDING * s - 2.0 * width - BUTTON_GAP * s;
     let y = panel.top() + (PANEL_HEADER * s - height) / 2.0;
+    let help = Rect::from_min_size(
+        Pos2::new(x - HELP_BUTTON_GAP * s - height, y),
+        Vec2::splat(height),
+    );
+    let on = crate::help::on();
+    if crate::widgets::text_button(ui, s, "help-tips", help, "?", on, true) {
+        crate::help::set(!on);
+    }
+    // Always shown: it is how to get the help tips back.
+    ui.interact(help, Id::new("help-tips-tip"), Sense::hover())
+        .on_hover_text(t().help_tooltip);
     for lang in Lang::ALL {
         let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
         if crate::widgets::text_button(
@@ -337,8 +351,7 @@ fn language_buttons(ui: &egui::Ui, panel: Rect, s: f32) {
         ) {
             i18n::set_lang(lang);
         }
-        ui.interact(rect, Id::new(("language-tip", lang.code())), Sense::hover())
-            .on_hover_text(t().language_tooltip);
+        crate::help::tip_at(ui, rect, ("language", lang.code()), t().language_tooltip);
         x += width + BUTTON_GAP * s;
     }
 }
@@ -577,8 +590,10 @@ fn draw_grid(
     for step in 0..NUM_STEPS {
         let rect = step_rect(accent_top, step);
         // Click and drag: see `paint_by_drag`.
-        ui.interact(rect, Id::new(("accent", step)), Sense::click())
-            .on_hover_text(t().grid_tooltip);
+        crate::help::tip(
+            ui.interact(rect, Id::new(("accent", step)), Sense::click()),
+            t().grid_tooltip,
+        );
         cells.push((Lane::Accent, step, rect));
         let on = slot.is_accent(step);
         let fill = if on { ACCENT_ON } else { base_fill(step) };
@@ -619,6 +634,7 @@ fn draw_grid(
         ) {
             pattern.set_muted(row, !pattern.is_muted(row));
         }
+        crate::help::tip_at(ui, button(mute_x), ("mute", row), t().mute_tip);
         if toggle_button(
             ui,
             s,
@@ -630,6 +646,7 @@ fn draw_grid(
         ) {
             pattern.set_soloed(row, !pattern.is_soloed(row));
         }
+        crate::help::tip_at(ui, button(solo_x), ("solo", row), t().solo_tip);
         let velocity_open = editor_ui.velocity_row == Some(row);
         if toggle_button(
             ui,
@@ -642,6 +659,7 @@ fn draw_grid(
         ) {
             editor_ui.velocity_row = if velocity_open { None } else { Some(row) };
         }
+        crate::help::tip_at(ui, button(velocity_x), ("vel", row), t().velocity_tip);
         let note_rect = Rect::from_min_size(
             Pos2::new(velocity_x + button_size_max + button_gap, button_y),
             Vec2::new(NOTE_WIDTH * s, button_size),
@@ -672,7 +690,7 @@ fn draw_grid(
             if response.secondary_clicked() {
                 slot.cycle_ratchet(row, step);
             }
-            response.on_hover_text(t().grid_tooltip);
+            crate::help::tip(response, t().grid_tooltip);
             let on = slot.is_on(row, step);
             let fill = if on { STEP_ON } else { base_fill(step) };
             paint_step(ui, rect, step, fill, on, row_length, row_current);
@@ -1005,9 +1023,14 @@ fn row_name(
             focus_requested: false,
         });
     } else if blank {
-        response.on_hover_text(t().blank_row_tooltip);
+        crate::help::tip(response, t().blank_row_tooltip);
     } else if no_pad {
-        response.on_hover_text(format!("{name}\n\n{}", t().no_pad_tooltip));
+        // The name is information, what "no pad" means is help.
+        if crate::help::on() {
+            response.on_hover_text(format!("{name}\n\n{}", t().no_pad_tooltip));
+        } else {
+            response.on_hover_text(name);
+        }
     } else if cut {
         // Shortened: the whole name on hover.
         response.on_hover_text(name);
@@ -1095,7 +1118,7 @@ fn row_length_display(ui: &egui::Ui, rect: Rect, s: f32, slot: &Slot, row: usize
             TEXT
         },
     );
-    response.on_hover_text(t().row_length_tooltip);
+    crate::help::tip(response, t().row_length_tooltip);
 }
 
 /// The row's MIDI note, e.g. "D#1". Wheel or drag up/down changes it (0–127), double click returns
@@ -1111,7 +1134,7 @@ fn note_display(ui: &egui::Ui, rect: Rect, s: f32, pattern: &Pattern, row: usize
         pattern.note(row),
         |note| pattern.set_note(row, note.unwrap_or(DEFAULT_NOTES[row])),
     );
-    response.on_hover_text(t().note_tooltip);
+    crate::help::tip(response, t().note_tooltip);
 }
 
 /// The row's accent note: "–" (none) or its name. Wheel or drag sets it (from "–" it starts at
@@ -1126,7 +1149,7 @@ fn accent_note_display(ui: &egui::Ui, rect: Rect, s: f32, pattern: &Pattern, row
         pattern.note(row),
         |note| pattern.set_accent_note(row, note),
     );
-    response.on_hover_text(t().accent_note_tooltip);
+    crate::help::tip(response, t().accent_note_tooltip);
 }
 
 /// A note box: `value` ("–" when None), changed by drag (a semitone per few pixels) or wheel (a
@@ -1279,6 +1302,11 @@ fn draw_controls(
         )
     };
 
+    // Help tips: what each knob does and how knobs are used.
+    for i in 0..9 {
+        let tip = format!("{}\n\n{}", t().knob_tips[i], t().knob_use);
+        crate::help::tip_at(ui, cell(i), ("knob", i), tip);
+    }
     knob(ui, cell(0), s, "Length", &params.length, setter);
     knob(ui, cell(1), s, "Rate", &params.rate, setter);
     knob(ui, cell(2), s, "Velocity", &params.velocity_normal, setter);
@@ -1621,6 +1649,9 @@ mod tests {
             ctx.fonts(|fonts| {
                 text.chars()
                     .filter(|&c| !c.is_whitespace())
+                    // egui uses "?" as its replacement glyph when the font has no "◻", so it
+                    // reports "?" itself as missing; Open Sans has it.
+                    .filter(|&c| c != '?')
                     .filter(|c| !fonts.has_glyphs(&font, &c.to_string()))
                     .collect()
             })
@@ -1859,6 +1890,71 @@ mod tests {
                     draw_editor(ui, params, &setter, Some(3), editor_ui)
                 });
         });
+    }
+
+    /// A frame at `time` seconds with the pointer at `pos` (moved there when `moved`).
+    fn frame_at(
+        ctx: &egui::Context,
+        params: &Arc<DrumanyParams>,
+        editor_ui: &mut EditorUi,
+        pos: Pos2,
+        moved: bool,
+        time: f64,
+    ) {
+        let host = crate::preview::NoHost;
+        let setter = ParamSetter::new(&host);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(WIDTH as f32, HEIGHT as f32),
+            )),
+            events: if moved {
+                vec![egui::Event::PointerMoved(pos)]
+            } else {
+                vec![]
+            },
+            time: Some(time),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    draw_editor(ui, params, &setter, Some(3), editor_ui)
+                });
+        });
+    }
+
+    #[test]
+    fn help_tips_wait_a_while_and_the_question_mark_turns_them_off() {
+        i18n::set_lang(Lang::En);
+        let (ctx, params, mut ui) = empty_editor();
+        let none = egui::Modifiers::NONE;
+        assert!(crate::help::on(), "on by default");
+        crate::help::take_shown();
+        // Resting on a step: nothing at first, the grid's help after 0.8 s.
+        let step = cell(&ctx, Lane::Row(1), 5);
+        frame_at(&ctx, &params, &mut ui, step, true, 10.0);
+        frame_at(&ctx, &params, &mut ui, step, false, 10.5);
+        assert!(
+            crate::help::take_shown().is_empty(),
+            "not after half a second"
+        );
+        frame_at(&ctx, &params, &mut ui, step, false, 10.9);
+        assert_eq!(
+            crate::help::take_shown().last().map(String::as_str),
+            Some(t().grid_tooltip)
+        );
+
+        // "?" turns them off, and on again.
+        click(&ctx, &params, &mut ui, Id::new("help-tips"), none, none);
+        assert!(!crate::help::on());
+        crate::help::take_shown();
+        frame_at(&ctx, &params, &mut ui, step, true, 20.0);
+        frame_at(&ctx, &params, &mut ui, step, false, 22.0);
+        assert!(crate::help::take_shown().is_empty());
+        click(&ctx, &params, &mut ui, Id::new("help-tips"), none, none);
+        assert!(crate::help::on());
     }
 
     /// Click `id`'s centre: press with `press` held, release with `release` held (live state too).

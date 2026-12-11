@@ -5,7 +5,8 @@
 //! - Windows: `%APPDATA%\drumany`
 //! - macOS: `~/Library/Application Support/drumany`
 //!
-//! The last import and export folders, the language and the favorite MIDI files.
+//! The last import and export folders, the language, help tips on or off and the favorite MIDI
+//! files.
 //!
 //! GUI thread only. Reading is tolerant (a missing or broken file means defaults), and writing
 //! keeps keys it doesn't know about. Tests use a settings map in memory instead of the file.
@@ -16,6 +17,7 @@ use std::path::{Path, PathBuf};
 const LAST_IMPORT_DIR: &str = "last_import_dir";
 const LAST_EXPORT_DIR: &str = "last_export_dir";
 const LANGUAGE: &str = "language";
+const HELP_TIPS: &str = "help_tips";
 const FAVORITES: &str = "favorites";
 
 /// The user's home folder (`/` if there is none).
@@ -150,6 +152,17 @@ pub fn set_language(code: &str) {
     write(LANGUAGE, code.into());
 }
 
+/// Whether help tips are on, if saved.
+#[cfg_attr(test, allow(dead_code))]
+pub fn help_tips() -> Option<bool> {
+    read().get(HELP_TIPS).and_then(Value::as_bool)
+}
+
+#[cfg_attr(test, allow(dead_code))]
+pub fn set_help_tips(on: bool) {
+    write(HELP_TIPS, on.into());
+}
+
 /// The favorite MIDI files (full paths), in the order they were starred.
 pub fn favorites() -> Vec<PathBuf> {
     read()
@@ -181,6 +194,7 @@ mod tests {
     #[test]
     fn settings_round_trip_and_keep_each_other() {
         set_language("SV");
+        set_help_tips(false);
         let paths = [PathBuf::from("/a/b.mid"), PathBuf::from("/c/d e.mid")];
         set_favorites(&paths);
         assert_eq!(favorites(), paths);
@@ -188,6 +202,7 @@ mod tests {
         set_favorites(&[]);
         assert!(favorites().is_empty());
         assert_eq!(language().as_deref(), Some("SV"));
+        assert_eq!(help_tips(), Some(false));
     }
 
     #[test]

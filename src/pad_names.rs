@@ -134,15 +134,26 @@ pub fn draw(ui: &egui::Ui, strip: Rect, s: f32, pads: &mut PadsUi) {
     };
     let idle = pads.pending.is_none();
     let mut x = strip.left();
-    for (action, id, label) in [
-        (Action::Names, "pads-names", t().get_pad_names),
-        (Action::Match, "pads-match", t().match_by_name),
+    for (action, id, label, tip) in [
+        (
+            Action::Names,
+            "pads-names",
+            t().get_pad_names,
+            t().get_pad_names_tip,
+        ),
+        (
+            Action::Match,
+            "pads-match",
+            t().match_by_name,
+            t().match_by_name_tip,
+        ),
     ] {
         let busy = pads.pending.as_ref().is_some_and(|(a, _)| *a == action);
         let rect = button(x, label);
         if text_button(ui, s, id, rect, label, busy, idle) {
             start(action, pads);
         }
+        crate::help::tip_at(ui, rect, id, tip);
         x = rect.right() + BUTTON_GAP * s;
     }
 

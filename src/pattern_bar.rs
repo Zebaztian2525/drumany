@@ -13,6 +13,7 @@
 //! [`draw_midi_settings`] draws the MIDI control settings, right-aligned in the import row.
 
 use crate::editor::{corner_radius, BUTTON_FONT_SIZE};
+use crate::help;
 use crate::history::History;
 use crate::i18n::t;
 use crate::midi_control::{Quantize, MAX_BASE_NOTE};
@@ -255,6 +256,14 @@ pub fn draw(
         NUM_STEPS,
         &length.to_string(),
     );
+    tip_span(
+        ui,
+        rect,
+        x,
+        next_x,
+        "pattern-length",
+        t().pattern_length_tip,
+    );
     if let Some(length) = new {
         slot.set_length(length);
     }
@@ -274,6 +283,7 @@ pub fn draw(
         crate::rate::RATES,
         &rate_text(slot.rate()),
     );
+    tip_span(ui, rect, x, next_x, "pattern-rate", t().pattern_rate_tip);
     if let Some(rate) = new {
         slot.set_rate(rate.checked_sub(1).map(|r| r as i32));
     }
@@ -292,6 +302,7 @@ pub fn draw(
         MAX_BARS as usize,
         &bars.to_string(),
     );
+    tip_span(ui, rect, x, next_x, "pattern-bars", t().bars_tip);
     if let Some(bars) = new {
         slot.set_bars(bars);
     }
@@ -306,6 +317,7 @@ pub fn draw(
         slot.in_chain(),
         true,
     );
+    tip_span(ui, rect, x, next_x, "pattern-chain", t().in_chain_tip);
     if clicked {
         slot.set_in_chain(!slot.in_chain());
     }
@@ -314,13 +326,16 @@ pub fn draw(
     // Global switches.
     let (clicked, next_x) =
         sized_button(ui, s, "auto-advance", x, rect, t().auto_advance, auto, true);
+    tip_span(ui, rect, x, next_x, "auto-advance", t().auto_advance_tip);
     if clicked {
         pattern.set_auto_advance(!auto);
         pattern.queue(None);
     }
     x = next_x + GAP * s;
     let follow = pattern.follow();
-    let (clicked, _) = sized_button(ui, s, "follow", x, rect, t().follow_playback, follow, true);
+    let (clicked, next_x) =
+        sized_button(ui, s, "follow", x, rect, t().follow_playback, follow, true);
+    tip_span(ui, rect, x, next_x, "follow", t().follow_tip);
     if clicked {
         pattern.set_follow(!follow);
         if !follow {
@@ -347,6 +362,13 @@ pub fn draw(
     let redo = Rect::from_min_size(Pos2::new(right - arrow.x, rect.top()), arrow);
     let undo = redo.translate(Vec2::new(-(arrow.x + GAP * s), 0.0));
     history_buttons(ui, s, undo, redo, pattern, history);
+    for (id, button, tip) in [
+        ("copy", copy, t().copy_tip),
+        ("paste", paste, t().paste_tip),
+        ("clear", clear, t().clear_tip),
+    ] {
+        help::tip_at(ui, button, id, tip);
+    }
     if text_button(ui, s, "pattern-copy", copy, t().copy, false, true) {
         bar.clipboard = Some(slot.snapshot());
     }
@@ -435,6 +457,7 @@ pub fn draw_midi_settings(ui: &egui::Ui, rect: Rect, s: f32, pattern: &Pattern) 
         control,
         true,
     );
+    tip_span(ui, rect, x, next, "midi-control", t().midi_control_tip);
     if clicked {
         pattern.set_midi_control(!control);
     }
@@ -444,6 +467,12 @@ pub fn draw_midi_settings(ui: &egui::Ui, rect: Rect, s: f32, pattern: &Pattern) 
     for (i, label) in modes.iter().enumerate() {
         let is_latch = i == 1;
         let (clicked, next) = sized_button(ui, s, label, x, rect, label, latch == is_latch, true);
+        let tip = if is_latch {
+            t().latch_tip
+        } else {
+            t().gate_tip
+        };
+        tip_span(ui, rect, x, next, label, tip);
         if clicked {
             pattern.set_midi_latch(is_latch);
         }
@@ -454,6 +483,7 @@ pub fn draw_midi_settings(ui: &egui::Ui, rect: Rect, s: f32, pattern: &Pattern) 
     let quantize = pattern.midi_quantize();
     for q in Quantize::ALL {
         let (clicked, next) = sized_button(ui, s, q.key(), x, rect, q.label(), quantize == q, true);
+        tip_span(ui, rect, x, next, q.key(), t().quantize_tip);
         if clicked {
             pattern.set_midi_quantize(q);
         }
@@ -475,17 +505,25 @@ pub fn draw_midi_settings(ui: &egui::Ui, rect: Rect, s: f32, pattern: &Pattern) 
         MAX_BASE_NOTE as usize,
         &note_name(base as u8),
     );
+    tip_span(ui, rect, x, next, "midi-base-note", t().base_note_tip);
     if let Some(note) = new {
         pattern.set_midi_base_note(note as u8);
     }
     x = next + GROUP_GAP * s;
 
     let thru = pattern.midi_thru();
-    let (clicked, _) = sized_button(ui, s, "midi-thru", x, rect, t().pass_through, thru, true);
+    let (clicked, next) = sized_button(ui, s, "midi-thru", x, rect, t().pass_through, thru, true);
+    tip_span(ui, rect, x, next, "midi-thru", t().pass_through_tip);
     if clicked {
         pattern.set_midi_thru(!thru);
     }
     left
+}
+
+/// A help tip over what was drawn from `x` to `right` in the bar `rect`.
+fn tip_span(ui: &egui::Ui, rect: Rect, x: f32, right: f32, id: &str, text: &str) {
+    let span = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(right, rect.bottom()));
+    help::tip_at(ui, span, id, text);
 }
 
 /// Undo and Redo as curved arrows: dimmed when there is nothing to undo or redo, the tooltip says

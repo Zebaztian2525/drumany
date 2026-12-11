@@ -500,6 +500,7 @@ pub fn draw_toolbar(ui: &egui::Ui, rect: Rect, s: f32, shown: usize, import: &mu
         };
         import.export = None;
     }
+    crate::help::tip_at(ui, button(x, IMPORT_BUTTON_WIDTH), "import", t().import_tip);
     x += (IMPORT_BUTTON_WIDTH + 6.0) * s;
     if text_button(
         ui,
@@ -516,6 +517,7 @@ pub fn draw_toolbar(ui: &egui::Ui, rect: Rect, s: f32, shown: usize, import: &mu
         };
         import.browser = None;
     }
+    crate::help::tip_at(ui, button(x, IMPORT_BUTTON_WIDTH), "export", t().export_tip);
     x += (IMPORT_BUTTON_WIDTH + 6.0) * s;
 
     if let Some(status) = &import.status {
@@ -690,8 +692,10 @@ pub fn draw_panel(
                             color,
                         );
                         if exists {
-                            let star = star_toggle(ui, s, ("favorite", path), trailing, true)
-                                .on_hover_text(t().favorite_remove);
+                            let star = crate::help::tip(
+                                star_toggle(ui, s, ("favorite", path), trailing, true),
+                                t().favorite_remove,
+                            );
                             if star.clicked() {
                                 toggle = Some(path.clone());
                             }
@@ -745,9 +749,11 @@ pub fn draw_panel(
                             } else {
                                 t().favorite_add
                             };
-                            let star = star_toggle(ui, s, ("favorite", &path), trailing, on)
-                                .on_hover_text(tip)
-                                .clicked();
+                            let star = crate::help::tip(
+                                star_toggle(ui, s, ("favorite", &path), trailing, on),
+                                tip,
+                            )
+                            .clicked();
                             if star {
                                 toggle = Some(path.clone());
                             } else if response.clicked() {
@@ -950,8 +956,7 @@ pub fn draw_panel(
                     ) {
                         import.match_kit = !import.match_kit;
                     }
-                    ui.interact(match_rect, Id::new("import-match-kit"), Sense::hover())
-                        .on_hover_text(t().match_kit_tooltip);
+                    crate::help::tip_at(ui, match_rect, "import-match-kit", t().match_kit_tooltip);
                     y += control_h + 12.0 * s;
                     selected.range = range.clamped(bars);
                     let key = (mode, selected.range, import.distribute, shown);
