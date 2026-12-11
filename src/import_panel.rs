@@ -8,11 +8,12 @@
 
 use crate::config;
 use crate::editor::{corner_radius, BACKGROUND, BUTTON_FONT_SIZE, FONT_SIZE, STEP_OFF, TEXT};
+use crate::export_panel::{ExportDialog, Outcome};
 use crate::i18n::t;
 use crate::kit::Rows;
 use crate::midi_import::{self, guess_mode, BarRange, Imported, MidiFile, Mode};
 use crate::pattern::{NUM_PATTERNS, PATTERN_NAMES};
-use crate::widgets::{text_button, DIM_TEXT};
+use crate::widgets::{star_toggle, text_button, text_width, DIM_TEXT};
 use crate::DrumanyParams;
 use nih_plug_egui::egui::{
     self, Align2, Color32, FontId, Id, Key, Pos2, Rect, Sense, UiBuilder, Vec2,
@@ -31,6 +32,8 @@ const RANGE_LABEL_WIDTH: f32 = 100.0;
 const RANGE_VALUE_WIDTH: f32 = 56.0;
 const DISTRIBUTE_BUTTON_WIDTH: f32 = 150.0;
 const PANEL_PADDING: f32 = 12.0;
+/// Room on each side of the "Favorites" text in its button.
+const FAVORITES_BUTTON_PADDING: f32 = 10.0;
 const SIDE_WIDTH: f32 = 320.0;
 const LIST_ROW_HEIGHT: f32 = 20.0;
 const MODE_BUTTON_HEIGHT: f32 = 22.0;
@@ -51,8 +54,10 @@ pub struct ImportUi {
     pub match_kit: bool,
     /// An import just happened (the editor starts the match to the kit).
     imported: bool,
-    /// What the last import (or undo) did, shown next to the buttons.
+    /// What the last import, undo or export did, shown next to the buttons.
     status: Option<String>,
+    /// The export dialog, when open (never together with the import browser).
+    pub export: Option<ExportDialog>,
 }
 
 impl Default for ImportUi {
@@ -65,6 +70,7 @@ impl Default for ImportUi {
             match_kit: true,
             imported: false,
             status: None,
+            export: None,
         }
     }
 }
@@ -72,6 +78,18 @@ impl Default for ImportUi {
 impl ImportUi {
     pub fn is_open(&self) -> bool {
         self.browser.is_some()
+    }
+
+    /// Tell the toolbar what the export dialog did.
+    pub fn export_done(&mut self, outcome: Outcome) {
+        match outcome {
+            Outcome::Open => {}
+            Outcome::Closed => self.export = None,
+            Outcome::Exported(name) => {
+                self.export = None;
+                self.status = Some((t().exported)(&name));
+            }
+        }
     }
 
     /// Tests: the panel open on a 4-bar file in 3/4 with the longest texts (Auto's guess,
@@ -103,6 +121,8 @@ impl ImportUi {
                 })
                 .collect(),
             list_error: None,
+            favorites: Vec::new(),
+            show_favorites: false,
             selected: Some(Selected {
                 path: PathBuf::from("a long file name.mid"),
                 file: Ok(file),
@@ -157,6 +177,8 @@ impl ImportUi {
             })
             .collect(),
             list_error: None,
+            favorites: Vec::new(),
+            show_favorites: false,
             selected: Some(Selected {
                 path: PathBuf::from("funk-groove-01.mid"),
                 file: Ok(file),
@@ -165,6 +187,38 @@ impl ImportUi {
                 preview: None,
             }),
         });
+    }
+
+    /// Tests: the browser showing the favorites: one file that exists, one that is gone.
+    #[cfg(test)]
+    pub fn open_favorites_for_test(&mut self) {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/midi/gm-1bar.mid");
+        self.browser = Some(Browser {
+            favorites: vec![
+                here,
+                PathBuf::from("/Music/Drum loops/Old/a groove that was moved away.mid"),
+            ],
+            show_favorites: true,
+            ..Browser::empty()
+        });
+    }
+
+    /// The manual's picture: three favorites from two folders, one of them moved away, the first
+    /// one previewed.
+    #[cfg(test)]
+    pub fn open_favorites_example_for_test(&mut self) {
+        self.open_example_for_test();
+        let browser = self.browser.as_mut().expect("just opened");
+        let example = PathBuf::from("/Music/Drum loops/funk-groove-01.mid");
+        browser.selected.as_mut().expect("an example").path = example.clone();
+        let shuffle = PathBuf::from("/Music/Drum loops/Breaks/half-time shuffle.mid");
+        PRETEND_EXISTING.with(|files| *files.borrow_mut() = vec![example.clone(), shuffle.clone()]);
+        browser.favorites = vec![
+            example,
+            shuffle,
+            PathBuf::from("/Music/Old loops/a groove that was moved away.mid"),
+        ];
+        browser.show_favorites = true;
     }
 
     /// Tests: close the panel (the toolbar keeps "Undo import" and the status).
@@ -184,11 +238,44 @@ struct Browser {
     entries: Vec<Entry>,
     list_error: Option<String>,
     selected: Option<Selected>,
+    /// The favorite files (full paths, from the config file), in the order they were starred.
+    favorites: Vec<PathBuf>,
+    /// The list shows the favorites from every folder instead of `dir`.
+    show_favorites: bool,
 }
 
-struct Entry {
-    name: String,
-    is_dir: bool,
+/// A folder or .mid file in a folder list.
+pub(crate) struct Entry {
+    pub name: String,
+    pub is_dir: bool,
+}
+
+/// The folders and .mid files in `dir` (not hidden ones), folders first, by name.
+pub(crate) fn list_dir(dir: &Path) -> Result<Vec<Entry>, String> {
+    let read = std::fs::read_dir(dir).map_err(|e| (t().could_not_read_folder)(&e.to_string()))?;
+    let mut entries = Vec::new();
+    for entry in read.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        // Follows symlinks, so a link to a folder is a folder.
+        let path = entry.path();
+        if path.is_dir() {
+            entries.push(Entry { name, is_dir: true });
+        } else if is_midi_file(&path) {
+            entries.push(Entry {
+                name,
+                is_dir: false,
+            });
+        }
+    }
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    Ok(entries)
 }
 
 struct Selected {
@@ -239,7 +326,7 @@ fn pattern_span(first: usize, count: usize) -> String {
     }
 }
 
-fn file_name(path: &Path) -> String {
+pub(crate) fn file_name(path: &Path) -> String {
     path.file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
 }
@@ -256,53 +343,90 @@ fn read_file(path: &Path) -> Result<Vec<u8>, String> {
 
 impl Browser {
     fn open(dir: PathBuf) -> Self {
-        let mut browser = Self {
+        let mut browser = Self::empty();
+        browser.favorites = config::favorites();
+        browser.go_to(dir);
+        browser
+    }
+
+    fn empty() -> Self {
+        Self {
             dir: PathBuf::new(),
             entries: Vec::new(),
             list_error: None,
             selected: None,
-        };
-        browser.go_to(dir);
-        browser
+            favorites: Vec::new(),
+            show_favorites: false,
+        }
+    }
+
+    fn is_favorite(&self, path: &Path) -> bool {
+        self.favorites.iter().any(|favorite| favorite == path)
+    }
+
+    /// Star or unstar `path`, and save the favorites.
+    fn toggle_favorite(&mut self, path: &Path) {
+        if self.is_favorite(path) {
+            self.favorites.retain(|favorite| favorite != path);
+        } else {
+            self.favorites.push(path.to_path_buf());
+        }
+        config::set_favorites(&self.favorites);
+    }
+
+    /// The favorites as shown: by file name, then folder.
+    fn sorted_favorites(&self) -> Vec<PathBuf> {
+        let mut favorites = self.favorites.clone();
+        favorites.sort_by_key(|path| (file_name(path).to_lowercase(), path.clone()));
+        favorites
     }
 
     /// Show `dir` (re-read from disk) and remember it as the last used folder.
     fn go_to(&mut self, dir: PathBuf) {
         self.selected = None;
-        self.entries.clear();
         self.list_error = None;
-        match std::fs::read_dir(&dir) {
-            Ok(read) => {
-                for entry in read.flatten() {
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    if name.starts_with('.') {
-                        continue;
-                    }
-                    // Follows symlinks, so a link to a folder is a folder.
-                    let path = entry.path();
-                    if path.is_dir() {
-                        self.entries.push(Entry { name, is_dir: true });
-                    } else if is_midi_file(&path) {
-                        self.entries.push(Entry {
-                            name,
-                            is_dir: false,
-                        });
-                    }
-                }
-                self.entries.sort_by(|a, b| {
-                    b.is_dir
-                        .cmp(&a.is_dir)
-                        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                });
+        match list_dir(&dir) {
+            Ok(entries) => {
+                self.entries = entries;
                 config::set_last_import_dir(&dir);
             }
-            Err(e) => self.list_error = Some((t().could_not_read_folder)(&e.to_string())),
+            Err(error) => {
+                self.entries.clear();
+                self.list_error = Some(error);
+            }
         }
         self.dir = dir;
     }
 }
 
-fn is_midi_file(path: &Path) -> bool {
+/// Is `path` (still) a file?
+fn file_exists(path: &Path) -> bool {
+    #[cfg(test)]
+    if PRETEND_EXISTING.with(|files| files.borrow().iter().any(|file| file == path)) {
+        return true;
+    }
+    path.is_file()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: made-up files that count as there (for the manual's picture).
+    static PRETEND_EXISTING: std::cell::RefCell<Vec<PathBuf>> = const {
+        std::cell::RefCell::new(Vec::new())
+    };
+}
+
+/// A folder for showing: under the home folder as "~/…".
+fn short_dir(dir: &Path) -> String {
+    match dir.strip_prefix(config::home_dir()) {
+        Ok(rest) if !rest.as_os_str().is_empty() => {
+            format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display())
+        }
+        _ => dir.display().to_string(),
+    }
+}
+
+pub(crate) fn is_midi_file(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("mid") || ext.eq_ignore_ascii_case("midi"))
@@ -318,13 +442,14 @@ fn paragraph(ui: &egui::Ui, pos: Pos2, width: f32, s: f32, text: String, color: 
     bottom
 }
 
-/// "Import", "Undo import" and the last import's summary. Returns true when the import was
-/// undone.
+/// "Import", "Export", "Undo import" and what the last of them did. Returns true when the
+/// import was undone.
 pub fn draw_toolbar(
     ui: &egui::Ui,
     rect: Rect,
     s: f32,
     params: &DrumanyParams,
+    shown: usize,
     import: &mut ImportUi,
 ) -> bool {
     let mut undone = false;
@@ -350,6 +475,23 @@ pub fn draw_toolbar(
                 config::last_import_dir().unwrap_or_else(config::home_dir),
             )),
         };
+        import.export = None;
+    }
+    x += (IMPORT_BUTTON_WIDTH + 6.0) * s;
+    if text_button(
+        ui,
+        s,
+        "export",
+        button(x, IMPORT_BUTTON_WIDTH),
+        t().export,
+        import.export.is_some(),
+        true,
+    ) {
+        import.export = match import.export {
+            Some(_) => None,
+            None => Some(ExportDialog::open(shown)),
+        };
+        import.browser = None;
     }
     x += (IMPORT_BUTTON_WIDTH + 6.0) * s;
 
@@ -443,21 +585,47 @@ pub fn draw_panel(
     );
     let list_column = inner.with_max_x(side.left() - gap);
 
-    // Header: the folder.
+    // Header: the folder (or "Favorites"), and the Favorites button at its right.
     let header = list_column.with_max_y(list_column.top() + line_h);
-    ui.painter().with_clip_rect(header).text(
-        Pos2::new(header.left(), header.center().y),
+    let favorites_w = text_width(ui, s, t().favorites) + 2.0 * FAVORITES_BUTTON_PADDING * s;
+    let favorites_rect = Rect::from_min_max(
+        Pos2::new(header.right() - favorites_w, header.top()),
+        header.max,
+    );
+    if text_button(
+        ui,
+        s,
+        "import-favorites",
+        favorites_rect,
+        t().favorites,
+        browser.show_favorites,
+        true,
+    ) {
+        browser.show_favorites = !browser.show_favorites;
+    }
+    let title_area = header.with_max_x(favorites_rect.left() - 6.0 * s);
+    let title = if browser.show_favorites {
+        t().favorites_title.to_owned()
+    } else {
+        browser.dir.display().to_string()
+    };
+    let drawn = ui.painter().with_clip_rect(title_area).text(
+        Pos2::new(title_area.left(), title_area.center().y),
         Align2::LEFT_CENTER,
-        browser.dir.display().to_string(),
+        &title,
         FontId::proportional(FONT_SIZE * s),
         DIM_TEXT,
     );
+    if browser.show_favorites {
+        crate::widgets::log_text(&title, title_area, drawn, false);
+    }
 
-    // Folder list.
+    // The list: the folder's folders and .mid files, or the favorites.
     let list = list_column.with_min_y(header.bottom() + 4.0 * s);
     ui.painter().rect_filled(list, corner_radius(s), BACKGROUND);
     let mut go_to: Option<PathBuf> = None;
     let mut select: Option<PathBuf> = None;
+    let mut toggle: Option<PathBuf> = None;
     let mut import_now = false;
     ui.scope_builder(UiBuilder::new().max_rect(list.shrink(2.0 * s)), |ui| {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -465,7 +633,12 @@ pub fn draw_panel(
             .auto_shrink(false)
             .show(ui, |ui| {
                 let width = ui.available_width();
-                let row = |ui: &mut egui::Ui, text: &str, is_selected: bool, color: Color32| {
+                // One row: `text` (and dimmed `after` it), room at the right for a star.
+                let row = |ui: &mut egui::Ui,
+                           text: &str,
+                           after: Option<&str>,
+                           is_selected: bool,
+                           color: Color32| {
                     let (rect, response) =
                         ui.allocate_exact_size(Vec2::new(width, line_h), Sense::click());
                     let fill = if is_selected {
@@ -478,50 +651,127 @@ pub fn draw_panel(
                     if let Some(fill) = fill {
                         ui.painter().rect_filled(rect, corner_radius(s), fill);
                     }
-                    ui.painter().with_clip_rect(rect).text(
+                    let clip = rect.with_max_x(rect.right() - line_h - 4.0 * s);
+                    let drawn = ui.painter().with_clip_rect(clip).text(
                         Pos2::new(rect.left() + 6.0 * s, rect.center().y),
                         Align2::LEFT_CENTER,
                         text,
                         FontId::proportional(FONT_SIZE * s),
                         color,
                     );
-                    response
+                    if let Some(after) = after {
+                        ui.painter().with_clip_rect(clip).text(
+                            Pos2::new(drawn.right() + 10.0 * s, rect.center().y),
+                            Align2::LEFT_CENTER,
+                            after,
+                            FontId::proportional(BUTTON_FONT_SIZE * s),
+                            DIM_TEXT,
+                        );
+                    }
+                    let trailing =
+                        Rect::from_min_size(rect.right_top() - Vec2::new(line_h, 0.0), rect.size())
+                            .with_max_x(rect.right());
+                    (response, trailing)
+                };
+                let is_selected = |path: &Path| {
+                    browser
+                        .selected
+                        .as_ref()
+                        .is_some_and(|sel| sel.path == path)
                 };
 
-                if let Some(parent) = browser.dir.parent() {
-                    if row(ui, "..", false, TEXT).clicked() {
-                        go_to = Some(parent.to_path_buf());
+                if browser.show_favorites {
+                    let favorites = browser.sorted_favorites();
+                    for path in &favorites {
+                        let exists = file_exists(path);
+                        let folder = path.parent().map_or_else(String::new, short_dir);
+                        let color = if exists { TEXT } else { DIM_TEXT };
+                        let (response, trailing) = row(
+                            ui,
+                            &file_name(path),
+                            Some(&folder),
+                            is_selected(path),
+                            color,
+                        );
+                        if exists {
+                            let star = star_toggle(ui, s, ("favorite", path), trailing, true)
+                                .on_hover_text(t().favorite_remove);
+                            if star.clicked() {
+                                toggle = Some(path.clone());
+                            }
+                            if response.clicked() {
+                                select = Some(path.clone());
+                            }
+                            if response.double_clicked() {
+                                select = Some(path.clone());
+                                import_now = true;
+                            }
+                        } else {
+                            response.on_hover_text(t().favorite_missing);
+                            if text_button(
+                                ui,
+                                s,
+                                ("favorite-remove", path),
+                                trailing.shrink(2.0 * s),
+                                "×",
+                                false,
+                                true,
+                            ) {
+                                toggle = Some(path.clone());
+                            }
+                        }
                     }
-                }
-                if let Some(error) = &browser.list_error {
-                    row(ui, error, false, DIM_TEXT);
-                }
-                for entry in &browser.entries {
-                    let path = browser.dir.join(&entry.name);
-                    if entry.is_dir {
-                        if row(ui, &format!("{}/", entry.name), false, TEXT).clicked() {
-                            go_to = Some(path);
-                        }
-                    } else {
-                        let is_selected = browser
-                            .selected
-                            .as_ref()
-                            .is_some_and(|sel| sel.path == path);
-                        let response = row(ui, &entry.name, is_selected, TEXT);
-                        if response.clicked() {
-                            select = Some(path.clone());
-                        }
-                        if response.double_clicked() {
-                            select = Some(path);
-                            import_now = true;
+                    if favorites.is_empty() {
+                        row(ui, t().no_favorites, None, false, DIM_TEXT);
+                    }
+                } else {
+                    if let Some(parent) = browser.dir.parent() {
+                        if row(ui, "..", None, false, TEXT).0.clicked() {
+                            go_to = Some(parent.to_path_buf());
                         }
                     }
-                }
-                if browser.list_error.is_none() && browser.entries.is_empty() {
-                    row(ui, t().no_files, false, DIM_TEXT);
+                    if let Some(error) = &browser.list_error {
+                        row(ui, error, None, false, DIM_TEXT);
+                    }
+                    for entry in &browser.entries {
+                        let path = browser.dir.join(&entry.name);
+                        if entry.is_dir {
+                            let name = format!("{}/", entry.name);
+                            if row(ui, &name, None, false, TEXT).0.clicked() {
+                                go_to = Some(path);
+                            }
+                        } else {
+                            let (response, trailing) =
+                                row(ui, &entry.name, None, is_selected(&path), TEXT);
+                            let on = browser.is_favorite(&path);
+                            let tip = if on {
+                                t().favorite_remove
+                            } else {
+                                t().favorite_add
+                            };
+                            let star = star_toggle(ui, s, ("favorite", &path), trailing, on)
+                                .on_hover_text(tip)
+                                .clicked();
+                            if star {
+                                toggle = Some(path.clone());
+                            } else if response.clicked() {
+                                select = Some(path.clone());
+                            }
+                            if response.double_clicked() && !star {
+                                select = Some(path);
+                                import_now = true;
+                            }
+                        }
+                    }
+                    if browser.list_error.is_none() && browser.entries.is_empty() {
+                        row(ui, t().no_files, None, false, DIM_TEXT);
+                    }
                 }
             });
     });
+    if let Some(path) = toggle {
+        browser.toggle_favorite(&path);
+    }
     if let Some(dir) = go_to {
         browser.go_to(dir);
     }
@@ -861,13 +1111,11 @@ mod tests {
         let path = PathBuf::from("beat.mid");
         let mut import = ImportUi {
             browser: Some(Browser {
-                dir: PathBuf::new(),
-                entries: Vec::new(),
-                list_error: None,
                 selected: Some(Selected {
                     preview: Some(midi_import::build(&file, Mode::Gm, &[BarRange::default()])),
                     ..Selected::load(path)
                 }),
+                ..Browser::empty()
             }),
             ..ImportUi::default()
         };

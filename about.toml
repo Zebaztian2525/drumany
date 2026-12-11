@@ -18,8 +18,6 @@ accepted = [
     # Outside the list above, checked by hand:
     # clipboard-win, error-code (Windows clipboard): permissive, notice only in source copies.
     "BSL-1.0",
-    # egui's default fonts (epaint_default_fonts): Ubuntu-Light. Free to redistribute.
-    "Ubuntu-font-1.0",
     # unicode-ident: build time only (a proc-macro dependency), not in the plugin.
     "Unicode-3.0",
 ]

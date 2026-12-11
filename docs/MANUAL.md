@@ -12,11 +12,12 @@
 6. [Patterns A–H](#6-patterns-ah)
 7. [MIDI control](#7-midi-control)
 8. [Importing MIDI](#8-importing-midi)
-9. [Drumany Helper](#9-drumany-helper)
-10. [Groove](#10-groove)
-11. [Recipes](#11-recipes)
-12. [Tips & troubleshooting](#12-tips--troubleshooting)
-13. [Quick reference](#13-quick-reference)
+9. [Exporting MIDI](#9-exporting-midi)
+10. [Drumany Helper](#10-drumany-helper)
+11. [Groove](#11-groove)
+12. [Recipes](#12-recipes)
+13. [Tips & troubleshooting](#13-tips--troubleshooting)
+14. [Quick reference](#14-quick-reference)
 
 ---
 
@@ -123,8 +124,13 @@ Your pattern is saved with the Bitwig project, and with presets you save from th
 The window has four panels. You can resize it from its bottom-right corner; the smallest size is 800 × 520.
 
 The small **EN / SV** buttons in the top-right corner switch the language between English and
-Swedish. The choice applies to every Drumany on your computer (it is stored in
-`~/.config/drumany/config.json`, not in your project).
+Swedish. The choice applies to every Drumany on your computer. It is kept in Drumany's settings file,
+not in your project, together with the last import and export folders and your favorite MIDI
+files:
+
+- Linux: `~/.config/drumany/config.json`
+- Windows: `%APPDATA%\drumany\config.json`
+- macOS: `~/Library/Application Support/drumany/config.json`
 
 ### PATTERN
 
@@ -133,7 +139,8 @@ Swedish. The choice applies to every Drumany on your computer (it is stored in
 From left to right:
 
 - **A–H**: the eight patterns. The note under each button is the note that selects it with MIDI
-  control. A pattern with its own Rate shows it in the corner (here "2×" on B). The pattern you see has a frame. The one that plays has a small amber bar at the bottom. A pattern waiting to start blinks softly, and empty patterns are dimmed.
+  control. A pattern with its own Rate shows it in the corner (here "2" on B, for 2×; hover over
+  the button to see "Rate 2×"). The pattern you see has a frame. The one that plays has a small amber bar at the bottom. A pattern waiting to start blinks softly, and empty patterns are dimmed.
 - **Playing A**: shown when MIDI control is on, so you can tell what plays even when you look at another pattern. "Playing –" means nothing plays (Gate with no note held).
 - **Length**: how many steps the shown pattern has, 1–32.
 - **Rate**: the shown pattern's speed: **Follow** (use the Rate knob in GROOVE) or its own
@@ -151,6 +158,8 @@ From left to right:
 
 - **Import** opens the MIDI file browser (see [Importing MIDI](#8-importing-midi)). After an
   import, **Undo import** and a short summary appear next to it.
+- **Export** saves the shown pattern, or all of A–H, as a MIDI file (see [Exporting
+  MIDI](#9-exporting-midi)).
 - On the right: the MIDI control settings (see [MIDI control](#7-midi-control)).
 
 ### GRID
@@ -181,7 +190,7 @@ Row names can be up to 32 characters. A name that doesn't fit ends in "…"; hov
 
 ![The GROOVE panel](images/groove.png)
 
-Nine knobs that shape how the pattern is played. They are ordinary Bitwig parameters, so you can automate and modulate them. See [Groove](#10-groove).
+Nine knobs that shape how the pattern is played. They are ordinary Bitwig parameters, so you can automate and modulate them. See [Groove](#11-groove).
 
 ---
 
@@ -331,7 +340,7 @@ Click **Import** to open the browser. It starts in the folder you used last.
 3. **From bar** and **Bars** pick which bars of the file to take: one or two, from any bar.
 4. **Split across patterns** puts the next bars into the next patterns: with 2 bars from bar 1,
    bars 1–2 go to the shown pattern, 3–4 to the next one, and so on.
-5. **Match to kit** (on by default): afterwards, match the rows to the Drum Machine on the track selected in Bitwig, as [Match by name](#9-drumany-helper) does. This needs Drumany Helper. If
+5. **Match to kit** (on by default): afterwards, match the rows to the Drum Machine on the track selected in Bitwig, as [Match by name](#10-drumany-helper) does. This needs Drumany Helper. If
    it doesn't answer, the import simply isn't matched.
 6. Check the preview (the rows, and where each one comes from), then click **Import**.
    **Cancel** or **Escape** closes the panel.
@@ -342,9 +351,59 @@ The rows are shared by all patterns, so an import renames them for every pattern
 **Undo import** puts every row and pattern back as it was before the import (and before the
 match to the kit after it).
 
+### Favorites
+
+![Favorites](images/favorites.png)
+
+Click the star at the right of a `.mid` file to make it a favorite; click it again to take it
+away. **Favorites**, above the list, shows your favorites from every folder: the file name, then
+its folder. Click one to preview it and double-click to import, as in a folder. Click
+**Favorites** again to go back to the folder.
+
+Favorites are kept in Drumany's settings file (see [The window](#4-the-window)), so every Drumany
+on your computer has the same ones. A favorite whose file has been moved or deleted is dimmed;
+remove it with its **×**.
+
 ---
 
-## 9 Drumany Helper
+## 9 Exporting MIDI
+
+![The export panel](images/export.png)
+
+Click **Export** to save the pattern as a MIDI file, for example to use in a clip, in another
+program or as a backup. The panel opens in the folder you exported to last.
+
+1. Pick the folder on the left ("..", at the top, goes up one level). The `.mid` files already
+   there are listed; click one to use its name.
+2. Type the **File name**. ".mid" is added if you leave it out.
+3. **Patterns**: the shown pattern, or **A–H**: all eight patterns in turn, two bars each, in
+   one 16-bar file (an empty pattern gives two quiet bars).
+4. **Notes**: **As the rows** uses the rows' own notes and accent notes, as Drumany plays them
+   into the Drum Machine. **General MIDI** uses the General MIDI drum notes, chosen from the row
+   names (Kick 36, Snare 38, Closed hi-hat 42, Open hi-hat 46, Ride 51 and so on); a row whose
+   name says nothing about the drum keeps its place in the default layout (C1, C#1, D1, D#1 =
+   kick, snare, closed and open hi-hat), or its own note.
+5. **Swing**: **Baked in** moves the off-beat steps as Swing plays them; **Straight** leaves
+   every step on the grid.
+6. Click **Export** (or press Enter). If the file exists, the button says **Replace**. **Cancel**
+   or **Escape** closes the panel.
+
+The file is what Drumany plays, straight from the grid: Velocity Accent on accented steps (and
+the step's own velocity), ratchets as separate short notes, rows of their own length written out
+in full, each pattern's Rate and the Length knob. Humanize, Drift and Chaos are not included, and
+muted rows (or rows that aren't soloed) are left out. The shown pattern is exported for as many
+whole bars as it takes to play once. The file is 4/4 at 120 BPM on MIDI channel 10; programs
+that import it at another tempo keep the same bars.
+
+An exported pattern can be imported again: at Rate 1× with Swing straight, **Import** with
+**Bitwig** (or **Auto**) gives back the same steps, ratchets and velocities on the same rows, as
+long as the rows have no accent notes (those come back as rows of their own). The pattern comes
+back in whole bars, with rows of their own length written out. Import an A–H file with **Split
+across patterns** and 2 bars from bar 1.
+
+---
+
+## 10 Drumany Helper
 
 With [Drumany Helper](#the-drumany-helper-script-optional-recommended) installed, Drumany can ask
 Bitwig for the pad names of the Drum Machine on the **selected track** (the first instrument on
@@ -382,7 +441,7 @@ accented steps, that row plays the accent sample. See the [808 recipe](#808-acce
 
 ---
 
-## 10 Groove
+## 11 Groove
 
 All knobs: **drag** up/down (hold **Shift** for fine steps), **scroll** the mouse wheel, or
 **double-click** to reset.
@@ -406,7 +465,7 @@ has such a name do rows 2 and 3 get them.
 
 ---
 
-## 11 Recipes
+## 12 Recipes
 
 ### Seven-step shuffle
 
@@ -449,7 +508,7 @@ trick works with ½× for a half-time breakdown.
 
 ---
 
-## 12 Tips & troubleshooting
+## 13 Tips & troubleshooting
 
 - **After updating Drumany, restart Bitwig.** Bitwig keeps a loaded plugin in memory, so the new version only loads after a restart.
 - **A preset doesn't reload?** Bitwig doesn't load a preset again that the device is already
@@ -468,7 +527,7 @@ trick works with ½× for a half-time breakdown.
 
 ---
 
-## 13 Quick reference
+## 14 Quick reference
 
 | Where | Action | Does |
 |-------|--------|------|
@@ -495,7 +554,12 @@ trick works with ½× for a half-time breakdown.
 | Knob | Drag (Shift: fine) / scroll | Change the value |
 | Knob | Double-click | Reset to default |
 | Import browser | Click / double-click a file | Preview / import right away |
-| Import panel | Escape | Close |
+| Import browser | Star | Favorite on/off |
+| Import browser | Favorites | All favorites, from every folder |
+| Favorites | × | Remove a favorite whose file is gone |
+| Import / export panel | Escape | Close |
+| Export panel | Click a file | Use its name |
+| Export panel | Enter | Export |
 | Status line | Hover | Details of the last Get/Match |
 | EN / SV | Click | Language (for every Drumany) |
 | Window corner | Drag | Resize |

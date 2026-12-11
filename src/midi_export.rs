@@ -1,0 +1,567 @@
+//! MIDI export: the shown pattern, or A–H in turn, as a standard MIDI file.
+//!
+//! The notes are what the plugin plays with Humanize, Drift and Chaos at zero, so a pattern comes
+//! out exactly as it is drawn:
+//!
+//! - Accents: Velocity Accent (or a louder velocity of the step's own), and a row's accent note on
+//!   accented steps when the notes stay as the rows.
+//! - Velocity per step, ratchets as separate notes splitting the step, rows of their own length
+//!   written out, the Length parameter as a cap, each pattern's Rate.
+//! - Swing: baked into the timing, or straight.
+//! - Muted (or not soloed) and blank rows are left out.
+//!
+//! The shown pattern is exported for as many whole bars as it takes to play it once; A–H for two
+//! bars each, A first. Timing is 4/4 at 120 BPM, 960 ticks per quarter note, everything on MIDI
+//! channel 10.
+//!
+//! At Rate 1× with straight timing, importing the file again (Bitwig mode, all its bars) gives
+//! back the same steps, ratchets and velocities on the same rows; A–H come back with "Split across
+//! patterns" from bar 1, two bars each.
+
+use crate::groove::Groove;
+use crate::midi_import::gm_name;
+use crate::pattern::{Pattern, NUM_PATTERNS, NUM_ROWS, STEPS_PER_BAR};
+use crate::theme::Family;
+use midly::num::{u15, u24, u28, u4, u7};
+use midly::{Format, Header, MetaMessage, MidiMessage, Smf, Timing, TrackEvent, TrackEventKind};
+
+/// Bars per pattern when exporting A–H.
+pub const BARS_EACH: usize = 2;
+const TICKS_PER_QUARTER: u16 = 960;
+const TICKS_PER_SIXTEENTH: f64 = TICKS_PER_QUARTER as f64 / 4.0;
+/// 120 BPM.
+const MICROSECONDS_PER_QUARTER: u32 = 500_000;
+/// MIDI channel 10 (counted from 0): drums.
+const CHANNEL: u8 = 9;
+/// Note length as a fraction of the time to the next hit, as the plugin plays.
+const NOTE_LENGTH_FRACTION: f64 = 0.9;
+
+/// What to export.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Which {
+    /// One pattern (0–7 = A–H).
+    Pattern(usize),
+    /// A–H in turn, [`BARS_EACH`] bars each.
+    All,
+}
+
+/// Which notes the rows play in the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    /// The rows' own notes (and accent notes), as the plugin plays them into the Drum Machine.
+    Rows,
+    /// General MIDI drum notes, chosen from the row names (see [`gm_note`]).
+    Gm,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Options {
+    pub which: Which,
+    pub layout: Layout,
+    /// Swing baked into the timing (else straight).
+    pub swing: bool,
+}
+
+/// The parameters the export needs, read once.
+#[derive(Clone, Copy, Debug)]
+pub struct Settings {
+    pub velocity_normal: f64,
+    pub velocity_accent: f64,
+    /// The Length parameter (a cap on every pattern's length).
+    pub cap: usize,
+    /// The Rate parameter (an index into [`crate::rate`]'s values).
+    pub rate: i32,
+    /// Swing in percent (50–75).
+    pub swing: f64,
+}
+
+impl Settings {
+    pub fn of(params: &crate::DrumanyParams) -> Self {
+        Self {
+            velocity_normal: params.velocity_normal.value() as f64,
+            velocity_accent: params.velocity_accent.value() as f64,
+            cap: params.length.value().max(1) as usize,
+            rate: params.rate.value(),
+            swing: params.swing.value() as f64,
+        }
+    }
+}
+
+/// One note in the file. Times in sixteenths from the start.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Note {
+    pub start: f64,
+    pub length: f64,
+    pub note: u8,
+    pub velocity: u8,
+}
+
+/// Pattern `p`'s Rate (its own or the parameter's) in steps per bar.
+fn steps_per_bar(pattern: &Pattern, settings: &Settings, p: usize) -> usize {
+    crate::rate::steps_per_bar(pattern.slot(p).effective_rate(settings.rate)) as usize
+}
+
+/// (pattern, bars) in the order they are written.
+fn sections(pattern: &Pattern, settings: &Settings, which: Which) -> Vec<(usize, usize)> {
+    match which {
+        Which::Pattern(p) => {
+            let length = pattern.slot(p).played_length(settings.cap);
+            vec![(
+                p,
+                length.div_ceil(steps_per_bar(pattern, settings, p)).max(1),
+            )]
+        }
+        Which::All => (0..NUM_PATTERNS).map(|p| (p, BARS_EACH)).collect(),
+    }
+}
+
+/// How many bars the file will have.
+pub fn bars(pattern: &Pattern, settings: &Settings, which: Which) -> usize {
+    sections(pattern, settings, which)
+        .iter()
+        .map(|&(_, bars)| bars)
+        .sum()
+}
+
+/// Every note of the export, in time order.
+pub fn notes(pattern: &Pattern, settings: &Settings, options: Options) -> Vec<Note> {
+    // The groove with nothing random: what is drawn, at the velocity it plays.
+    let groove = Groove {
+        seed: 0,
+        humanize: 0.0,
+        drift: 0.0,
+        chaos: 0.0,
+        velocity_normal: settings.velocity_normal,
+        velocity_accent: settings.velocity_accent,
+    };
+    // Swing delays every odd step by this part of a step (as in the plugin).
+    let delay = if options.swing {
+        (2.0 * settings.swing / 100.0 - 1.0).clamp(0.0, 0.5)
+    } else {
+        0.0
+    };
+    let trigger = |step: usize| step as f64 + if step % 2 == 1 { delay } else { 0.0 };
+    let gm: [u8; NUM_ROWS] =
+        std::array::from_fn(|row| gm_note(&pattern.name(row), pattern.note(row)));
+
+    let mut notes = Vec::new();
+    let mut bar = 0;
+    for (p, bars) in sections(pattern, settings, options.which) {
+        let slot = pattern.slot(p);
+        let per_bar = steps_per_bar(pattern, settings, p);
+        // One step in sixteenths.
+        let step_length = STEPS_PER_BAR as f64 / per_bar as f64;
+        let start = (bar * STEPS_PER_BAR) as f64;
+        let length = slot.played_length(settings.cap);
+        for step in 0..bars * per_bar {
+            let index = step % length;
+            let gap = (trigger(step + 1) - trigger(step)) * step_length;
+            let at = start + trigger(step) * step_length;
+            for row in (0..NUM_ROWS).filter(|&row| pattern.is_audible(row)) {
+                let row_index = step % slot.played_row_length(row, settings.cap);
+                let Some(plan) = groove.plan(pattern, p, row, step as i64, index, row_index) else {
+                    continue;
+                };
+                let note = match options.layout {
+                    Layout::Rows => plan.note,
+                    Layout::Gm => gm[row],
+                };
+                let interval = gap / plan.hits as f64;
+                for hit in 0..plan.hits {
+                    let velocity = groove.hit_velocity(&plan, step as i64, row, hit) * 127.0;
+                    notes.push(Note {
+                        start: at + hit as f64 * interval,
+                        length: interval * NOTE_LENGTH_FRACTION,
+                        note,
+                        velocity: velocity.round().clamp(1.0, 127.0) as u8,
+                    });
+                }
+            }
+        }
+        bar += bars;
+    }
+    notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.note.cmp(&b.note)));
+    notes
+}
+
+/// The export as a standard MIDI file (format 0).
+pub fn write(pattern: &Pattern, settings: &Settings, options: Options) -> Vec<u8> {
+    let ticks = |sixteenths: f64| (sixteenths * TICKS_PER_SIXTEENTH).round().max(0.0) as u64;
+    let end = ticks((bars(pattern, settings, options.which) * STEPS_PER_BAR) as f64);
+    // (tick, note-offs first, message)
+    let mut timed: Vec<(u64, bool, MidiMessage)> = Vec::new();
+    for note in notes(pattern, settings, options) {
+        let on = ticks(note.start);
+        let off = ticks(note.start + note.length).max(on + 1);
+        let key = u7::new(note.note.min(127));
+        timed.push((
+            on,
+            true,
+            MidiMessage::NoteOn {
+                key,
+                vel: u7::new(note.velocity),
+            },
+        ));
+        timed.push((
+            off,
+            false,
+            MidiMessage::NoteOff {
+                key,
+                vel: u7::new(0),
+            },
+        ));
+    }
+    timed.sort_by_key(|&(tick, is_on, _)| (tick, is_on));
+
+    let mut track = vec![
+        meta(0, MetaMessage::TrackName(b"Drumany")),
+        meta(0, MetaMessage::Tempo(u24::new(MICROSECONDS_PER_QUARTER))),
+        // 4/4, a click every quarter, 8 thirty-seconds to a quarter.
+        meta(0, MetaMessage::TimeSignature(4, 2, 24, 8)),
+    ];
+    let mut now = 0;
+    for (tick, _, message) in timed {
+        track.push(TrackEvent {
+            delta: u28::new((tick - now) as u32),
+            kind: TrackEventKind::Midi {
+                channel: u4::new(CHANNEL),
+                message,
+            },
+        });
+        now = tick;
+    }
+    // The file lasts its whole bars, even when the last ones are quiet.
+    track.push(meta(
+        end.saturating_sub(now) as u32,
+        MetaMessage::EndOfTrack,
+    ));
+
+    let smf = Smf {
+        header: Header::new(
+            Format::SingleTrack,
+            Timing::Metrical(u15::new(TICKS_PER_QUARTER)),
+        ),
+        tracks: vec![track],
+    };
+    let mut bytes = Vec::new();
+    smf.write_std(&mut bytes)
+        .expect("writing to memory doesn't fail");
+    bytes
+}
+
+fn meta(delta: u32, message: MetaMessage<'static>) -> TrackEvent<'static> {
+    TrackEvent {
+        delta: u28::new(delta),
+        kind: TrackEventKind::Meta(message),
+    }
+}
+
+/// The General MIDI drum note for a row: by its name (a GM name such as "Low Tom" or "Ride Bell",
+/// or a kind of drum such as "Kick", "Open Hat", "Rim" or "Shaker"), or for a row without a known
+/// name by the default layout (C1 Kick, C#1 Snare, D1 Closed hi-hat, D#1 Open hi-hat). Otherwise
+/// the row's own note.
+pub fn gm_note(name: &str, note: u8) -> u8 {
+    let lower = name.trim().to_lowercase();
+    if let Some(gm) = (35..=81).find(|&n| gm_name(n).to_lowercase() == lower) {
+        return gm;
+    }
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |keys: &[&str]| {
+        keys.iter()
+            .any(|key| words.iter().any(|word| word.starts_with(key)))
+    };
+    let by_kind = match Family::of(name) {
+        Family::Kick => Some(36),
+        Family::Snare if has(&["clap", "cp"]) => Some(39),
+        Family::Snare if has(&["rim", "rs", "side", "stick"]) => Some(37),
+        Family::Snare => Some(38),
+        Family::HiHat if has(&["open", "oh"]) => Some(46),
+        Family::HiHat if has(&["pedal", "foot"]) => Some(44),
+        Family::HiHat => Some(42),
+        Family::Tom if has(&["floor"]) => Some(41),
+        Family::Tom if has(&["low", "lo"]) => Some(45),
+        Family::Tom if has(&["mid"]) => Some(47),
+        Family::Tom if has(&["high", "hi"]) => Some(50),
+        Family::Tom => Some(47),
+        Family::Cymbal if has(&["ride"]) && has(&["bell"]) => Some(53),
+        Family::Cymbal if has(&["ride", "rd"]) => Some(51),
+        Family::Cymbal if has(&["china"]) => Some(52),
+        Family::Cymbal if has(&["splash"]) => Some(55),
+        Family::Cymbal => Some(49),
+        Family::Percussion => [
+            (&["cowbell", "cow"][..], 56),
+            (&["tamb"], 54),
+            (&["shake", "maraca"], 70),
+            (&["cabasa"], 69),
+            (&["conga"], 63),
+            (&["bongo"], 60),
+            (&["timbal"], 65),
+            (&["agogo"], 67),
+            (&["clave"], 75),
+            (&["wood", "block"], 76),
+            (&["whistle"], 71),
+            (&["guiro"], 73),
+            (&["vibra"], 58),
+            (&["triangle"], 81),
+        ]
+        .into_iter()
+        .find(|(keys, _)| has(keys))
+        .map(|(_, gm)| gm),
+        Family::Other => None,
+    };
+    by_kind.unwrap_or(match note {
+        36 => 36,
+        37 => 38,
+        38 => 42,
+        39 => 46,
+        note => note,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::midi_import::{self, BarRange, Mode};
+    use crate::state::SlotState;
+
+    fn settings() -> Settings {
+        Settings {
+            velocity_normal: 100.0,
+            velocity_accent: 127.0,
+            cap: 32,
+            rate: crate::rate::DEFAULT_RATE,
+            swing: 50.0,
+        }
+    }
+
+    const STRAIGHT: Options = Options {
+        which: Which::Pattern(0),
+        layout: Layout::Rows,
+        swing: false,
+    };
+
+    /// A pattern with a bit of everything: steps, ratchets, step velocities, both kinds of
+    /// accent, a row of its own length, and a muted row.
+    fn busy(p: usize, pattern: &Pattern) {
+        let slot = pattern.slot(p);
+        slot.clear();
+        slot.set_length(32);
+        for step in (0..32).step_by(4) {
+            slot.set_step(0, step, true);
+        }
+        slot.set_step(1, 4 + p, true);
+        slot.set_step(1, 12, true);
+        slot.set_step_velocity(1, 12, 64);
+        for step in (0..32).step_by(2) {
+            slot.set_step(2, step, true);
+        }
+        slot.set_ratchet(2, 6, 2);
+        slot.set_ratchet(2, 14, 3);
+        slot.set_ratchet(2, 30, 4);
+        slot.set_step_velocity(2, 10, 30);
+        slot.set_accent(0, true);
+        slot.set_accent(16, true);
+        slot.set_row_accent(1, 12, true);
+        // A row of 12 against 32: written out.
+        slot.set_row_length(5, 12);
+        slot.set_step(5, 3, true);
+        slot.set_step(5, 7, true);
+    }
+
+    /// What the plugin plays on pattern `p`'s step `step` of row `row`: on, hits, velocity.
+    fn played(pattern: &Pattern, p: usize, row: usize, step: usize) -> Option<(u8, u8)> {
+        let s = settings();
+        let slot = pattern.slot(p);
+        if !pattern.is_audible(row) {
+            return None;
+        }
+        let index = step % slot.played_length(s.cap);
+        let row_index = step % slot.played_row_length(row, s.cap);
+        if !slot.is_on(row, row_index) {
+            return None;
+        }
+        let accent = slot.is_accent(index) || slot.is_row_accent(row, row_index);
+        let own = slot.step_velocity(row, row_index);
+        let velocity = match (own, accent) {
+            (0, false) => s.velocity_normal as u8,
+            (0, true) => s.velocity_accent as u8,
+            (own, false) => own,
+            (own, true) => own.max(s.velocity_accent as u8),
+        };
+        Some((slot.ratchet(row, row_index), velocity))
+    }
+
+    /// The imported slot against what pattern `p` plays over `steps` steps.
+    fn assert_same(pattern: &Pattern, p: usize, imported: &SlotState, steps: usize) {
+        assert_eq!(imported.length as usize, steps);
+        for row in 0..NUM_ROWS {
+            for step in 0..steps {
+                let on = imported.steps[row] & (1 << step) != 0;
+                let got = on.then(|| {
+                    (
+                        ((imported.ratchets[row] >> (2 * step)) & 0b11) as u8 + 1,
+                        imported.velocities[row][step],
+                    )
+                });
+                assert_eq!(
+                    got,
+                    played(pattern, p, row, step),
+                    "{p} row {row} step {step}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_exported_pattern_imports_back_as_the_same_pattern() {
+        let pattern = Pattern::default();
+        busy(0, &pattern);
+        pattern.set_muted(3, true);
+        pattern.slot(0).set_step(3, 8, true);
+        let bytes = write(&pattern, &settings(), STRAIGHT);
+
+        let file = midi_import::read(&bytes).unwrap();
+        assert_eq!(file.bars, 2);
+        assert!(file.other_time_signatures.is_empty());
+        let imported = midi_import::build(&file, Mode::Bitwig, &[BarRange { from: 1, count: 2 }]);
+        // The same notes on the same rows.
+        for source in &imported.row_sources {
+            assert_eq!(source.notes, [pattern.note(source.row)]);
+        }
+        assert_same(&pattern, 0, &imported.patterns[0], 32);
+        // (Something to compare: four rows, ratchets and accents.)
+        let slot = &imported.patterns[0];
+        let on: u32 = slot.steps.iter().map(|bits| bits.count_ones()).sum();
+        assert_eq!((imported.used_rows, on), (4, 8 + 2 + 16 + 6));
+        assert_ne!(slot.ratchets[2], 0);
+        assert_eq!(slot.velocities[1][12], 127);
+        // The muted row is left out.
+        assert_eq!(imported.patterns[0].steps[3], 0);
+    }
+
+    #[test]
+    fn a_through_h_import_back_split_across_the_patterns() {
+        let pattern = Pattern::default();
+        for p in 0..NUM_PATTERNS {
+            busy(p, &pattern);
+        }
+        // A short pattern is played twice in its two bars; an empty one stays quiet.
+        pattern.slot(3).set_length(16);
+        pattern.slot(7).clear();
+        let options = Options {
+            which: Which::All,
+            ..STRAIGHT
+        };
+        assert_eq!(bars(&pattern, &settings(), Which::All), 16);
+        let file = midi_import::read(&write(&pattern, &settings(), options)).unwrap();
+        assert_eq!(file.bars, 16, "the quiet H still counts");
+        let ranges = midi_import::distribute(BarRange { from: 1, count: 2 }, file.bars, 8);
+        let imported = midi_import::build(&file, Mode::Bitwig, &ranges);
+        assert_eq!(imported.patterns.len(), NUM_PATTERNS);
+        for (p, slot) in imported.patterns.iter().enumerate() {
+            assert_same(&pattern, p, slot, 32);
+        }
+    }
+
+    #[test]
+    fn ratchets_split_the_step_and_swing_can_be_baked_in() {
+        let pattern = Pattern::default();
+        let slot = pattern.slot(0);
+        slot.clear();
+        slot.set_length(4);
+        slot.set_step(0, 1, true);
+        slot.set_ratchet(0, 1, 2);
+        let mut s = settings();
+        s.swing = 75.0;
+        let starts = |swing| {
+            let options = Options { swing, ..STRAIGHT };
+            notes(&pattern, &s, options)
+                .iter()
+                .take(2)
+                .map(|n| (n.start, n.length))
+                .collect::<Vec<_>>()
+        };
+        // Straight: two hits in step 1.
+        assert_eq!(starts(false), [(1.0, 0.45), (1.5, 0.45)]);
+        // 75 %: step 1 starts half a step late and has half a step until step 2.
+        assert_eq!(starts(true), [(1.5, 0.225), (1.75, 0.225)]);
+    }
+
+    #[test]
+    fn rate_and_length_set_the_bars() {
+        let pattern = Pattern::default();
+        let slot = pattern.slot(0);
+        slot.clear();
+        slot.set_length(32);
+        slot.set_step(0, 31, true);
+        let s = settings();
+        // 32 steps at 2× are one bar: the last step is at sixteenth 15.5.
+        slot.set_rate(Some(4));
+        assert_eq!(bars(&pattern, &s, Which::Pattern(0)), 1);
+        assert_eq!(notes(&pattern, &s, STRAIGHT)[0].start, 15.5);
+        // At ½×, 32 steps are four bars.
+        slot.set_rate(Some(1));
+        assert_eq!(bars(&pattern, &s, Which::Pattern(0)), 4);
+        // The Length parameter caps it: 12 steps at 1× still need a whole bar.
+        slot.set_rate(None);
+        let capped = Settings { cap: 12, ..s };
+        assert_eq!(bars(&pattern, &capped, Which::Pattern(0)), 1);
+    }
+
+    #[test]
+    fn accent_notes_play_as_the_rows_but_not_in_general_midi() {
+        let pattern = Pattern::default();
+        let slot = pattern.slot(0);
+        slot.clear();
+        slot.set_step(0, 0, true);
+        slot.set_step(0, 4, true);
+        slot.set_accent(0, true);
+        pattern.set_accent_note(0, Some(50));
+        let played = |layout| {
+            notes(&pattern, &settings(), Options { layout, ..STRAIGHT })
+                .iter()
+                .map(|n| (n.note, n.velocity))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(played(Layout::Rows), [(50, 127), (36, 100)]);
+        assert_eq!(played(Layout::Gm), [(36, 127), (36, 100)]);
+    }
+
+    #[test]
+    fn general_midi_notes_come_from_the_row_names() {
+        for (name, note, gm) in [
+            ("Kick", 36, 36),
+            ("Snare", 37, 38),
+            ("HH Closed", 38, 42),
+            ("HH Open", 39, 46),
+            ("Open Hat 2", 60, 46),
+            ("Pedal Hat", 60, 44),
+            ("Clap", 60, 39),
+            ("Rim", 60, 37),
+            ("Low Tom", 60, 45),
+            ("Hi-Mid Tom", 60, 48),
+            ("Floor Tom", 60, 41),
+            ("Ride Bell", 60, 53),
+            ("Crash", 60, 49),
+            ("Shaker", 60, 70),
+            ("Cowbell", 60, 56),
+            ("Pad 9", 44, 44),
+            ("", 37, 38),
+        ] {
+            assert_eq!(gm_note(name, note), gm, "{name}");
+        }
+        // Default rows in General MIDI import back onto the same rows.
+        let pattern = Pattern::default();
+        let options = Options {
+            layout: Layout::Gm,
+            ..STRAIGHT
+        };
+        let file = midi_import::read(&write(&pattern, &settings(), options)).unwrap();
+        let imported = midi_import::build(&file, Mode::Auto, &[BarRange::default()]);
+        assert_eq!(imported.mode, Mode::Gm);
+        assert_same(&pattern, 0, &imported.patterns[0], 16);
+    }
+}

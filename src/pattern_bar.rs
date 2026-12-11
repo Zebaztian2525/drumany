@@ -2,9 +2,9 @@
 //! Rate (Follow or its own), Auto-Advance bars and "In chain", Auto-Advance and "Follow
 //! playback", and Copy / Paste / Clear for the shown pattern. (Texts: [`crate::i18n`].)
 //!
-//! - A–H: a pattern with its own Rate shows it in the corner ("2×"), the shown pattern has a
-//!   frame, the playing one a small amber bar, a queued one blinks softly until it starts, empty
-//!   ones are dimmed.
+//! - A–H: a pattern with its own Rate shows it in the corner ("2" for 2×; the tooltip says it
+//!   whole), the shown pattern has a frame, the playing one a small amber bar, a queued one
+//!   blinks softly until it starts, empty ones are dimmed.
 //! - Click: show (and edit) that pattern. Without Auto-Advance or MIDI control it is also queued:
 //!   it starts at the next bar (or right away while the transport is stopped).
 //! - Under each button its control note. With MIDI control on, "Playing" shows the playing
@@ -27,6 +27,10 @@ pub const NOTE_LABEL_HEIGHT: f32 = 12.0;
 const NOTE_LABEL_FONT_SIZE: f32 = 9.0;
 /// A pattern's own Rate, in the corner of its A–H button.
 const RATE_LABEL_FONT_SIZE: f32 = 8.0;
+/// Room between a pattern letter and the Rate label beside it.
+const RATE_LABEL_GAP: f32 = 2.5;
+/// The letter never goes nearer the button's left edge than this.
+const LETTER_MIN_INSET: f32 = 2.0;
 const GAP: f32 = 4.0;
 const GROUP_GAP: f32 = 16.0;
 /// Text buttons get this much room on each side of their text.
@@ -111,7 +115,10 @@ pub fn draw(
             Vec2::new(PATTERN_BUTTON_WIDTH * s, h),
         );
         x = button.right() + GAP * s;
-        let response = ui.interact(button, Id::new(("pattern", p)), Sense::click());
+        let mut response = ui.interact(button, Id::new(("pattern", p)), Sense::click());
+        if let Some(rate) = pattern.slot(p).rate() {
+            response = response.on_hover_text(format!("{} {}", t().rate, crate::rate::label(rate)));
+        }
         if response.clicked() {
             bar.shown = p;
             // Auto-Advance or MIDI decides what plays: a click only shows.
@@ -146,13 +153,31 @@ pub fn draw(
         } else {
             TEXT
         };
-        painter.text(
-            button.center(),
+        // Its own Rate, small in the top right corner without the "×" (none while it follows the
+        // parameter; the tooltip says it whole), and the letter moved left as far as it takes to
+        // keep clear of it.
+        let rate_label = pattern.slot(p).rate().map(|rate| {
+            painter.text(
+                Pos2::new(button.right() - 1.5 * s, button.top() + 0.5 * s),
+                Align2::RIGHT_TOP,
+                crate::rate::label(rate).trim_end_matches('×'),
+                FontId::proportional(RATE_LABEL_FONT_SIZE * s),
+                BLUE,
+            )
+        });
+        let letter_x = letter_center_x(ui, s, button, name, rate_label);
+        #[cfg_attr(not(test), allow(unused_variables))]
+        let letter = painter.text(
+            Pos2::new(letter_x, button.center().y),
             Align2::CENTER_CENTER,
             *name,
             FontId::proportional(BUTTON_FONT_SIZE * s),
             text_color,
         );
+        #[cfg(test)]
+        if let Some(label) = rate_label {
+            layout::log(letter, label);
+        }
         // Its control note, under the button.
         painter.text(
             Pos2::new(button.center().x, button.bottom() + 1.0 * s),
@@ -161,16 +186,6 @@ pub fn draw(
             FontId::proportional(NOTE_LABEL_FONT_SIZE * s),
             DIM_TEXT,
         );
-        // Its own Rate, small in the top right corner (none while it follows the parameter).
-        if let Some(rate) = pattern.slot(p).rate() {
-            painter.text(
-                Pos2::new(button.right() - 1.5 * s, button.top() + 0.5 * s),
-                Align2::RIGHT_TOP,
-                crate::rate::label(rate),
-                FontId::proportional(RATE_LABEL_FONT_SIZE * s),
-                BLUE,
-            );
-        }
         if p == playing && !silent {
             let mark = Rect::from_min_max(
                 Pos2::new(
@@ -346,6 +361,31 @@ pub fn draw(
 }
 
 /// "Follow" or "2×".
+/// Where a pattern letter's centre goes: the button's centre, or as far left as it takes to stay
+/// [`RATE_LABEL_GAP`] clear of the Rate label in the corner (but never past the button's left
+/// padding).
+fn letter_center_x(ui: &egui::Ui, s: f32, button: Rect, letter: &str, label: Option<Rect>) -> f32 {
+    let Some(label) = label else {
+        return button.center().x;
+    };
+    let width = ui.fonts(|fonts| {
+        fonts
+            .layout_no_wrap(
+                letter.to_owned(),
+                FontId::proportional(BUTTON_FONT_SIZE * s),
+                TEXT,
+            )
+            .size()
+            .x
+    });
+    let clear = label.left() - RATE_LABEL_GAP * s - width / 2.0;
+    button
+        .center()
+        .x
+        .min(clear)
+        .max(button.left() + LETTER_MIN_INSET * s + width / 2.0)
+}
+
 fn rate_text(rate: Option<i32>) -> String {
     rate.map_or_else(
         || t().follow.to_owned(),
@@ -434,4 +474,23 @@ pub fn draw_midi_settings(ui: &egui::Ui, rect: Rect, s: f32, pattern: &Pattern) 
         pattern.set_midi_thru(!thru);
     }
     left
+}
+
+/// Test log: each pattern letter drawn next to a Rate label, and the label.
+#[cfg(test)]
+pub(crate) mod layout {
+    use nih_plug_egui::egui::Rect;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static LOG: RefCell<Vec<(Rect, Rect)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub fn log(letter: Rect, label: Rect) {
+        LOG.with(|log| log.borrow_mut().push((letter, label)));
+    }
+
+    pub fn take() -> Vec<(Rect, Rect)> {
+        LOG.with(|log| std::mem::take(&mut *log.borrow_mut()))
+    }
 }

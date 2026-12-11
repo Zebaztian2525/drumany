@@ -19,8 +19,10 @@ Bitwig's transport.
   or at once)
 - Groove: Swing, Humanize, Drift and Chaos, with a Seed so the same settings always play the
   same way
-- MIDI import with a file browser, General MIDI or Bitwig note layouts, and splitting long
-  files across patterns
+- MIDI import with a file browser, favorites, General MIDI or Bitwig note layouts, and
+  splitting long files across patterns
+- MIDI export of one pattern or A–H, with the rows' notes or General MIDI, and swing baked in or
+  straight
 - With the small Drumany Helper script: rows take the names and notes of the pads in your Drum
   Machine, and kit names are left out of the row names
 - English and Swedish
@@ -69,5 +71,5 @@ the plugin are in [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).
 - [nih-plug](https://github.com/robbert-vdh/nih-plug) by Robbert van der Helm, the plugin
   framework
 - [egui](https://github.com/emilk/egui), the user interface
-- [midly](https://github.com/negamartin/midly), for reading MIDI files
+- [midly](https://github.com/negamartin/midly), for reading and writing MIDI files
 - [Open Sans](https://fonts.google.com/specimen/Open+Sans), the font

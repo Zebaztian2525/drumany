@@ -1,51 +1,69 @@
-//! Settings shared by every Drumany instance, outside the plugin state:
-//! `$XDG_CONFIG_HOME/drumany/config.json` (normally `~/.config/drumany/config.json`). The last
-//! import folder and the language.
+//! Settings shared by every Drumany instance, outside the plugin state: `config.json` in the
+//! system's folder for settings:
+//!
+//! - Linux: `$XDG_CONFIG_HOME/drumany`, normally `~/.config/drumany`
+//! - Windows: `%APPDATA%\drumany`
+//! - macOS: `~/Library/Application Support/drumany`
+//!
+//! The last import and export folders, the language and the favorite MIDI files.
 //!
 //! GUI thread only. Reading is tolerant (a missing or broken file means defaults), and writing
-//! keeps keys it doesn't know about.
+//! keeps keys it doesn't know about. Tests use a settings map in memory instead of the file.
 
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
-const LAST_DIR: &str = "last_import_dir";
+const LAST_IMPORT_DIR: &str = "last_import_dir";
+const LAST_EXPORT_DIR: &str = "last_export_dir";
 const LANGUAGE: &str = "language";
+const FAVORITES: &str = "favorites";
 
+/// The user's home folder (`/` if there is none).
 pub fn home_dir() -> PathBuf {
-    std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from)
-}
-
-fn config_dir() -> PathBuf {
-    std::env::var_os("XDG_CONFIG_HOME")
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(var)
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
-        .unwrap_or_else(|| home_dir().join(".config"))
+        .unwrap_or_else(|| PathBuf::from("/"))
 }
 
+/// An absolute path from environment variable `var`.
+fn env_dir(var: &str) -> Option<PathBuf> {
+    std::env::var_os(var)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
+/// The system's folder for settings (see the module docs).
+fn config_dir() -> PathBuf {
+    if cfg!(windows) {
+        env_dir("APPDATA").unwrap_or_else(|| home_dir().join("AppData").join("Roaming"))
+    } else if cfg!(target_os = "macos") {
+        home_dir().join("Library").join("Application Support")
+    } else {
+        env_dir("XDG_CONFIG_HOME").unwrap_or_else(|| home_dir().join(".config"))
+    }
+}
+
+#[cfg_attr(test, allow(dead_code))]
 fn config_file() -> PathBuf {
     config_dir().join("drumany").join("config.json")
 }
 
+#[cfg(not(test))]
 fn read() -> Map<String, Value> {
-    let read_file = |path: PathBuf| {
-        std::fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .and_then(|value| match value {
-                Value::Object(map) => Some(map),
-                _ => None,
-            })
-    };
-    read_file(config_file()).unwrap_or_default()
+    std::fs::read(config_file())
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|value| match value {
+            Value::Object(map) => Some(map),
+            _ => None,
+        })
+        .unwrap_or_default()
 }
 
-/// Set `key` to `value`. Errors are ignored: these are conveniences.
-fn write(key: &str, value: &str) {
-    let mut map = read();
-    if map.get(key).and_then(Value::as_str) == Some(value) {
-        return;
-    }
-    map.insert(key.into(), value.into());
+#[cfg(not(test))]
+fn save(map: Map<String, Value>) {
     let file = config_file();
     let Some(parent) = file.parent() else { return };
     let Ok(json) = serde_json::to_vec_pretty(&Value::Object(map)) else {
@@ -58,20 +76,64 @@ fn write(key: &str, value: &str) {
         .and_then(|_| std::fs::rename(&temp, &file));
 }
 
-/// The folder the import browser was last in, if it still exists.
-pub fn last_import_dir() -> Option<PathBuf> {
+#[cfg(test)]
+thread_local! {
+    static TEST_CONFIG: std::cell::RefCell<Map<String, Value>> = Default::default();
+}
+
+#[cfg(test)]
+fn read() -> Map<String, Value> {
+    TEST_CONFIG.with(|config| config.borrow().clone())
+}
+
+#[cfg(test)]
+fn save(map: Map<String, Value>) {
+    TEST_CONFIG.with(|config| *config.borrow_mut() = map);
+}
+
+/// Set `key` to `value`. Errors are ignored: these are conveniences.
+fn write(key: &str, value: Value) {
+    let mut map = read();
+    if map.get(key) == Some(&value) {
+        return;
+    }
+    map.insert(key.into(), value);
+    save(map);
+}
+
+/// A saved folder, if it still exists.
+fn dir(key: &str) -> Option<PathBuf> {
     read()
-        .get(LAST_DIR)
+        .get(key)
         .and_then(Value::as_str)
         .map(PathBuf::from)
         .filter(|path| path.is_dir())
 }
 
+fn set_dir(key: &str, dir: &Path) {
+    if let Some(dir) = dir.to_str() {
+        write(key, dir.into());
+    }
+}
+
+/// The folder the import browser was last in, if it still exists.
+pub fn last_import_dir() -> Option<PathBuf> {
+    dir(LAST_IMPORT_DIR)
+}
+
 /// Remember the import browser's folder.
 pub fn set_last_import_dir(dir: &Path) {
-    if let Some(dir) = dir.to_str() {
-        write(LAST_DIR, dir);
-    }
+    set_dir(LAST_IMPORT_DIR, dir);
+}
+
+/// The folder the last export went to, if it still exists.
+pub fn last_export_dir() -> Option<PathBuf> {
+    dir(LAST_EXPORT_DIR)
+}
+
+/// Remember the export folder.
+pub fn set_last_export_dir(dir: &Path) {
+    set_dir(LAST_EXPORT_DIR, dir);
 }
 
 /// The language code saved ("EN", "SV"), if any.
@@ -85,5 +147,56 @@ pub fn language() -> Option<String> {
 
 #[cfg_attr(test, allow(dead_code))]
 pub fn set_language(code: &str) {
-    write(LANGUAGE, code);
+    write(LANGUAGE, code.into());
+}
+
+/// The favorite MIDI files (full paths), in the order they were starred.
+pub fn favorites() -> Vec<PathBuf> {
+    read()
+        .get(FAVORITES)
+        .and_then(Value::as_array)
+        .map(|paths| {
+            paths
+                .iter()
+                .filter_map(Value::as_str)
+                .map(PathBuf::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn set_favorites(paths: &[PathBuf]) {
+    let paths: Vec<Value> = paths
+        .iter()
+        .filter_map(|path| path.to_str())
+        .map(Value::from)
+        .collect();
+    write(FAVORITES, Value::Array(paths));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_round_trip_and_keep_each_other() {
+        set_language("SV");
+        let paths = [PathBuf::from("/a/b.mid"), PathBuf::from("/c/d e.mid")];
+        set_favorites(&paths);
+        assert_eq!(favorites(), paths);
+        assert_eq!(language().as_deref(), Some("SV"));
+        set_favorites(&[]);
+        assert!(favorites().is_empty());
+        assert_eq!(language().as_deref(), Some("SV"));
+    }
+
+    #[test]
+    fn the_settings_folder_is_the_systems() {
+        let dir = config_dir();
+        assert!(dir.is_absolute());
+        if cfg!(target_os = "linux") && std::env::var_os("XDG_CONFIG_HOME").is_none() {
+            assert_eq!(dir, home_dir().join(".config"));
+        }
+        assert!(config_file().ends_with("drumany/config.json"));
+    }
 }

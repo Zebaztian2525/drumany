@@ -10,6 +10,7 @@ publish = false
 
 [workspace]
 members = ["xtask"]
+exclude = ["vendor"]
 
 [lib]
 crate-type = ["cdylib"]
@@ -17,9 +18,13 @@ crate-type = ["cdylib"]
 [dependencies]
 midly = { version = "0.5", default-features = false, features = ["std"] }
 nih_plug = { git = "https://github.com/robbert-vdh/nih-plug.git", default-features = false }
-nih_plug_egui = { git = "https://github.com/robbert-vdh/nih-plug.git" }
+nih_plug_egui = { git = "https://github.com/robbert-vdh/nih-plug.git", default-features = false, features = ["opengl"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+
+# nih_plug_egui with egui's built-in fonts really off (see vendor/nih_plug_egui/Cargo.toml).
+[patch."https://github.com/robbert-vdh/nih-plug.git"]
+nih_plug_egui = { path = "vendor/nih_plug_egui" }
 
 [profile.release]
 lto = "thin"

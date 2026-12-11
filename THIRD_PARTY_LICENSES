@@ -11,22 +11,16 @@ about.hbs`), for Linux, Windows and macOS.
 Fonts
 -----
 
-Open Sans Bold (assets/fonts/OpenSans-Bold.ttf), the plugin's font: copyright (c) 2010-2011
+Open Sans Regular and Bold (assets/fonts/), the plugin's only fonts: copyright (c) 2010-2011
 Google Corporation, Apache License 2.0. The notice is at the end of this file (and in
-assets/fonts/LICENSE-OpenSans.txt).
-
-The GUI library (egui, crate epaint_default_fonts) also carries its default fonts: Ubuntu-Light
-(Ubuntu Font Licence 1.0), Hack (MIT / Bitstream Vera), Noto Emoji and emoji-icon-font
-(SIL Open Font License 1.1). Their licenses are included below.
+assets/fonts/LICENSE-OpenSans.txt). egui's own built-in fonts are not included.
 
 Overview
 --------
-MIT License (MIT): 115 crate(s)
+MIT License (MIT): 114 crate(s)
 Apache License 2.0 (Apache-2.0): 4 crate(s)
 ISC License (ISC): 4 crate(s)
 Boost Software License 1.0 (BSL-1.0): 2 crate(s)
-SIL Open Font License 1.1 (OFL-1.1): 1 crate(s)
-Ubuntu Font Licence v1.0 (Ubuntu-font-1.0): 1 crate(s)
 Unicode License v3 (Unicode-3.0): 1 crate(s)
 The Unlicense (Unlicense): 1 crate(s)
 
@@ -74,7 +68,6 @@ egui-baseview 0.5.0: MIT
 egui_glow 0.31.1: MIT OR Apache-2.0
 emath 0.31.1: MIT OR Apache-2.0
 epaint 0.31.1: MIT OR Apache-2.0
-epaint_default_fonts 0.31.1: (MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0
 errno 0.3.15: MIT OR Apache-2.0
 error-code 3.4.0: BSL-1.0
 foreign-types 0.3.2: MIT OR Apache-2.0
@@ -495,7 +488,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ----------------------------------------------------------------------------------------------
 ISC License (ISC)
-Used by: nih_plug 0.0.0
+Used by: nih_plug 0.0.0, nih_plug_egui 0.0.0
 ----------------------------------------------------------------------------------------------
 
 ISC License
@@ -539,7 +532,7 @@ PERFORMANCE OF THIS SOFTWARE.
 
 ----------------------------------------------------------------------------------------------
 ISC License (ISC)
-Used by: nih_plug_derive 0.1.0, nih_plug_egui 0.0.0
+Used by: nih_plug_derive 0.1.0
 ----------------------------------------------------------------------------------------------
 
 ISC License
@@ -1474,22 +1467,6 @@ DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------------
 MIT License (MIT)
-Used by: epaint_default_fonts 0.31.1
-----------------------------------------------------------------------------------------------
-
-MIT License
-
-Copyright (c) 2014 John Slegers
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-----------------------------------------------------------------------------------------------
-MIT License (MIT)
 Used by: bytemuck 1.25.2, bytemuck_derive 1.12.1
 ----------------------------------------------------------------------------------------------
 
@@ -1646,7 +1623,35 @@ SOFTWARE.
 
 ----------------------------------------------------------------------------------------------
 MIT License (MIT)
-Used by: drumany 0.1.0, anymap3 1.1.0, block 0.1.6, ecolor 0.31.1, egui 0.31.1, egui_glow 0.31.1, emath 0.31.1, epaint 0.31.1, malloc_buf 0.0.6, objc-sys 0.3.5, objc2-app-kit 0.2.2, objc2-encode 4.1.0, objc2-foundation 0.2.2, objc2 0.5.3, profiling 1.0.18, windows-link 0.2.1, windows-sys 0.61.2, windows-targets 0.42.2, windows 0.44.0, windows_x86_64_msvc 0.42.2
+Used by: drumany 0.1.0
+----------------------------------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) 2026 Jan Ekbom
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+----------------------------------------------------------------------------------------------
+MIT License (MIT)
+Used by: anymap3 1.1.0, block 0.1.6, ecolor 0.31.1, egui 0.31.1, egui_glow 0.31.1, emath 0.31.1, epaint 0.31.1, malloc_buf 0.0.6, objc-sys 0.3.5, objc2-app-kit 0.2.2, objc2-encode 4.1.0, objc2-foundation 0.2.2, objc2 0.5.3, profiling 1.0.18, windows-link 0.2.1, windows-sys 0.61.2, windows-targets 0.42.2, windows 0.44.0, windows_x86_64_msvc 0.42.2
 ----------------------------------------------------------------------------------------------
 
 MIT License
@@ -2042,208 +2047,6 @@ OTHER DEALINGS IN THE SOFTWARE.
 
 
 ----------------------------------------------------------------------------------------------
-SIL Open Font License 1.1 (OFL-1.1)
-Used by: epaint_default_fonts 0.31.1
-----------------------------------------------------------------------------------------------
-
-This Font Software is licensed under the SIL Open Font License,
-Version 1.1.
-
-This license is copied below, and is also available with a FAQ at:
-http://scripts.sil.org/OFL
-
------------------------------------------------------------
-SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
------------------------------------------------------------
-
-PREAMBLE
-The goals of the Open Font License (OFL) are to stimulate worldwide
-development of collaborative font projects, to support the font
-creation efforts of academic and linguistic communities, and to
-provide a free and open framework in which fonts may be shared and
-improved in partnership with others.
-
-The OFL allows the licensed fonts to be used, studied, modified and
-redistributed freely as long as they are not sold by themselves. The
-fonts, including any derivative works, can be bundled, embedded,
-redistributed and/or sold with any software provided that any reserved
-names are not used by derivative works. The fonts and derivatives,
-however, cannot be released under any other type of license. The
-requirement for fonts to remain under this license does not apply to
-any document created using the fonts or their derivatives.
-
-DEFINITIONS
-"Font Software" refers to the set of files released by the Copyright
-Holder(s) under this license and clearly marked as such. This may
-include source files, build scripts and documentation.
-
-"Reserved Font Name" refers to any names specified as such after the
-copyright statement(s).
-
-"Original Version" refers to the collection of Font Software
-components as distributed by the Copyright Holder(s).
-
-"Modified Version" refers to any derivative made by adding to,
-deleting, or substituting -- in part or in whole -- any of the
-components of the Original Version, by changing formats or by porting
-the Font Software to a new environment.
-
-"Author" refers to any designer, engineer, programmer, technical
-writer or other person who contributed to the Font Software.
-
-PERMISSION & CONDITIONS
-Permission is hereby granted, free of charge, to any person obtaining
-a copy of the Font Software, to use, study, copy, merge, embed,
-modify, redistribute, and sell modified and unmodified copies of the
-Font Software, subject to the following conditions:
-
-1) Neither the Font Software nor any of its individual components, in
-Original or Modified Versions, may be sold by itself.
-
-2) Original or Modified Versions of the Font Software may be bundled,
-redistributed and/or sold with any software, provided that each copy
-contains the above copyright notice and this license. These can be
-included either as stand-alone text files, human-readable headers or
-in the appropriate machine-readable metadata fields within text or
-binary files as long as those fields can be easily viewed by the user.
-
-3) No Modified Version of the Font Software may use the Reserved Font
-Name(s) unless explicit written permission is granted by the
-corresponding Copyright Holder. This restriction only applies to the
-primary font name as presented to the users.
-
-4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
-Software shall not be used to promote, endorse or advertise any
-Modified Version, except to acknowledge the contribution(s) of the
-Copyright Holder(s) and the Author(s) or with their explicit written
-permission.
-
-5) The Font Software, modified or unmodified, in part or in whole,
-must be distributed entirely under this license, and must not be
-distributed under any other license. The requirement for fonts to
-remain under this license does not apply to any document created using
-the Font Software.
-
-TERMINATION
-This license becomes null and void if any of the above conditions are
-not met.
-
-DISCLAIMER
-THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
-OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
-COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
-INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
-DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
-FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
-OTHER DEALINGS IN THE FONT SOFTWARE.
-
-
-----------------------------------------------------------------------------------------------
-Ubuntu Font Licence v1.0 (Ubuntu-font-1.0)
-Used by: epaint_default_fonts 0.31.1
-----------------------------------------------------------------------------------------------
-
--------------------------------
-UBUNTU FONT LICENCE Version 1.0
--------------------------------
-
-PREAMBLE
-This licence allows the licensed fonts to be used, studied, modified and
-redistributed freely. The fonts, including any derivative works, can be
-bundled, embedded, and redistributed provided the terms of this licence
-are met. The fonts and derivatives, however, cannot be released under
-any other licence. The requirement for fonts to remain under this
-licence does not require any document created using the fonts or their
-derivatives to be published under this licence, as long as the primary
-purpose of the document is not to be a vehicle for the distribution of
-the fonts.
-
-DEFINITIONS
-"Font Software" refers to the set of files released by the Copyright
-Holder(s) under this licence and clearly marked as such. This may
-include source files, build scripts and documentation.
-
-"Original Version" refers to the collection of Font Software components
-as received under this licence.
-
-"Modified Version" refers to any derivative made by adding to, deleting,
-or substituting -- in part or in whole -- any of the components of the
-Original Version, by changing formats or by porting the Font Software to
-a new environment.
-
-"Copyright Holder(s)" refers to all individuals and companies who have a
-copyright ownership of the Font Software.
-
-"Substantially Changed" refers to Modified Versions which can be easily
-identified as dissimilar to the Font Software by users of the Font
-Software comparing the Original Version with the Modified Version.
-
-To "Propagate" a work means to do anything with it that, without
-permission, would make you directly or secondarily liable for
-infringement under applicable copyright law, except executing it on a
-computer or modifying a private copy. Propagation includes copying,
-distribution (with or without modification and with or without charging
-a redistribution fee), making available to the public, and in some
-countries other activities as well.
-
-PERMISSION & CONDITIONS
-This licence does not grant any rights under trademark law and all such
-rights are reserved.
-
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of the Font Software, to propagate the Font Software, subject to
-the below conditions:
-
-1) Each copy of the Font Software must contain the above copyright
-notice and this licence. These can be included either as stand-alone
-text files, human-readable headers or in the appropriate machine-
-readable metadata fields within text or binary files as long as those
-fields can be easily viewed by the user.
-
-2) The font name complies with the following:
-(a) The Original Version must retain its name, unmodified.
-(b) Modified Versions which are Substantially Changed must be renamed to
-avoid use of the name of the Original Version or similar names entirely.
-(c) Modified Versions which are not Substantially Changed must be
-renamed to both (i) retain the name of the Original Version and (ii) add
-additional naming elements to distinguish the Modified Version from the
-Original Version. The name of such Modified Versions must be the name of
-the Original Version, with "derivative X" where X represents the name of
-the new work, appended to that name.
-
-3) The name(s) of the Copyright Holder(s) and any contributor to the
-Font Software shall not be used to promote, endorse or advertise any
-Modified Version, except (i) as required by this licence, (ii) to
-acknowledge the contribution(s) of the Copyright Holder(s) or (iii) with
-their explicit written permission.
-
-4) The Font Software, modified or unmodified, in part or in whole, must
-be distributed entirely under this licence, and must not be distributed
-under any other licence. The requirement for fonts to remain under this
-licence does not affect any document created using the Font Software,
-except any version of the Font Software extracted from a document
-created using the Font Software may only be distributed under this
-licence.
-
-TERMINATION
-This licence becomes null and void if any of the above conditions are
-not met.
-
-DISCLAIMER
-THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
-COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
-COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
-INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
-DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
-FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM OTHER
-DEALINGS IN THE FONT SOFTWARE.
-
-
-----------------------------------------------------------------------------------------------
 Unicode License v3 (Unicode-3.0)
 Used by: unicode-ident 1.0.27
 ----------------------------------------------------------------------------------------------
@@ -2310,7 +2113,8 @@ For more information, please refer to <http://unlicense.org/>
 Open Sans (assets/fonts/OpenSans-Bold.ttf)
 ----------------------------------------------------------------------------------------------
 
-OpenSans-Bold.ttf: Open Sans, digitized data copyright (c) 2010-2011, Google Corporation.
+OpenSans-Regular.ttf and OpenSans-Bold.ttf: Open Sans, digitized data copyright (c) 2010-2011,
+Google Corporation.
 Licensed under the Apache License, Version 2.0 (below). Unmodified.
 
 

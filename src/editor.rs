@@ -8,6 +8,7 @@
 //! [`WIDTH`] × [`HEIGHT`] and scaled with the window: the cells fill the space, and sizes, gaps
 //! and text follow the smaller of the width and height ratios.
 
+use crate::export_panel;
 use crate::i18n::{self, t, Lang};
 use crate::import_panel::{self, ImportUi, TOOLBAR_HEIGHT};
 use crate::knob::{self, knob};
@@ -237,6 +238,7 @@ pub(crate) fn draw_editor(
         midi.with_max_x(midi_left - MIDI_SETTINGS_GAP * s),
         s,
         params,
+        editor_ui.patterns.shown,
         &mut editor_ui.import,
     );
     if undone {
@@ -260,6 +262,11 @@ pub(crate) fn draw_editor(
             editor_ui.patterns.shown,
             &mut editor_ui.import,
         );
+    } else if let Some(dialog) = editor_ui.import.export.as_mut() {
+        let grid_area = panel(ui, grid_panel, s, t().export_panel);
+        let outcome =
+            export_panel::draw(ui, grid_area, s, params, editor_ui.patterns.shown, dialog);
+        editor_ui.import.export_done(outcome);
     } else {
         let grid_area = panel(ui, grid_panel, s, t().grid_panel);
         // Pad names from Bitwig, in the title strip.
@@ -339,18 +346,33 @@ fn panel(ui: &egui::Ui, rect: Rect, s: f32, title: &str) -> Rect {
     )
 }
 
-/// egui's fonts plus Open Sans Bold as the [`BOLD`] family, for the panel titles.
+/// Open Sans for everything (egui's own fonts are not built in): Regular for the proportional
+/// and monospace families, Bold as the [`BOLD`] family for the panel titles.
 fn fonts() -> egui::FontDefinitions {
-    let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert(
-        BOLD.to_owned(),
-        Arc::new(egui::FontData::from_static(include_bytes!(
-            "../assets/fonts/OpenSans-Bold.ttf"
-        ))),
-    );
-    fonts
-        .families
-        .insert(egui::FontFamily::Name(BOLD.into()), vec![BOLD.to_owned()]);
+    const REGULAR: &str = "Open Sans";
+    let mut fonts = egui::FontDefinitions::empty();
+    for (name, bytes) in [
+        (
+            REGULAR,
+            &include_bytes!("../assets/fonts/OpenSans-Regular.ttf")[..],
+        ),
+        (
+            BOLD,
+            &include_bytes!("../assets/fonts/OpenSans-Bold.ttf")[..],
+        ),
+    ] {
+        fonts.font_data.insert(
+            name.to_owned(),
+            Arc::new(egui::FontData::from_static(bytes)),
+        );
+    }
+    for (family, font) in [
+        (egui::FontFamily::Proportional, REGULAR),
+        (egui::FontFamily::Monospace, REGULAR),
+        (egui::FontFamily::Name(BOLD.into()), BOLD),
+    ] {
+        fonts.families.insert(family, vec![font.to_owned()]);
+    }
     fonts
 }
 
@@ -1305,18 +1327,42 @@ mod tests {
     /// MIDI row and "Playing"), a match status with Undo, the import panel open on a file with
     /// every message, "Undo import". Panel titles, labels and the texts in buttons.
     /// `import`: the import panel closed (None), or open, spreading over patterns or not.
-    fn texts_at_smallest_size(
-        lang: Lang,
-        import: Option<bool>,
-    ) -> Vec<crate::widgets::layout::Drawn> {
+    /// What the grid panel shows in a layout test.
+    #[derive(Clone, Copy, Debug)]
+    enum Shown {
+        Grid,
+        /// The import browser, spread across patterns or not.
+        Import(bool),
+        Favorites,
+        /// The export dialog, with a file that exists or not.
+        Export(bool),
+    }
+
+    const EVERY_PANEL: [Shown; 6] = [
+        Shown::Grid,
+        Shown::Import(false),
+        Shown::Import(true),
+        Shown::Favorites,
+        Shown::Export(false),
+        Shown::Export(true),
+    ];
+
+    fn texts_at_smallest_size(lang: Lang, shown: Shown) -> Vec<crate::widgets::layout::Drawn> {
         i18n::set_lang(lang);
         let params = Arc::new(DrumanyParams::default());
         params.pattern.set_midi_control(true);
         params.pattern.slot(0).set_rate(Some(0));
         let mut import_ui = ImportUi::default();
-        import_ui.open_for_test(&params.pattern, import.unwrap_or(false));
-        if import.is_none() {
-            import_ui.close_for_test();
+        import_ui.open_for_test(&params.pattern, matches!(shown, Shown::Import(true)));
+        match shown {
+            Shown::Import(_) => {}
+            Shown::Grid => import_ui.close_for_test(),
+            Shown::Favorites => import_ui.open_favorites_for_test(),
+            Shown::Export(exists) => {
+                import_ui.close_for_test();
+                import_ui.export =
+                    Some(crate::export_panel::ExportDialog::open_for_test(0, exists));
+            }
         }
         let import = import_ui;
         let mut editor_ui = EditorUi {
@@ -1365,10 +1411,52 @@ mod tests {
     }
 
     #[test]
+    fn pattern_letters_keep_clear_of_their_rate_label() {
+        for rate in 0..crate::rate::RATES as i32 {
+            for (width, height) in [(MIN_WIDTH, MIN_HEIGHT), (WIDTH as f32, HEIGHT as f32)] {
+                let (ctx, params, mut editor_ui) = empty_editor();
+                for p in 0..crate::pattern::NUM_PATTERNS {
+                    params.pattern.slot(p).set_rate(Some(rate));
+                }
+                let host = crate::preview::NoHost;
+                let setter = ParamSetter::new(&host);
+                let mut drawn = Vec::new();
+                // Twice: fonts are ready from the second frame on.
+                for _ in 0..2 {
+                    crate::pattern_bar::layout::take();
+                    let input = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            Pos2::ZERO,
+                            Vec2::new(width, height),
+                        )),
+                        ..Default::default()
+                    };
+                    let _ = ctx.run(input, |ctx| {
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::NONE)
+                            .show(ctx, |ui| {
+                                draw_editor(ui, &params, &setter, None, &mut editor_ui)
+                            });
+                    });
+                    drawn = crate::pattern_bar::layout::take();
+                }
+                assert_eq!(drawn.len(), crate::pattern::NUM_PATTERNS);
+                for (letter, label) in drawn {
+                    assert!(
+                        letter.right() + 1.5 <= label.left(),
+                        "{} at {width}: {letter:?} {label:?}",
+                        crate::rate::label(rate)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_text_fits_at_the_smallest_size_in_both_languages() {
         for lang in Lang::ALL {
-            for import in [None, Some(false), Some(true)] {
-                let texts = texts_at_smallest_size(lang, import);
+            for shown in EVERY_PANEL {
+                let texts = texts_at_smallest_size(lang, shown);
                 assert!(texts.len() > 30, "{lang:?}: only {} texts", texts.len());
                 // Each text inside its room (a button, a value box, a label's space).
                 for text in &texts {
@@ -1421,8 +1509,8 @@ mod tests {
             })
         };
         for lang in Lang::ALL {
-            for import in [None, Some(true)] {
-                for text in texts_at_smallest_size(lang, import) {
+            for shown in EVERY_PANEL {
+                for text in texts_at_smallest_size(lang, shown) {
                     assert!(missing(&text.text).is_empty(), "{lang:?}: {:?}", text.text);
                 }
             }
@@ -1430,10 +1518,32 @@ mod tests {
     }
 
     #[test]
+    fn open_sans_has_the_special_characters_we_use() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts());
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        let wanted = "–…×½¼åäöÅÄÖ";
+        for font in [
+            FontId::proportional(FONT_SIZE),
+            FontId::new(FONT_SIZE, egui::FontFamily::Name(BOLD.into())),
+        ] {
+            let missing: Vec<char> = ctx.fonts(|fonts| {
+                wanted
+                    .chars()
+                    .filter(|c| !fonts.has_glyphs(&font, &c.to_string()))
+                    .collect()
+            });
+            assert!(missing.is_empty(), "{font:?}: {missing:?}");
+        }
+    }
+
+    #[test]
     fn the_texts_follow_the_language() {
         let both = |lang| {
-            let mut texts = texts_at_smallest_size(lang, None);
-            texts.extend(texts_at_smallest_size(lang, Some(true)));
+            let mut texts = Vec::new();
+            for shown in EVERY_PANEL {
+                texts.extend(texts_at_smallest_size(lang, shown));
+            }
             texts
         };
         let (english, swedish) = (both(Lang::En), both(Lang::Sv));
@@ -1447,6 +1557,14 @@ mod tests {
             "Get pad names",
             "Undo import",
             "Cancel",
+            "Favorites",
+            "Favorites from every folder",
+            "MIDI EXPORT",
+            "File name",
+            "Pattern A",
+            "As the rows",
+            "Baked in",
+            "Replace",
         ] {
             assert!(has(&english, text) && !has(&swedish, text), "{text}");
         }
@@ -1457,11 +1575,29 @@ mod tests {
             "Hämta padnamn",
             "Ångra import",
             "Avbryt",
+            "Favoriter",
+            "Favoriter från alla mappar",
+            "MIDI-EXPORT",
+            "Filnamn",
+            "Mönster A",
+            "Som raderna",
+            "Inbakad",
+            "Ersätt",
+            "Exportera",
         ] {
             assert!(has(&swedish, text) && !has(&english, text), "{text}");
         }
         // The same in both.
-        for text in ["GROOVE", "EN", "SV", "Gate", "Auto-Advance", "General MIDI"] {
+        for text in [
+            "GROOVE",
+            "EN",
+            "SV",
+            "Gate",
+            "Auto-Advance",
+            "General MIDI",
+            "Export",
+            "A–H",
+        ] {
             assert!(has(&english, text) && has(&swedish, text), "{text}");
         }
     }
@@ -1538,14 +1674,22 @@ mod tests {
         let host = crate::preview::NoHost;
         let setter = ParamSetter::new(&host);
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/manual");
-        for (file, velocity_row, import_open) in [
-            ("overview.ppm", None, false),
-            ("velocity.ppm", Some(2), false),
-            ("import.ppm", None, true),
+        for (file, velocity_row, panel) in [
+            ("overview.ppm", None, ""),
+            ("velocity.ppm", Some(2), ""),
+            ("import.ppm", None, "import"),
+            ("export.ppm", None, "export"),
+            ("favorites.ppm", None, "favorites"),
         ] {
             let mut import = ImportUi::default();
-            if import_open {
+            if panel == "import" {
                 import.open_example_for_test();
+            }
+            if panel == "favorites" {
+                import.open_favorites_example_for_test();
+            }
+            if panel == "export" {
+                import.export = Some(crate::export_panel::ExportDialog::open_example_for_test());
             }
             let mut editor_ui = EditorUi {
                 patterns: PatternBarUi::new(pattern),
@@ -1834,7 +1978,7 @@ mod tests {
     #[test]
     fn too_long_row_names_end_in_an_ellipsis() {
         for lang in Lang::ALL {
-            let texts = texts_at_smallest_size(lang, None);
+            let texts = texts_at_smallest_size(lang, Shown::Grid);
             let shown: Vec<&str> = texts.iter().map(|t| t.text.as_str()).collect();
             assert!(
                 shown

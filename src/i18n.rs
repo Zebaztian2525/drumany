@@ -1,8 +1,8 @@
 //! Every text the user sees, in English (the default) and Swedish.
 //!
 //! [`t`] gives the table of the language in use. The language is chosen with the "EN / SV" button
-//! in the editor and kept in the shared config file (`~/.config/drumany/config.json`), so every
-//! instance uses the same one; it is not part of the plugin state.
+//! in the editor and kept in the shared config file (see [`crate::config`]), so every instance
+//! uses the same one; it is not part of the plugin state.
 //!
 //! Not here, on purpose:
 //! - Parameter names and units (Length, Rate, Velocity Normal …, "steps", "%"): what the host
@@ -222,6 +222,37 @@ pub struct Text {
     pub guess_bitwig_notes: &'static str,
     pub guess_bitwig_range: &'static str,
     pub guess_outside_range: &'static str,
+
+    // Favorites (import browser).
+    pub favorites: &'static str,
+    pub favorites_title: &'static str,
+    pub no_favorites: &'static str,
+    pub favorite_add: &'static str,
+    pub favorite_remove: &'static str,
+    pub favorite_missing: &'static str,
+
+    // MIDI export.
+    pub export: &'static str,
+    pub export_panel: &'static str,
+    pub file_name: &'static str,
+    pub export_what: &'static str,
+    pub export_shown: fn(&str) -> String,
+    pub export_notes: &'static str,
+    pub export_notes_rows: &'static str,
+    pub export_swing: &'static str,
+    pub swing_straight: &'static str,
+    pub swing_baked: &'static str,
+    /// "Pattern B: 2 bars at 1×".
+    pub export_one: fn(&str, usize, &str) -> String,
+    /// "A–H: 16 bars, 2 for each pattern in turn".
+    pub export_all: fn(usize) -> String,
+    pub export_left_out: &'static str,
+    pub file_exists: &'static str,
+    pub no_file_name: &'static str,
+    pub export_button: &'static str,
+    pub replace_button: &'static str,
+    pub exported: fn(&str) -> String,
+    pub could_not_write_file: fn(&str) -> String,
 }
 
 pub static EN: Text = Text {
@@ -353,6 +384,34 @@ both.",
     guess_bitwig_notes: "36 + 37 + 38 present",
     guess_bitwig_range: "all notes within 36–51",
     guess_outside_range: "notes outside 36–51",
+
+    favorites: "Favorites",
+    favorites_title: "Favorites from every folder",
+    no_favorites: "No favorites yet: click the star next to a .mid file.",
+    favorite_add: "Add to favorites",
+    favorite_remove: "Remove from favorites",
+    favorite_missing: "The file is no longer there",
+
+    export: "Export",
+    export_panel: "MIDI EXPORT",
+    file_name: "File name",
+    export_what: "Patterns",
+    export_shown: |p| format!("Pattern {p}"),
+    export_notes: "Notes",
+    export_notes_rows: "As the rows",
+    export_swing: "Swing",
+    swing_straight: "Straight",
+    swing_baked: "Baked in",
+    export_one: |p, bars, rate| format!("Pattern {p}: {} at {rate}", count(bars, "bar", "bars")),
+    export_all: |bars| format!("A–H: {bars} bars, 2 for each pattern in turn"),
+    export_left_out: "Straight from the grid: no Humanize, Drift or Chaos. Muted rows are left \
+out.",
+    file_exists: "A file with this name exists: it will be replaced.",
+    no_file_name: "Type a file name.",
+    export_button: "Export",
+    replace_button: "Replace",
+    exported: |name| format!("Exported {name}"),
+    could_not_write_file: |e| format!("Could not save the file: {e}"),
 };
 
 pub static SV: Text = Text {
@@ -484,6 +543,34 @@ i Bitwig, som \"Matcha efter namn\". Bara om Drumany Helper svarar. \"Ångra imp
     guess_bitwig_notes: "36 + 37 + 38 finns",
     guess_bitwig_range: "alla noter ligger på 36–51",
     guess_outside_range: "noter utanför 36–51",
+
+    favorites: "Favoriter",
+    favorites_title: "Favoriter från alla mappar",
+    no_favorites: "Inga favoriter än: klicka på stjärnan vid en .mid-fil.",
+    favorite_add: "Lägg till i favoriter",
+    favorite_remove: "Ta bort från favoriter",
+    favorite_missing: "Filen finns inte längre",
+
+    export: "Export",
+    export_panel: "MIDI-EXPORT",
+    file_name: "Filnamn",
+    export_what: "Mönster",
+    export_shown: |p| format!("Mönster {p}"),
+    export_notes: "Noter",
+    export_notes_rows: "Som raderna",
+    export_swing: "Swing",
+    swing_straight: "Rak",
+    swing_baked: "Inbakad",
+    export_one: |p, bars, rate| format!("Mönster {p}: {} i {rate}", count(bars, "takt", "takter")),
+    export_all: |bars| format!("A–H: {bars} takter, 2 per mönster i följd"),
+    export_left_out: "Rakt från rutnätet: utan Humanize, Drift och Chaos. Tystade rader tas inte \
+med.",
+    file_exists: "Det finns en fil med det namnet: den ersätts.",
+    no_file_name: "Skriv ett filnamn.",
+    export_button: "Exportera",
+    replace_button: "Ersätt",
+    exported: |name| format!("Exporterade {name}"),
+    could_not_write_file: |e| format!("Kunde inte spara filen: {e}"),
 };
 
 #[cfg(test)]

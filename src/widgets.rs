@@ -1,10 +1,10 @@
-//! Small flat widgets drawn with the egui painter, in the editor's palette: a text button and a
-//! −/+ number stepper. Sizes are at scale 1 times `s`.
+//! Small flat widgets drawn with the egui painter, in the editor's palette: a text button, a
+//! −/+ number stepper and a favorite star. Sizes are at scale 1 times `s`.
 
 use crate::editor::{corner_radius, BUTTON_FONT_SIZE};
 pub use crate::theme::DIM_TEXT;
 use crate::theme::{BACKGROUND, BLUE, BUTTON_HOVER, BUTTON_OFF, TEXT};
-use nih_plug_egui::egui::{self, Align2, FontId, Id, Pos2, Rect, Sense, Vec2};
+use nih_plug_egui::egui::{self, Align2, FontId, Id, Pos2, Rect, Sense, Stroke, Vec2};
 
 /// An active text button: Bitwig's blue, as the V button.
 const ACTIVE_FILL: nih_plug_egui::egui::Color32 = BLUE;
@@ -48,6 +48,51 @@ pub fn text_button(
     );
     log_text(text, rect, drawn, true);
     enabled && response.clicked()
+}
+
+/// A star that toggles (favorites): filled amber when `on`, an outline otherwise, brighter on
+/// hover. Drawn in the middle of `rect`.
+pub fn star_toggle(
+    ui: &egui::Ui,
+    s: f32,
+    id: impl std::hash::Hash,
+    rect: Rect,
+    on: bool,
+) -> egui::Response {
+    let response = ui.interact(rect, Id::new(id), Sense::click());
+    let outer = rect.height().min(rect.width()) * 0.36;
+    let inner = outer * 0.45;
+    let center = rect.center();
+    // Ten points, outer and inner in turn, the first one pointing up.
+    let points: Vec<Pos2> = (0..10)
+        .map(|i| {
+            let angle = std::f32::consts::PI * (i as f32 / 5.0 - 0.5);
+            let radius = if i % 2 == 0 { outer } else { inner };
+            center + Vec2::angled(angle) * radius
+        })
+        .collect();
+    let painter = ui.painter();
+    if on {
+        let color = if response.hovered() {
+            crate::theme::VELOCITY_BAR
+        } else {
+            crate::theme::ORANGE
+        };
+        // A star isn't convex: the inner pentagon plus a triangle per tip.
+        let pentagon: Vec<Pos2> = points.iter().skip(1).step_by(2).copied().collect();
+        painter.add(egui::Shape::convex_polygon(pentagon, color, Stroke::NONE));
+        for tip in (0..10).step_by(2) {
+            let triangle = vec![points[(tip + 9) % 10], points[tip], points[tip + 1]];
+            painter.add(egui::Shape::convex_polygon(triangle, color, Stroke::NONE));
+        }
+    } else {
+        let color = if response.hovered() { TEXT } else { DIM_TEXT };
+        painter.add(egui::Shape::closed_line(
+            points,
+            Stroke::new(1.0 * s, color),
+        ));
+    }
+    response
 }
 
 /// Note a text and its room (see [`layout`]). Nothing outside tests.
