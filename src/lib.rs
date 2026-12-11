@@ -1,0 +1,2679 @@
+use nih_plug::prelude::*;
+use nih_plug_egui::EguiState;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Arc;
+
+mod bitwig;
+mod config;
+mod editor;
+mod groove;
+mod i18n;
+mod import_panel;
+mod kit;
+mod knob;
+mod midi_control;
+mod midi_import;
+mod pad_names;
+mod pattern;
+mod pattern_bar;
+#[cfg(test)]
+mod preview;
+mod random;
+mod rate;
+mod state;
+mod theme;
+mod widgets;
+use groove::{Groove, StepPlan};
+use midi_control::{control_index, MidiControl, Quantize, Switch};
+use pattern::{Pattern, NUM_ROWS, NUM_STEPS, STEPS_PER_BAR};
+use rate::Bars;
+
+/// The playhead while the transport is stopped.
+pub const PLAYHEAD_STOPPED: i64 = i64::MIN;
+
+/// Saved editor state from the fixed-size window (before 32 steps).
+const OLD_EDITOR_STATE: &str = r#"{"size":[760,480]}"#;
+/// Default Length cap: no cap (each pattern's own length decides).
+const DEFAULT_LENGTH: i32 = NUM_STEPS as i32;
+/// Host sixteenths per beat (4/4).
+const SIXTEENTHS_PER_BEAT: f64 = 4.0;
+/// Note length as a fraction of the distance to the next trigger, so the NoteOff always comes
+/// before the next NoteOn.
+const NOTE_LENGTH_FRACTION: f64 = 0.9;
+/// A new Rate that comes this late after a bar start (in sixteenths: a 1/32 note) still counts
+/// from that bar start.
+const RATE_LATE_SIXTEENTHS: f64 = 0.5;
+/// Float slack (in steps) when deciding whether a step boundary lies at/after the block start.
+const STEP_EPSILON: f64 = 1e-6;
+/// Scheduled steps kept per row: the one playing and the next one, which can start while the
+/// previous step's (delayed) hits are still due.
+const QUEUE_LEN: usize = 2;
+/// Incoming events kept per block; more are dropped rather than allocating on the audio thread.
+const MAX_INPUT_EVENTS: usize = 1024;
+/// A block that starts at most this far (in beats) after the loop start, right where the
+/// previous one reached the loop end, is the loop starting over. (nih-plug adds the block's
+/// offset to a position the host gave for a mid-block loop restart, so it comes out late.)
+const LOOP_RESTART_SLACK: f64 = 1.0;
+
+/// A note that is sounding on one row.
+#[derive(Clone, Copy)]
+struct SoundingNote {
+    /// The note that was actually sent, so a note change mid-note still gets the right NoteOff.
+    note: u8,
+    /// Samples from the start of the current block until the NoteOff.
+    off_in: u64,
+}
+
+/// The hits of one step on one row (1 + ratchets), positioned in global steps (see
+/// [`rate`]) so they survive block boundaries and follow tempo changes. Already includes the
+/// step's delay.
+#[derive(Clone, Copy)]
+struct ScheduledStep {
+    plan: StepPlan,
+    /// Global step the hits belong to (for per-hit randomness).
+    step: i64,
+    /// Position of the next hit, in global steps.
+    next_pos: f64,
+    /// Distance between hits, in steps.
+    interval: f64,
+    /// Index of the next hit, 0..plan.hits.
+    next_hit: u8,
+}
+
+struct Drumany {
+    params: Arc<DrumanyParams>,
+    /// For the GUI's playheads: steps since the playing pattern started (each row's step is this
+    /// mod its length), or [`PLAYHEAD_STOPPED`].
+    playhead: Arc<AtomicI64>,
+    sample_rate: f32,
+    /// One sounding note per row.
+    sounding: [Option<SoundingNote>; NUM_ROWS],
+    /// Scheduled steps per row, oldest first.
+    scheduled: [[Option<ScheduledStep>; QUEUE_LEN]; NUM_ROWS],
+    /// Global step of the last step triggered, to avoid double-triggering a boundary that falls
+    /// exactly on a block edge.
+    last_step: Option<i64>,
+    /// Host bars in global steps, at the Rate in effect: where Rate last changed and how many
+    /// steps a bar has. A new Rate takes over at the next bar start.
+    bars: Bars,
+    /// Where the next block should start (in beats) if the transport keeps running continuously.
+    expected_next_beat: Option<f64>,
+    /// The pattern being played and the global step it started on: the pattern's step is
+    /// (global step − anchor) mod its played length.
+    current: usize,
+    anchor: i64,
+    /// MIDI pattern control: held notes and waiting changes.
+    midi: MidiControl,
+    /// MIDI control was on in the previous block.
+    midi_was_on: bool,
+    /// The transport ran in the previous block.
+    was_running: bool,
+    /// MIDI control changed the pattern while stopped: it starts with the first bar.
+    midi_restart: bool,
+    /// Incoming events of the block being processed. Allocated once.
+    input: Vec<NoteEvent<()>>,
+    /// Where the part of the host's block being run starts, in samples: added to the timing of
+    /// the events sent.
+    out_offset: u32,
+}
+
+/// What the host says about the transport for one block.
+#[derive(Clone, Copy, Debug)]
+struct BlockTransport {
+    playing: bool,
+    pos_beats: Option<f64>,
+    tempo: Option<f64>,
+    /// The loop, in beats, when it is on.
+    loop_range: Option<(f64, f64)>,
+}
+
+/// Where a block's events go: the host, or a test.
+type Out<'a> = dyn FnMut(NoteEvent<()>) + 'a;
+
+#[derive(Params)]
+pub struct DrumanyParams {
+    /// Saved with the host project. Lock-free, so a GUI can edit it while the audio thread plays.
+    #[persist = "pattern"]
+    pub pattern: Pattern,
+
+    /// Velocity for steps without accent.
+    #[id = "vel_normal"]
+    pub velocity_normal: IntParam,
+    /// Velocity for steps marked in the accent lane.
+    #[id = "vel_accent"]
+    pub velocity_accent: IntParam,
+    /// Cap on the pattern length: each pattern plays min(its own length, Length) steps and wraps
+    /// there regardless of the bar. Before patterns A–H this was the pattern length itself.
+    #[id = "length"]
+    pub length: IntParam,
+    /// Steps per sixteenth: ¼, ½, 1, 1.5, 2, 3 (an index into [`rate`]'s values). A change takes
+    /// effect at the next bar start.
+    #[id = "rate"]
+    pub rate: IntParam,
+    /// Swing in percent: 50 = straight, 66.7 = triplet feel, 75 = dotted.
+    #[id = "swing"]
+    pub swing: FloatParam,
+    /// Random velocity per hit and delay per step.
+    #[id = "humanize"]
+    pub humanize: FloatParam,
+    /// Slow shared velocity/timing curve over about two bars.
+    #[id = "drift"]
+    pub drift: FloatParam,
+    /// Skipped steps and ghost notes.
+    #[id = "chaos"]
+    pub chaos: FloatParam,
+    /// Seed for all randomness. Same seed, same performance.
+    #[id = "seed"]
+    pub seed: IntParam,
+
+    /// Editor window size, saved with the host project.
+    #[persist = "editor-state"]
+    editor_state: Arc<EguiState>,
+}
+
+fn percent_param(name: &str) -> FloatParam {
+    FloatParam::new(
+        name,
+        0.0,
+        FloatRange::Linear {
+            min: 0.0,
+            max: 100.0,
+        },
+    )
+    .with_unit(" %")
+    .with_step_size(1.0)
+    .with_value_to_string(formatters::v2s_f32_rounded(0))
+}
+
+/// Rate, starting at `index` (tests start it elsewhere).
+fn rate_param(index: i32) -> IntParam {
+    IntParam::new(
+        "Rate",
+        index,
+        IntRange::Linear {
+            min: 0,
+            max: rate::RATES as i32 - 1,
+        },
+    )
+    .with_value_to_string(Arc::new(|index| rate::label(index).to_owned()))
+    .with_string_to_value(Arc::new(rate::parse))
+}
+
+/// Swing, starting at `percent` (tests start it elsewhere).
+fn swing_param(percent: f32) -> FloatParam {
+    FloatParam::new(
+        "Swing",
+        percent,
+        FloatRange::Linear {
+            min: 50.0,
+            max: 75.0,
+        },
+    )
+    .with_unit(" %")
+    .with_step_size(0.1)
+    .with_value_to_string(formatters::v2s_f32_rounded(1))
+}
+
+impl Default for DrumanyParams {
+    fn default() -> Self {
+        Self {
+            pattern: Pattern::default(),
+            velocity_normal: IntParam::new(
+                "Velocity Normal",
+                100,
+                IntRange::Linear { min: 1, max: 127 },
+            ),
+            velocity_accent: IntParam::new(
+                "Velocity Accent",
+                127,
+                IntRange::Linear { min: 1, max: 127 },
+            ),
+            length: IntParam::new(
+                "Length",
+                DEFAULT_LENGTH,
+                IntRange::Linear {
+                    min: 1,
+                    max: NUM_STEPS as i32,
+                },
+            )
+            .with_unit(" steps"),
+            rate: rate_param(rate::DEFAULT_RATE),
+            swing: swing_param(50.0),
+            humanize: percent_param("Humanize"),
+            drift: percent_param("Drift"),
+            chaos: percent_param("Chaos"),
+            seed: IntParam::new("Seed", 0, IntRange::Linear { min: 0, max: 999 }),
+            editor_state: EguiState::from_size(editor::WIDTH, editor::HEIGHT),
+        }
+    }
+}
+
+impl Default for Drumany {
+    fn default() -> Self {
+        Self {
+            params: Arc::new(DrumanyParams::default()),
+            playhead: Arc::new(AtomicI64::new(PLAYHEAD_STOPPED)),
+            sample_rate: 44100.0,
+            sounding: [None; NUM_ROWS],
+            scheduled: [[None; QUEUE_LEN]; NUM_ROWS],
+            last_step: None,
+            bars: Bars::default(),
+            expected_next_beat: None,
+            current: 0,
+            anchor: 0,
+            midi: MidiControl::new(Some(0)),
+            midi_was_on: false,
+            was_running: false,
+            midi_restart: false,
+            input: Vec::with_capacity(MAX_INPUT_EVENTS),
+            out_offset: 0,
+        }
+    }
+}
+
+/// Where global step `step` triggers, in steps. Odd sixteenths (counted on the global step, so
+/// the swing follows the bar whatever the pattern length) are pushed back by `delay` steps.
+fn trigger_pos(step: i64, delay: f64) -> f64 {
+    step as f64 + if step.rem_euclid(2) == 1 { delay } else { 0.0 }
+}
+
+/// Steps pattern `p` plays: its own length, capped by the Length parameter.
+#[cfg(test)]
+fn played_length(pattern: &Pattern, p: usize, cap: i32) -> i64 {
+    (pattern.slot(p).length() as i64)
+        .min(cap as i64)
+        .clamp(1, NUM_STEPS as i64)
+}
+
+/// Positions in one part of a block, in steps of the Rate in effect: where it starts and ends,
+/// and conversions between steps and samples.
+#[derive(Clone, Copy)]
+struct Grid {
+    samples_per_step: f64,
+    /// The part's first and end position, in global steps.
+    start: f64,
+    end: f64,
+    /// A control note up to a sample after a boundary still counts as on it.
+    late: f64,
+    ms_to_steps: f64,
+    num_samples: u64,
+}
+
+impl Grid {
+    /// A part of `num_samples` starting `sixteenths` into the song, with `bars`.
+    fn new(
+        bars: &Bars,
+        sixteenths: f64,
+        samples_per_beat: f64,
+        num_samples: u64,
+        sample_rate: f64,
+    ) -> Self {
+        let samples_per_step = samples_per_beat / SIXTEENTHS_PER_BEAT / bars.rate();
+        let start = bars.step_at(sixteenths);
+        Self {
+            samples_per_step,
+            start,
+            end: start + num_samples as f64 / samples_per_step,
+            late: 1.0 / samples_per_step + STEP_EPSILON,
+            ms_to_steps: sample_rate / 1000.0 / samples_per_step,
+            num_samples,
+        }
+    }
+
+    /// The position of the sample `timing` samples into the part.
+    fn pos_of(&self, timing: u64) -> f64 {
+        self.start + timing as f64 / self.samples_per_step
+    }
+
+    /// The sample (into the part) of position `pos`, kept inside the part.
+    fn offset(&self, pos: f64) -> u64 {
+        (((pos - self.start) * self.samples_per_step)
+            .round()
+            .max(0.0) as u64)
+            .min(self.num_samples - 1)
+    }
+
+    /// A note's length in samples for `steps` to the next trigger.
+    fn note_samples(&self, steps: f64) -> u64 {
+        (steps * self.samples_per_step * NOTE_LENGTH_FRACTION)
+            .round()
+            .max(1.0) as u64
+    }
+}
+
+/// The pattern that will play from host bar `bar` after a start or jump, as [`select_pattern`]
+/// will pick it (without taking the queued one): Auto-Advance's, a queued one if the start is on
+/// the bar start, otherwise the one playing. Only for choosing the Rate up front.
+fn upcoming_pattern(pattern: &Pattern, bar: i64, at_bar_start: bool) -> usize {
+    if pattern.auto_advance() {
+        if let Some((p, _)) = pattern.chain_at(bar) {
+            return p;
+        }
+    }
+    match pattern.queued() {
+        Some(q) if at_bar_start => q,
+        _ => pattern.playing(),
+    }
+}
+
+/// Which pattern plays from global step `step`, and the step it started on (its anchor), given
+/// the pattern (`current`, `anchor`) that played before. `fresh`: the first step after a start
+/// or a jump.
+///
+/// Changes happen only at a (host) bar start, found with `bars`, or on a fresh start
+/// when the answer doesn't depend on what came before:
+/// - Auto-Advance with a chain: the chain's pattern for this bar, from the bar it started in.
+///   Worked out from the bar number alone, so a jump lands where continuous play would be.
+/// - Otherwise a queued pattern takes over at the bar start, from its step 0.
+/// - A pattern set while the transport was stopped (or loaded) starts at its first bar start.
+fn select_pattern(
+    pattern: &Pattern,
+    step: i64,
+    fresh: bool,
+    current: usize,
+    anchor: i64,
+    bars: &Bars,
+) -> (usize, i64) {
+    let bar = bars.bar_of(step);
+    let bar_start = bars.bar_start(bar);
+    let at_bar_start = step == bar_start;
+    if !at_bar_start && !fresh {
+        return (current, anchor);
+    }
+    if pattern.auto_advance() {
+        if let Some((p, start_bar)) = pattern.chain_at(bar) {
+            pattern.queue(None);
+            pattern.set_playing(p);
+            return (p, bars.bar_start(start_bar));
+        }
+    }
+    if at_bar_start {
+        if let Some(q) = pattern.take_queued() {
+            pattern.set_playing(q);
+            return (q, bar_start);
+        }
+    }
+    let playing = pattern.playing();
+    if playing != current {
+        return (playing, bar_start);
+    }
+    (current, anchor)
+}
+
+impl Drumany {
+    fn send_note_off(&mut self, out: &mut Out, row: usize, timing: u32) {
+        if let Some(sounding) = self.sounding[row].take() {
+            out(NoteEvent::NoteOff {
+                timing: timing + self.out_offset,
+                voice_id: None,
+                channel: 0,
+                note: sounding.note,
+                velocity: 0.0,
+            });
+        }
+    }
+
+    /// Send every NoteOff due at or before `limit` samples into the block, in time order.
+    fn flush_note_offs(&mut self, out: &mut Out, limit: u64) {
+        loop {
+            let next = (0..NUM_ROWS)
+                .filter_map(|row| self.sounding[row].map(|s| (row, s.off_in)))
+                .filter(|&(_, off)| off <= limit)
+                .min_by_key(|&(_, off)| off);
+            match next {
+                Some((row, off)) => self.send_note_off(out, row, off as u32),
+                None => break,
+            }
+        }
+    }
+
+    /// Stop/jump/silence: end every sounding note at `timing` and drop everything scheduled.
+    fn all_notes_off(&mut self, out: &mut Out, timing: u32) {
+        for row in 0..NUM_ROWS {
+            self.send_note_off(out, row, timing);
+        }
+        self.scheduled = [[None; QUEUE_LEN]; NUM_ROWS];
+    }
+
+    fn send_note_on(
+        &mut self,
+        out: &mut Out,
+        row: usize,
+        note: u8,
+        velocity: f32,
+        offset: u64,
+        length: u64,
+    ) {
+        out(NoteEvent::NoteOn {
+            timing: offset as u32 + self.out_offset,
+            voice_id: None,
+            channel: 0,
+            note,
+            velocity,
+        });
+        self.sounding[row] = Some(SoundingNote {
+            note,
+            off_in: offset + length,
+        });
+    }
+
+    /// Queue a step's hits on a row. If the queue is full the oldest is dropped.
+    fn schedule(&mut self, row: usize, scheduled: ScheduledStep) {
+        let queue = &mut self.scheduled[row];
+        if queue[QUEUE_LEN - 1].is_some() {
+            queue.rotate_left(1);
+            queue[QUEUE_LEN - 1] = None;
+        }
+        let free = queue.iter().position(Option::is_none).unwrap();
+        queue[free] = Some(scheduled);
+    }
+
+    /// The scheduled hit that comes first, as (row, queue slot, position in steps).
+    fn next_hit(&self) -> Option<(usize, usize, f64)> {
+        (0..NUM_ROWS)
+            .flat_map(|row| (0..QUEUE_LEN).map(move |slot| (row, slot)))
+            .filter_map(|(row, slot)| self.scheduled[row][slot].map(|s| (row, slot, s.next_pos)))
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+    }
+
+    /// From host bar `bar` on, `steps_per_bar` steps per bar. Hits and a planned MIDI change
+    /// still to come move with the song: the same moment, the new step length.
+    fn change_rate(&mut self, bar: i64, steps_per_bar: i64) {
+        let old = self.bars;
+        let new = old.changed_at(bar, steps_per_bar);
+        for scheduled in self.scheduled.iter_mut().flatten().flatten() {
+            if scheduled.next_pos >= new.step as f64 {
+                scheduled.next_pos = old.remap(&new, scheduled.next_pos);
+                scheduled.interval *= new.rate() / old.rate();
+            }
+        }
+        self.midi.remap_pending(|pos| old.remap(&new, pos));
+        self.bars = new;
+    }
+
+    /// The Rate parameter: an index into [`rate`]'s values.
+    fn rate_setting(&self) -> i32 {
+        self.params.rate.value()
+    }
+
+    /// Forget the playhead so the next running block is treated as a fresh start.
+    fn reset_position(&mut self) {
+        self.last_step = None;
+        self.expected_next_beat = None;
+        self.playhead.store(PLAYHEAD_STOPPED, Ordering::Relaxed);
+    }
+
+    /// Decide what each row plays on pattern `p`'s step `counter` (steps since it started;
+    /// global step `step`, for the randomness) triggered at `pos`, and schedule it. `gap` is the
+    /// time to the next trigger. The accent lane is at `counter` mod the pattern's length, each
+    /// row at `counter` mod its own (both capped by `cap`), so rows of different lengths drift
+    /// apart and meet again, from the same start.
+    #[allow(clippy::too_many_arguments)]
+    fn plan_step(
+        &mut self,
+        pattern: &Pattern,
+        groove: &Groove,
+        p: usize,
+        step: i64,
+        counter: i64,
+        cap: usize,
+        pos: f64,
+        gap: f64,
+        ms_to_steps: f64,
+    ) {
+        let slot = pattern.slot(p);
+        let index = counter.rem_euclid(slot.played_length(cap) as i64) as usize;
+        for row in 0..NUM_ROWS {
+            // Muted/non-soloed rows don't trigger; a note they already started ends normally.
+            if !pattern.is_audible(row) {
+                continue;
+            }
+            let row_index = counter.rem_euclid(slot.played_row_length(row, cap) as i64) as usize;
+            if let Some(plan) = groove.plan(pattern, p, row, step, index, row_index) {
+                self.schedule(
+                    row,
+                    ScheduledStep {
+                        plan,
+                        step,
+                        next_pos: pos + plan.delay_ms * ms_to_steps,
+                        // A step with N hits splits the time to the next trigger in N parts.
+                        interval: gap / plan.hits as f64,
+                        next_hit: 0,
+                    },
+                );
+            }
+        }
+    }
+
+    /// MIDI control: the pattern goes quiet at `offset`. Sounding notes get their NoteOff.
+    fn silence(&mut self, out: &mut Out, pattern: &Pattern, offset: u64) {
+        self.all_notes_off(out, offset as u32);
+        pattern.set_silent(true);
+    }
+
+    /// MIDI control: pattern `p` plays from now.
+    fn start_pattern(&mut self, pattern: &Pattern, p: usize) {
+        self.current = p;
+        pattern.set_playing(p);
+        pattern.set_silent(false);
+    }
+
+    /// One block: incoming events in `input` (sorted by timing), the generated and passed-on
+    /// events to `out` in time order. Everything the host gives is in `transport`, so tests can
+    /// drive it without a host.
+    fn run_block(
+        &mut self,
+        transport: BlockTransport,
+        num_samples: u64,
+        input: &[NoteEvent<()>],
+        out: &mut Out,
+    ) {
+        // When the block crosses the loop end, run it in parts: up to the loop end, then from
+        // the loop start, so what comes after the restart is at its real position.
+        let mut transport = transport;
+        let mut done = 0;
+        let mut first = 0;
+        loop {
+            let rest = num_samples - done;
+            let split = match (transport.playing, transport.pos_beats, transport.tempo) {
+                (true, Some(pos), Some(tempo)) if tempo > 0.0 => {
+                    transport.loop_range.and_then(|(start, end)| {
+                        let to_end = ((end - pos) * self.sample_rate as f64 * 60.0 / tempo).round();
+                        (end > start && to_end >= 1.0 && to_end < rest as f64)
+                            .then_some(to_end as u64)
+                    })
+                }
+                _ => None,
+            };
+            let len = split.unwrap_or(rest);
+            let end = (done + len) as u32;
+            let count = match split {
+                Some(_) => input[first..]
+                    .iter()
+                    .take_while(|e| e.timing() < end)
+                    .count(),
+                None => input.len() - first,
+            };
+            self.run_part(
+                transport,
+                done as u32,
+                len,
+                &input[first..first + count],
+                out,
+            );
+            first += count;
+            done += len;
+            match (split, transport.loop_range) {
+                (Some(_), Some((loop_start, _))) => transport.pos_beats = Some(loop_start),
+                _ => break,
+            }
+        }
+    }
+
+    /// Samples `offset..offset + num_samples` of the host's block, with no loop restart inside.
+    /// `input` has the incoming events of that part, timed from the host block's start.
+    fn run_part(
+        &mut self,
+        transport: BlockTransport,
+        offset: u32,
+        num_samples: u64,
+        input: &[NoteEvent<()>],
+        out: &mut Out,
+    ) {
+        self.out_offset = offset;
+        let timing = |event: &NoteEvent<()>| event.timing().saturating_sub(offset) as u64;
+        let params = self.params.clone();
+        let pattern = &params.pattern;
+
+        // MIDI control settings, read once per block.
+        let midi_on = pattern.midi_control();
+        let latch = pattern.midi_latch();
+        let quantize = pattern.midi_quantize();
+        let base_note = pattern.midi_base_note();
+        let thru = pattern.midi_thru();
+        if midi_on != self.midi_was_on {
+            // Taking over (or handing back): start from what plays now.
+            self.midi = MidiControl::new(Some(self.current));
+            pattern.set_silent(false);
+            self.midi_was_on = midi_on;
+        }
+        // A control note event: (pattern, pressed). Anything else is passed on (or dropped).
+        let control = |event: &NoteEvent<()>| -> Option<(usize, bool)> {
+            if !midi_on {
+                return None;
+            }
+            match *event {
+                NoteEvent::NoteOn { note, velocity, .. } => {
+                    control_index(note, base_note).map(|p| (p, velocity > 0.0))
+                }
+                NoteEvent::NoteOff { note, .. } | NoteEvent::PolyPressure { note, .. } => {
+                    control_index(note, base_note).map(|p| (p, false))
+                }
+                _ => None,
+            }
+        };
+        let apply_control =
+            |midi: &mut MidiControl, (p, pressed): (usize, bool), event| match (pressed, event) {
+                (true, _) => midi.note_on(p),
+                (false, NoteEvent::NoteOff { .. }) => midi.note_off(p),
+                _ => {}
+            };
+
+        let (mut block_start_beat, tempo) =
+            match (transport.playing, transport.pos_beats, transport.tempo) {
+                (true, Some(pos), Some(tempo)) if tempo > 0.0 => (pos, tempo),
+                _ => {
+                    // Stopped (or no usable position): silence anything still sounding. Held
+                    // control notes are forgotten at the stop.
+                    if self.was_running {
+                        self.midi.stop();
+                        self.was_running = false;
+                    }
+                    self.all_notes_off(out, 0);
+                    self.reset_position();
+                    for event in input {
+                        match control(event) {
+                            Some(c) => apply_control(&mut self.midi, c, *event),
+                            None if thru => out(*event),
+                            None => {}
+                        }
+                    }
+                    if midi_on {
+                        // Nothing plays, so nothing to wait for: settle now. The pattern then
+                        // starts with the first bar when the transport runs.
+                        let was = (self.current, pattern.is_silent());
+                        match self.midi.settle(latch) {
+                            Some(p) => self.start_pattern(pattern, p),
+                            None => pattern.set_silent(true),
+                        }
+                        if (self.current, pattern.is_silent()) != was {
+                            self.midi_restart = true;
+                        }
+                    }
+                    return;
+                }
+            };
+        self.was_running = true;
+
+        let samples_per_beat = self.sample_rate as f64 * 60.0 / tempo;
+        // The loop starting over: the previous block reached the loop end and this one starts
+        // (a little after, see LOOP_RESTART_SLACK) the loop start. It starts right on it.
+        if let (Some(expected), Some((loop_start, loop_end))) =
+            (self.expected_next_beat, transport.loop_range)
+        {
+            let samples = |a: f64, b: f64| (a - b).abs() * samples_per_beat;
+            if samples(expected, loop_end) <= 1.0
+                && samples(block_start_beat, expected) > 1.0
+                && block_start_beat > loop_start - 1.0 / samples_per_beat
+                && block_start_beat < loop_start + LOOP_RESTART_SLACK
+            {
+                block_start_beat = loop_start;
+            }
+        }
+        // Jump detection: if this block doesn't start where the previous one ended (loop,
+        // relocate), end the sounding notes and start counting steps afresh.
+        let jumped = match self.expected_next_beat {
+            Some(expected) => (block_start_beat - expected).abs() * samples_per_beat > 1.0,
+            None => true,
+        };
+
+        let sixteenths = block_start_beat * SIXTEENTHS_PER_BEAT;
+        let block_end_beat = block_start_beat + num_samples as f64 / samples_per_beat;
+        let sample_rate = self.sample_rate as f64;
+        let grid_at =
+            |bars: &Bars| Grid::new(bars, sixteenths, samples_per_beat, num_samples, sample_rate);
+        // Provisional for a jump: only the notes right at the new position are read with it.
+        let mut grid = grid_at(&self.bars);
+
+        let mut next_input = 0;
+        if jumped {
+            // First the jump: everything stops, the steps are counted afresh.
+            self.all_notes_off(out, 0);
+            self.last_step = None;
+            if midi_on {
+                // Then the notes at the new position (a clip's note on the loop start, the note
+                // under the playhead after a click): they count right there, whatever the
+                // quantizing.
+                while let Some(event) = input
+                    .get(next_input)
+                    .filter(|e| grid.pos_of(timing(e)) <= grid.start + grid.late)
+                {
+                    next_input += 1;
+                    match control(event) {
+                        Some(c) => apply_control(&mut self.midi, c, *event),
+                        None if thru => out(*event),
+                        None => {}
+                    }
+                }
+                // What the held (Latch: last) note says plays from here, in step with the bar,
+                // as after a start. Nothing that was waiting waits any longer.
+                match self.midi.settle(latch) {
+                    Some(p) => self.start_pattern(pattern, p),
+                    None => pattern.set_silent(true),
+                }
+                self.midi_restart = true;
+            }
+        }
+
+        // Rate: the playing pattern's own, or the Rate parameter (automated or modulated alike).
+        let parameter_rate = self.rate_setting();
+        let steps_per_bar_of =
+            |p: usize| rate::steps_per_bar(pattern.slot(p).effective_rate(parameter_rate));
+        let bar_len = STEPS_PER_BAR as f64;
+        let nearest_bar = (sixteenths / bar_len).round();
+        // Sixteenths since the nearest bar start (negative: just before it).
+        let since_bar = sixteenths - nearest_bar * bar_len;
+        let one_sample = SIXTEENTHS_PER_BEAT / samples_per_beat;
+        if jumped {
+            // After a start or jump, steps count as if the Rate of the pattern playing here had
+            // been the same since the song start, so every position is the same however it was
+            // reached.
+            let bar = ((sixteenths + one_sample) / bar_len).floor() as i64;
+            let p = if midi_on {
+                self.current
+            } else {
+                upcoming_pattern(pattern, bar, since_bar.abs() <= one_sample)
+            };
+            let new = Bars::new(steps_per_bar_of(p));
+            if new != self.bars {
+                // The pattern keeps its place in its bar.
+                self.anchor = self.bars.convert(&new, self.anchor);
+                self.bars = new;
+            }
+        } else {
+            // While playing on, a new Rate takes over at a bar start: the step loop changes it
+            // there. A value that comes on the bar start or a little after (within a 1/32 note:
+            // automation or a modulator that lands late) still counts from that bar start.
+            let wanted = steps_per_bar_of(self.current);
+            if wanted != self.bars.steps_per_bar
+                && since_bar >= -one_sample
+                && since_bar <= RATE_LATE_SIXTEENTHS
+            {
+                self.change_rate(nearest_bar as i64, wanted);
+            }
+        }
+        grid = grid_at(&self.bars);
+
+        if midi_on {
+            // Settings may have changed (Gate ↔ Latch, MIDI control just switched on).
+            self.midi
+                .reconcile(latch, quantize, grid.start, grid.late, &self.bars);
+        }
+
+        let cap = params.length.value();
+        let groove = Groove {
+            seed: params.seed.value() as u32,
+            humanize: params.humanize.value() as f64 / 100.0,
+            drift: params.drift.value() as f64 / 100.0,
+            chaos: params.chaos.value() as f64 / 100.0,
+            velocity_normal: params.velocity_normal.value() as f64,
+            velocity_accent: params.velocity_accent.value() as f64,
+        };
+        // delay = (2 × swing − 1) steps: 50 % → 0, 66.7 % → 1/3, 75 % → 1/2.
+        let delay = (2.0 * params.swing.value() as f64 / 100.0 - 1.0).clamp(0.0, 0.5);
+
+        // Playhead: the latest step whose (swung) trigger lies at or before the block start.
+        let mut current_step = (grid.start + STEP_EPSILON).floor() as i64;
+        if trigger_pos(current_step, delay) > grid.start + STEP_EPSILON {
+            current_step -= 1;
+        }
+        self.playhead
+            .store(current_step - self.anchor, Ordering::Relaxed);
+
+        // First step to consider. While running continuously that's the one after the last
+        // trigger (never twice, never skipped, even if the swing amount just changed). After a
+        // start or jump it's the first step whose trigger is at or after the block start.
+        let mut step = match self.last_step {
+            Some(last) => last + 1,
+            None => {
+                let mut step = (grid.start - STEP_EPSILON).ceil() as i64 - 1;
+                while trigger_pos(step, delay) < grid.start - STEP_EPSILON {
+                    step += 1;
+                }
+                step
+            }
+        };
+
+        // Walk all events in [block_start, block_end) in time order:
+        // - incoming events: control notes plan pattern changes, other notes are passed on,
+        // - a pattern change at its own sample (MIDI control, Direct),
+        // - scheduled hits (delayed by humanize/drift, plus ratchets) send the notes,
+        // - step triggers (at the swung position) pick the pattern and schedule what each row
+        //   plays.
+        // On a tie: incoming events first (a control note on a boundary counts for it), then a
+        // Direct change, then hits, then the step, so a zero-delay hit is scheduled before it
+        // is played.
+        loop {
+            let step_pos = trigger_pos(step, delay);
+            let input_event = input
+                .get(next_input)
+                .filter(|e| grid.pos_of(timing(e)) <= step_pos);
+            let direct = self
+                .midi
+                .pending()
+                .filter(|_| midi_on && quantize == Quantize::Direct)
+                .filter(|p| p.at < step_pos - STEP_EPSILON);
+            let next_hit = self.next_hit().filter(|&(_, _, pos)| pos < step_pos);
+
+            if let Some(event) = input_event.filter(|e| {
+                direct.is_none_or(|d| grid.pos_of(timing(e)) <= d.at)
+                    && next_hit.is_none_or(|(_, _, pos)| grid.pos_of(timing(e)) <= pos)
+            }) {
+                next_input += 1;
+                let offset = timing(event).min(num_samples - 1);
+                self.flush_note_offs(out, offset);
+                match control(event) {
+                    Some(c) => {
+                        apply_control(&mut self.midi, c, *event);
+                        self.midi.reconcile(
+                            latch,
+                            quantize,
+                            grid.pos_of(timing(event)),
+                            grid.late,
+                            &self.bars,
+                        );
+                    }
+                    None if thru => out(*event),
+                    None => {}
+                }
+                continue;
+            }
+
+            if let Some(switch) = direct.filter(|d| next_hit.is_none_or(|(_, _, pos)| d.at <= pos))
+            {
+                // Direct: the change happens between two step triggers.
+                if switch.at >= grid.end - STEP_EPSILON {
+                    // Not in this block (can't happen: it was planned here); wait.
+                } else {
+                    self.midi.take_due(switch.at);
+                    let offset = grid.offset(switch.at);
+                    self.flush_note_offs(out, offset);
+                    match switch.target {
+                        None => self.silence(out, pattern, offset),
+                        Some(p) => {
+                            // Its step 0 now; the coming trigger is its step 1.
+                            self.start_pattern(pattern, p);
+                            self.anchor = step - 1;
+                            self.plan_step(
+                                pattern,
+                                &groove,
+                                p,
+                                step - 1,
+                                0,
+                                cap as usize,
+                                switch.at,
+                                step_pos - switch.at,
+                                grid.ms_to_steps,
+                            );
+                            self.playhead.store(0, Ordering::Relaxed);
+                        }
+                    }
+                    continue;
+                }
+            }
+
+            let event_pos = next_hit.map_or(step_pos, |(_, _, pos)| pos);
+            if event_pos >= grid.end - STEP_EPSILON {
+                break;
+            }
+            let offset = grid.offset(event_pos);
+
+            // NoteOffs due before (or on) this event go out first to keep events ordered.
+            self.flush_note_offs(out, offset);
+
+            if let Some((row, slot, _)) = next_hit {
+                // Once a newer step on this row starts, anything left of the older one is stale.
+                if slot > 0 {
+                    self.scheduled[row].rotate_left(slot);
+                    for stale in &mut self.scheduled[row][QUEUE_LEN - slot..] {
+                        *stale = None;
+                    }
+                }
+                let mut hit = self.scheduled[row][0].unwrap();
+                if pattern.is_audible(row) {
+                    // Retrigger: the previous note on this row ends here, before the NoteOn.
+                    self.send_note_off(out, row, offset as u32);
+                    let velocity = groove.hit_velocity(&hit.plan, hit.step, row, hit.next_hit);
+                    let length = grid.note_samples(hit.interval);
+                    self.send_note_on(out, row, hit.plan.note, velocity, offset, length);
+                }
+                hit.next_hit += 1;
+                hit.next_pos += hit.interval;
+                self.scheduled[row][0] = (hit.next_hit < hit.plan.hits).then_some(hit);
+                if self.scheduled[row][0].is_none() {
+                    self.scheduled[row].rotate_left(1);
+                }
+                continue;
+            }
+
+            // A step trigger: pick the pattern, then decide what each row plays and schedule
+            // it, delayed.
+            let fresh = self.last_step.is_none();
+            if midi_on {
+                // A planned change due at this step (bar start or step, or Direct on a step).
+                let due_at = match quantize {
+                    Quantize::Direct => step_pos,
+                    _ => step as f64,
+                };
+                match self.midi.take_due(due_at + STEP_EPSILON) {
+                    Some(Switch { target: None, .. }) => self.silence(out, pattern, offset),
+                    Some(Switch {
+                        target: Some(p), ..
+                    }) => {
+                        // The new pattern starts from its step 0 here.
+                        self.start_pattern(pattern, p);
+                        self.anchor = step;
+                    }
+                    None if fresh && self.midi_restart => {
+                        // Chosen while stopped: it starts with the bar.
+                        self.anchor = self.bars.bar_start(self.bars.bar_of(step));
+                    }
+                    None => {}
+                }
+                if fresh {
+                    self.midi_restart = false;
+                }
+            } else {
+                (self.current, self.anchor) =
+                    select_pattern(pattern, step, fresh, self.current, self.anchor, &self.bars);
+            }
+            let p = self.current;
+            // The pattern's Rate (its own, or the parameter's) takes over at a bar start, with
+            // the pattern. The step count runs on unbroken: this step is the bar's first under
+            // either Rate, so from here the steps simply get their new length.
+            let wanted = steps_per_bar_of(p);
+            let bar = self.bars.bar_of(step);
+            if wanted != self.bars.steps_per_bar && self.bars.bar_start(bar) == step {
+                self.change_rate(bar, wanted);
+                grid = grid_at(&self.bars);
+            }
+            // Counted from where the pattern started: a pattern (or row) shorter than a bar drifts
+            // against the bar on purpose, until the next pattern change.
+            let counter = step - self.anchor;
+            // Gate with no control note held: the steps go by in silence.
+            if !(midi_on && self.midi.active().is_none()) {
+                let gap = trigger_pos(step + 1, delay) - step_pos;
+                self.plan_step(
+                    pattern,
+                    &groove,
+                    p,
+                    step,
+                    counter,
+                    cap as usize,
+                    step_pos,
+                    gap,
+                    grid.ms_to_steps,
+                );
+            }
+
+            self.last_step = Some(step);
+            self.playhead.store(counter, Ordering::Relaxed);
+            step += 1;
+        }
+
+        // Incoming events after the last step of the block.
+        for event in &input[next_input..] {
+            let offset = timing(event).min(num_samples - 1);
+            self.flush_note_offs(out, offset);
+            match control(event) {
+                Some(c) => {
+                    apply_control(&mut self.midi, c, *event);
+                    self.midi.reconcile(
+                        latch,
+                        quantize,
+                        grid.pos_of(timing(event)),
+                        grid.late,
+                        &self.bars,
+                    );
+                }
+                None if thru => out(*event),
+                None => {}
+            }
+        }
+
+        // NoteOffs that land later in this block; carry the rest into the next block.
+        self.flush_note_offs(out, num_samples - 1);
+        for sounding in self.sounding.iter_mut().flatten() {
+            sounding.off_in -= num_samples;
+        }
+
+        self.expected_next_beat = Some(block_end_beat);
+    }
+}
+
+impl Plugin for Drumany {
+    const NAME: &'static str = "Drumany";
+    const VENDOR: &'static str = "Janne";
+    const URL: &'static str = "https://github.com/Zebaztian2525/drumany";
+    const EMAIL: &'static str = "";
+    const VERSION: &'static str = env!("CARGO_PKG_VERSION");
+
+    // No audio inputs or outputs. Kept empty (rather than one layout with no ports) so that
+    // clap.audio-ports-config reports zero configs: a config without main ports carries NULL
+    // port-type pointers, which crashes clap-info.
+    const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = &[];
+
+    // Notes in: control notes switch patterns, other notes are passed on.
+    const MIDI_INPUT: MidiConfig = MidiConfig::Basic;
+    const MIDI_OUTPUT: MidiConfig = MidiConfig::Basic;
+
+    // Makes nih-plug split the host block whenever the host sends new transport info mid-block
+    // (e.g. at a loop point), so `context.transport()` is accurate for each sub-block.
+    const SAMPLE_ACCURATE_AUTOMATION: bool = true;
+
+    type SysExMessage = ();
+    type BackgroundTask = ();
+
+    fn params(&self) -> Arc<dyn Params> {
+        self.params.clone()
+    }
+
+    /// Before the window became resizable it was always 760 × 480, and that fixed size was saved
+    /// with every project. Drop it so older projects open at the new start size.
+    ///
+    /// Before patterns A–H (state version 5) the Length parameter was the pattern's length. Hand
+    /// its value to the pattern field, whose migration makes it pattern A's own length.
+    ///
+    /// Before state version 12 Rate had no 1.5×: a saved 2× or 3× moves up one index.
+    fn filter_state(state: &mut PluginState) {
+        if state.fields.get("editor-state").map(String::as_str) == Some(OLD_EDITOR_STATE) {
+            state.fields.remove("editor-state");
+        }
+        let length = match state.params.get("length") {
+            Some(nih_plug::wrapper::state::ParamValue::I32(length)) => *length,
+            _ => state::LEGACY_DEFAULT_LENGTH as i32,
+        };
+        if let Some(pattern) = state.fields.get_mut("pattern") {
+            // Saved before 1.5× existed: its Rate counted ¼ ½ 1 2 3 as 0–4.
+            if state::older_rate_parameter(pattern) {
+                if let Some(nih_plug::wrapper::state::ParamValue::I32(rate)) =
+                    state.params.get_mut("rate")
+                {
+                    *rate = rate::index_before_one_and_a_half(*rate);
+                }
+            }
+            *pattern = state::add_legacy_length(pattern, length);
+        }
+    }
+
+    fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
+        editor::create(
+            self.params.clone(),
+            self.playhead.clone(),
+            self.params.editor_state.clone(),
+        )
+    }
+
+    fn initialize(
+        &mut self,
+        _audio_io_layout: &AudioIOLayout,
+        buffer_config: &BufferConfig,
+        _context: &mut impl InitContext<Self>,
+    ) -> bool {
+        self.sample_rate = buffer_config.sample_rate;
+        true
+    }
+
+    fn reset(&mut self) {
+        self.sounding = [None; NUM_ROWS];
+        self.scheduled = [[None; QUEUE_LEN]; NUM_ROWS];
+        self.reset_position();
+        self.midi.stop();
+        self.was_running = false;
+    }
+
+    fn process(
+        &mut self,
+        buffer: &mut Buffer,
+        _aux: &mut AuxiliaryBuffers,
+        context: &mut impl ProcessContext<Self>,
+    ) -> ProcessStatus {
+        // Incoming events, into a buffer allocated up front (more than it holds are dropped).
+        let mut input = std::mem::take(&mut self.input);
+        input.clear();
+        while let Some(event) = context.next_event() {
+            if input.len() < MAX_INPUT_EVENTS {
+                input.push(event);
+            }
+        }
+        let num_samples = buffer.samples() as u64;
+        if num_samples > 0 {
+            let host = context.transport();
+            let transport = BlockTransport {
+                playing: host.playing,
+                pos_beats: host.pos_beats(),
+                tempo: host.tempo,
+                loop_range: host.loop_range_beats(),
+            };
+            self.run_block(transport, num_samples, &input, &mut |event| {
+                context.send_event(event)
+            });
+        }
+        self.input = input;
+
+        // Keep being called even though we produce no audio.
+        ProcessStatus::KeepAlive
+    }
+}
+
+impl ClapPlugin for Drumany {
+    const CLAP_ID: &'static str = "se.janne.drumany";
+    const CLAP_DESCRIPTION: Option<&'static str> = Some("MIDI drum pattern generator");
+    const CLAP_MANUAL_URL: Option<&'static str> =
+        Some("https://github.com/Zebaztian2525/drumany/blob/main/docs/MANUAL.md");
+    const CLAP_SUPPORT_URL: Option<&'static str> =
+        Some("https://github.com/Zebaztian2525/drumany/issues");
+    const CLAP_FEATURES: &'static [ClapFeature] = &[ClapFeature::NoteEffect, ClapFeature::Utility];
+}
+
+nih_export_clap!(Drumany);
+
+/// The audio thread run block by block without a host: patterns, transport and incoming notes
+/// in, every outgoing event (with its sample from the song start) out.
+#[cfg(test)]
+mod engine_tests {
+    use super::*;
+
+    const SAMPLE_RATE: f32 = 48_000.0;
+    const TEMPO: f64 = 120.0;
+    /// 48 kHz at 120 BPM: 6000 samples per sixteenth.
+    const STEP: i64 = 6000;
+    const BLOCK: u64 = 512;
+
+    /// Pattern p plays only its own row p (note 36 + p) on every step, with velocity = its
+    /// step index + 1, so every NoteOn says which pattern and which step played.
+    fn setup() -> Drumany {
+        let plugin = Drumany {
+            sample_rate: SAMPLE_RATE,
+            ..Drumany::default()
+        };
+        let pattern = &plugin.params.pattern;
+        for p in 0..pattern::NUM_PATTERNS {
+            let slot = pattern.slot(p);
+            slot.clear();
+            slot.set_row_steps(p, u32::MAX);
+            for step in 0..NUM_STEPS {
+                slot.set_step_velocity(p, step, step as u8 + 1);
+            }
+            slot.set_length(16);
+        }
+        plugin
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Out {
+        /// (pattern, pattern step) from a generated NoteOn.
+        Played(usize, usize),
+        /// A generated NoteOff.
+        Off,
+        /// An incoming event passed on.
+        Thru(NoteEvent<()>),
+    }
+
+    fn note_on(note: u8) -> NoteEvent<()> {
+        NoteEvent::NoteOn {
+            timing: 0,
+            voice_id: None,
+            channel: 0,
+            note,
+            velocity: 0.8,
+        }
+    }
+
+    fn note_off(note: u8) -> NoteEvent<()> {
+        NoteEvent::NoteOff {
+            timing: 0,
+            voice_id: None,
+            channel: 0,
+            note,
+            velocity: 0.0,
+        }
+    }
+
+    fn with_timing(event: NoteEvent<()>, timing: u32) -> NoteEvent<()> {
+        match event {
+            NoteEvent::NoteOn {
+                voice_id,
+                channel,
+                note,
+                velocity,
+                ..
+            } => NoteEvent::NoteOn {
+                timing,
+                voice_id,
+                channel,
+                note,
+                velocity,
+            },
+            NoteEvent::NoteOff {
+                voice_id,
+                channel,
+                note,
+                velocity,
+                ..
+            } => NoteEvent::NoteOff {
+                timing,
+                voice_id,
+                channel,
+                note,
+                velocity,
+            },
+            other => other,
+        }
+    }
+
+    /// Run from sample `from` to `to` (song positions), playing or stopped, with incoming
+    /// `events` at song samples. Returns (song sample, what came out).
+    fn run(
+        plugin: &mut Drumany,
+        from: i64,
+        to: i64,
+        playing: bool,
+        events: &[(i64, NoteEvent<()>)],
+    ) -> Vec<(i64, Out)> {
+        let mut result = Vec::new();
+        let mut start = from;
+        while start < to {
+            let len = BLOCK.min((to - start) as u64);
+            let input: Vec<NoteEvent<()>> = events
+                .iter()
+                .filter(|(at, _)| (start..start + len as i64).contains(at))
+                .map(|&(at, e)| with_timing(e, (at - start) as u32))
+                .collect();
+            let transport = BlockTransport {
+                playing,
+                pos_beats: Some(start as f64 / (STEP * 4) as f64),
+                tempo: Some(TEMPO),
+                loop_range: None,
+            };
+            let mut sent = Vec::new();
+            plugin.run_block(transport, len, &input, &mut |e| sent.push(e));
+            let mut last = 0;
+            for event in sent {
+                assert!(event.timing() >= last, "events out of order");
+                last = event.timing();
+                let at = start + event.timing() as i64;
+                let thru = input.contains(&event);
+                result.push((
+                    at,
+                    match event {
+                        _ if thru => Out::Thru(event),
+                        NoteEvent::NoteOn { note, velocity, .. } => {
+                            Out::Played(note as usize - 36, (velocity * 127.0).round() as usize - 1)
+                        }
+                        NoteEvent::NoteOff { .. } => Out::Off,
+                        other => panic!("unexpected {other:?}"),
+                    },
+                ));
+            }
+            start += len as i64;
+        }
+        result
+    }
+
+    /// Just the generated NoteOns, as (step from the song start, pattern, pattern step).
+    fn played(out: &[(i64, Out)]) -> Vec<(f64, usize, usize)> {
+        out.iter()
+            .filter_map(|&(at, o)| match o {
+                Out::Played(p, i) => Some((at as f64 / STEP as f64, p, i)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn at_step(step: f64) -> i64 {
+        (step * STEP as f64).round() as i64
+    }
+
+    #[test]
+    fn without_midi_control_it_plays_as_before_and_notes_pass() {
+        let mut plugin = setup();
+        let out = run(
+            &mut plugin,
+            0,
+            at_step(20.0),
+            true,
+            &[(at_step(3.5), note_on(0))],
+        );
+        let notes = played(&out);
+        assert_eq!(notes.len(), 20);
+        for (step, &(at, p, index)) in notes.iter().enumerate() {
+            assert_eq!((at, p, index), (step as f64, 0, step % 16));
+        }
+        // MIDI control is off: note 0 is just a note, passed on at its sample.
+        let thru: Vec<i64> = out
+            .iter()
+            .filter(|(_, o)| matches!(o, Out::Thru(NoteEvent::NoteOn { note: 0, .. })))
+            .map(|&(at, _)| at)
+            .collect();
+        assert_eq!(thru, [at_step(3.5)]);
+    }
+
+    #[test]
+    fn gate_plays_while_held_and_goes_quiet_at_the_bar() {
+        let mut plugin = setup();
+        plugin.params.pattern.set_midi_control(true);
+        // Nothing held: quiet. B pressed at step 5 → B from bar 2 (step 16), its step 0.
+        // Released at step 40 → quiet from step 48, with a NoteOff there.
+        let events = [(at_step(5.0), note_on(1)), (at_step(40.2), note_off(1))];
+        let out = run(&mut plugin, 0, at_step(60.0), true, &events);
+        let notes = played(&out);
+        assert_eq!(notes.first(), Some(&(16.0, 1, 0)));
+        assert_eq!(notes[1], (17.0, 1, 1));
+        assert_eq!(notes.last(), Some(&(47.0, 1, 15)));
+        assert_eq!(notes.len(), 32);
+        let last_off = out
+            .iter()
+            .filter(|(_, o)| *o == Out::Off)
+            .map(|&(at, _)| at)
+            .max()
+            .unwrap();
+        assert!(last_off <= at_step(48.0));
+        assert!(plugin.params.pattern.is_silent());
+        // Control notes are not passed on.
+        assert!(!out.iter().any(|(_, o)| matches!(o, Out::Thru(_))));
+    }
+
+    #[test]
+    fn gate_last_pressed_wins_and_falls_back_to_the_other_held_note() {
+        let mut plugin = setup();
+        plugin.params.pattern.set_midi_control(true);
+        let events = [
+            (at_step(1.0), note_on(2)),   // C from 16
+            (at_step(20.0), note_on(4)),  // E from 32
+            (at_step(40.0), note_off(4)), // back to C from 48
+        ];
+        let notes = played(&run(&mut plugin, 0, at_step(50.0), true, &events));
+        let at = |step: f64| notes.iter().find(|n| n.0 == step).map(|n| (n.1, n.2));
+        assert_eq!(at(15.0), None);
+        assert_eq!(at(16.0), Some((2, 0)));
+        assert_eq!(at(31.0), Some((2, 15)));
+        assert_eq!(at(32.0), Some((4, 0)));
+        assert_eq!(at(47.0), Some((4, 15)));
+        assert_eq!(at(48.0), Some((2, 0)));
+    }
+
+    #[test]
+    fn a_note_on_or_just_before_the_bar_start_counts_for_it() {
+        for early in [0.0, 0.5, 0.02] {
+            let mut plugin = setup();
+            plugin.params.pattern.set_midi_control(true);
+            plugin.params.pattern.set_midi_latch(true);
+            let events = [(at_step(32.0 - early), note_on(6))];
+            let notes = played(&run(&mut plugin, 0, at_step(36.0), true, &events));
+            let first = notes.iter().find(|n| n.1 == 6).copied();
+            assert_eq!(first, Some((32.0, 6, 0)), "{early} steps early");
+            assert_eq!(notes.iter().find(|n| n.0 == 31.0), Some(&(31.0, 0, 15)));
+        }
+        // Just after: the next bar.
+        let mut plugin = setup();
+        plugin.params.pattern.set_midi_control(true);
+        plugin.params.pattern.set_midi_latch(true);
+        let notes = played(&run(
+            &mut plugin,
+            0,
+            at_step(50.0),
+            true,
+            &[(at_step(32.1), note_on(6))],
+        ));
+        assert_eq!(notes.iter().find(|n| n.1 == 6).copied(), Some((48.0, 6, 0)));
+    }
+
+    #[test]
+    fn latch_switches_on_note_on_and_ignores_note_off() {
+        let mut plugin = setup();
+        let pattern = &plugin.params.pattern;
+        pattern.set_midi_control(true);
+        pattern.set_midi_latch(true);
+        let events = [(at_step(3.0), note_on(3)), (at_step(4.0), note_off(3))];
+        let notes = played(&run(&mut plugin, 0, at_step(40.0), true, &events));
+        // A until the bar, then D from its step 0, on and on.
+        assert_eq!(notes[15], (15.0, 0, 15));
+        assert_eq!(notes[16], (16.0, 3, 0));
+        assert_eq!(notes[39], (39.0, 3, 7));
+        assert_eq!(notes.len(), 40);
+    }
+
+    #[test]
+    fn step_quantize_switches_at_the_next_sixteenth() {
+        let mut plugin = setup();
+        let pattern = &plugin.params.pattern;
+        pattern.set_midi_control(true);
+        pattern.set_midi_latch(true);
+        pattern.set_midi_quantize(Quantize::Step);
+        let events = [(at_step(5.3), note_on(2)), (at_step(9.0 - 0.5), note_on(5))];
+        let notes = played(&run(&mut plugin, 0, at_step(12.0), true, &events));
+        assert_eq!(notes[5], (5.0, 0, 5));
+        assert_eq!(notes[6], (6.0, 2, 0));
+        assert_eq!(notes[8], (8.0, 2, 2));
+        assert_eq!(notes[9], (9.0, 5, 0)); // a 1/32 early: that step
+    }
+
+    #[test]
+    fn direct_switches_on_the_sample() {
+        let mut plugin = setup();
+        let pattern = &plugin.params.pattern;
+        pattern.set_midi_control(true);
+        pattern.set_midi_latch(true);
+        pattern.set_midi_quantize(Quantize::Direct);
+        let events = [(at_step(5.25), note_on(7)), (at_step(10.0), note_on(1))];
+        let notes = played(&run(&mut plugin, 0, at_step(12.0), true, &events));
+        assert_eq!(notes[5], (5.0, 0, 5));
+        // H's step 0 right at the note, its step 1 at the next sixteenth.
+        assert_eq!(notes[6], (5.25, 7, 0));
+        assert_eq!(notes[7], (6.0, 7, 1));
+        // On a step: that step is B's step 0.
+        assert_eq!(notes[11], (10.0, 1, 0));
+        assert_eq!(notes[12], (11.0, 1, 1));
+    }
+
+    #[test]
+    fn direct_gate_release_silences_with_note_offs_on_the_sample() {
+        let mut plugin = setup();
+        let pattern = &plugin.params.pattern;
+        pattern.set_midi_control(true);
+        pattern.set_midi_quantize(Quantize::Direct);
+        let events = [(at_step(2.0), note_on(1)), (at_step(4.5), note_off(1))];
+        let out = run(&mut plugin, 0, at_step(10.0), true, &events);
+        let notes = played(&out);
+        assert_eq!(notes, [(2.0, 1, 0), (3.0, 1, 1), (4.0, 1, 2)]);
+        // Step 4's note (0.9 steps long) is cut at 4.5.
+        assert_eq!(out.last(), Some(&(at_step(4.5), Out::Off)));
+    }
+
+    #[test]
+    fn other_notes_pass_unchanged_unless_switched_off() {
+        let mut plugin = setup();
+        let pattern = &plugin.params.pattern;
+        pattern.set_midi_control(true);
+        pattern.set_midi_base_note(36);
+        // 36 is pattern A's control note now; 60 and 35 are ordinary notes.
+        let events = [
+            (at_step(1.5), note_on(60)),
+            (at_step(1.5), note_on(36)),
+            (at_step(2.25), note_off(60)),
+            (at_step(3.0), note_on(35)),
+        ];
+        let out = run(&mut plugin, 0, at_step(4.0), true, &events);
+        let thru: Vec<(i64, NoteEvent<()>)> = out
+            .iter()
+            .filter_map(|&(at, o)| match o {
+                Out::Thru(e) => Some((at, e)),
+                _ => None,
+            })
+            .collect();
+        let notes: Vec<(i64, u8)> = thru
+            .iter()
+            .map(|(at, e)| match *e {
+                NoteEvent::NoteOn { note, .. } | NoteEvent::NoteOff { note, .. } => (*at, note),
+                _ => (*at, 255),
+            })
+            .collect();
+        assert_eq!(
+            notes,
+            [(at_step(1.5), 60), (at_step(2.25), 60), (at_step(3.0), 35)]
+        );
+        assert!(matches!(thru[0].1, NoteEvent::NoteOn { velocity, .. } if velocity == 0.8));
+
+        // "Pass through" off: nothing passes, also while stopped.
+        let mut plugin = setup();
+        plugin.params.pattern.set_midi_thru(false);
+        let out = run(
+            &mut plugin,
+            0,
+            at_step(4.0),
+            false,
+            &[(at_step(1.0), note_on(60))],
+        );
+        assert!(out.is_empty());
+        let mut plugin = setup();
+        let out = run(
+            &mut plugin,
+            0,
+            at_step(4.0),
+            false,
+            &[(at_step(1.0), note_on(60))],
+        );
+        assert_eq!(out.len(), 1);
+    }
+
+    #[test]
+    fn stop_forgets_held_notes() {
+        let mut plugin = setup();
+        plugin.params.pattern.set_midi_control(true);
+        let held = [(at_step(1.0), note_on(2))];
+        let notes = played(&run(&mut plugin, 0, at_step(20.0), true, &held));
+        assert_eq!(notes[0], (16.0, 2, 0));
+        // Stop (the note is still held on the keyboard), then play again: quiet.
+        run(&mut plugin, at_step(20.0), at_step(21.0), false, &[]);
+        let notes = played(&run(&mut plugin, 0, at_step(40.0), true, &[]));
+        assert!(notes.is_empty());
+        assert!(plugin.params.pattern.is_silent());
+
+        // Latch keeps its pattern across a stop.
+        let mut plugin = setup();
+        plugin.params.pattern.set_midi_control(true);
+        plugin.params.pattern.set_midi_latch(true);
+        run(
+            &mut plugin,
+            0,
+            at_step(20.0),
+            true,
+            &[(at_step(1.0), note_on(5))],
+        );
+        run(&mut plugin, at_step(20.0), at_step(21.0), false, &[]);
+        let notes = played(&run(&mut plugin, 0, at_step(4.0), true, &[]));
+        assert_eq!(notes[0], (0.0, 5, 0));
+    }
+
+    #[test]
+    fn a_pattern_picked_while_stopped_starts_with_the_first_bar() {
+        let mut plugin = setup();
+        plugin.params.pattern.set_midi_control(true);
+        let held = [(at_step(0.0), note_on(3))];
+        let out = run(&mut plugin, 0, 2000, false, &held);
+        assert!(out.is_empty());
+        assert_eq!(plugin.params.pattern.playing(), 3);
+        // Start mid-bar (step 21): D plays as if it had started at bar 2.
+        let notes = played(&run(&mut plugin, at_step(21.0), at_step(24.0), true, &[]));
+        assert_eq!(notes[0], (21.0, 3, 5));
+    }
+
+    #[test]
+    fn a_change_waiting_when_the_host_jumps_happens_at_the_jump() {
+        let mut plugin = setup();
+        plugin.params.pattern.set_midi_control(true);
+        plugin.params.pattern.set_midi_latch(true);
+        // Planned for bar start 16, but the host jumps to step 100 first: E from there, in step
+        // with the bar.
+        let events = [(at_step(2.0), note_on(4))];
+        run(&mut plugin, 0, at_step(10.0), true, &events);
+        let notes = played(&run(&mut plugin, at_step(100.0), at_step(115.0), true, &[]));
+        assert_eq!(notes[0], (100.0, 4, 4));
+        assert_eq!(notes[12], (112.0, 4, 0));
+    }
+
+    #[test]
+    fn clicking_in_the_middle_of_a_clip_plays_its_held_note() {
+        for quantize in Quantize::ALL {
+            let mut plugin = setup();
+            plugin.params.pattern.set_midi_control(true);
+            plugin.params.pattern.set_midi_quantize(quantize);
+            // A held from the start; the playhead is moved into the clip with B (bars 7–8):
+            // the host ends A and sends B's note at the new position.
+            run(&mut plugin, 0, at_step(20.0), true, &[(0, note_on(0))]);
+            let at = at_step(101.5);
+            let events = [(at, note_off(0)), (at, note_on(1))];
+            let notes = played(&run(&mut plugin, at, at_step(120.0), true, &events));
+            assert_eq!(notes[0], (102.0, 1, 6), "{quantize:?}");
+            assert_eq!(notes[10], (112.0, 1, 0), "{quantize:?}");
+            // Moved again, with B still held (no new note): B goes on, from there.
+            let notes = played(&run(&mut plugin, at_step(40.0), at_step(42.0), true, &[]));
+            assert_eq!(notes[0], (40.0, 1, 8), "{quantize:?}");
+        }
+    }
+
+    /// How a host can give the plugin the moment a loop starts over in the middle of its block.
+    #[derive(Clone, Copy, Debug)]
+    enum LoopHost {
+        /// Two process calls: up to the loop end, then from the loop start.
+        SplitsCalls,
+        /// One call with the position at the block start (the plugin must find the loop end).
+        OneCall,
+        /// A transport event at the restart: nih-plug runs the plugin in two parts, the second
+        /// one's position too late by the samples before it. Notes on the restart come after the
+        /// transport event…
+        TransportEvent,
+        /// …or before it, landing at the very end of the first part.
+        TransportEventNotesFirst,
+    }
+
+    type ClipEvent = (i64, bool, NoteEvent<()>);
+
+    /// Bars 1–12 looped `loops` times from a Play at bar 1, with the clip's notes, the way
+    /// `host` delivers them. Returns the patterns played, as (song sample, pattern, step).
+    fn play_loop(
+        plugin: &mut Drumany,
+        host: LoopHost,
+        loops: i64,
+        clip: &[(f64, NoteEvent<()>)],
+    ) -> Vec<(i64, usize, usize)> {
+        const LOOP_STEPS: i64 = 12 * 16;
+        let loop_len = LOOP_STEPS * STEP;
+        let total = loops * loop_len;
+        // A block size that doesn't fit the loop, so the restart lands inside blocks.
+        let block = 441;
+        let mut events: Vec<ClipEvent> = (0..loops)
+            .flat_map(|i| {
+                clip.iter().map(move |&(step, e)| {
+                    let on = matches!(e, NoteEvent::NoteOn { .. });
+                    (i * loop_len + at_step(step), on, e)
+                })
+            })
+            .filter(|&(at, _, _)| at < total)
+            .collect();
+        // At a restart the ending note goes first.
+        events.sort_by_key(|&(at, on, _)| (at, on));
+        let pos_beats = |t: i64| (t % loop_len) as f64 / (STEP * 4) as f64;
+        let mut played = Vec::new();
+        // One call: `len` samples of song sample `start` on, at `pos`, with `events` timed from
+        // `timing_base`.
+        let mut call = |plugin: &mut Drumany,
+                        playing: bool,
+                        (start, pos, len): (i64, f64, i64),
+                        events: &[ClipEvent],
+                        timing_base: i64| {
+            let input: Vec<NoteEvent<()>> = events
+                .iter()
+                .map(|&(at, _, e)| with_timing(e, (at - timing_base) as u32))
+                .collect();
+            let transport = BlockTransport {
+                playing,
+                pos_beats: Some(pos),
+                tempo: Some(TEMPO),
+                loop_range: Some((0.0, (LOOP_STEPS / 4) as f64)),
+            };
+            plugin.run_block(transport, len as u64, &input, &mut |e| {
+                if let NoteEvent::NoteOn { note, velocity, .. } = e {
+                    if !input.contains(&e) {
+                        let at = start + e.timing() as i64;
+                        let step = (velocity * 127.0).round() as usize - 1;
+                        played.push((at, note as usize - 36, step));
+                    }
+                }
+            });
+        };
+        let in_range = |from: i64, to: i64, and_end: bool| -> Vec<ClipEvent> {
+            events
+                .iter()
+                .filter(|&&(at, _, _)| (from..to).contains(&at) || (and_end && at == to))
+                .copied()
+                .collect()
+        };
+        // Stopped first, then Play at bar 1.
+        call(plugin, false, (0, 0.0, block), &[], 0);
+        let mut t = 0;
+        while t < total {
+            let len = block.min(total - t);
+            let restart = (t / loop_len + 1) * loop_len;
+            if restart >= t + len || matches!(host, LoopHost::OneCall) {
+                call(
+                    plugin,
+                    true,
+                    (t, pos_beats(t), len),
+                    &in_range(t, t + len, false),
+                    t,
+                );
+            } else {
+                let k = restart - t;
+                let notes_first = matches!(host, LoopHost::TransportEventNotesFirst);
+                call(
+                    plugin,
+                    true,
+                    (t, pos_beats(t), k),
+                    &in_range(t, restart, notes_first),
+                    t,
+                );
+                let rest: Vec<ClipEvent> = in_range(restart, t + len, false)
+                    .into_iter()
+                    .filter(|&(at, _, _)| !(notes_first && at == restart))
+                    .collect();
+                let pos = match host {
+                    LoopHost::SplitsCalls => 0.0,
+                    _ => k as f64 / (STEP * 4) as f64,
+                };
+                call(plugin, true, (restart, pos, len - k), &rest, restart);
+            }
+            t += len;
+        }
+        played
+    }
+
+    /// C-2 in bars 1–4, C#-2 in bars 5–8, D-2 in bars 9–12: A, B, C.
+    fn loop_clip() -> Vec<(f64, NoteEvent<()>)> {
+        (0..3u8)
+            .flat_map(|p| {
+                let start = p as f64 * 64.0;
+                [(start, note_on(p)), (start + 64.0, note_off(p))]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_loop_ending_inside_a_block_starts_over_on_its_sample() {
+        // A 6-step loop, the host giving one call per block with the position at its start:
+        // after the loop end come steps 0, 1, … again, on time.
+        let mut plugin = setup();
+        let loop_len = 6 * STEP;
+        let mut played = Vec::new();
+        let mut t = 0;
+        while t < 3 * loop_len {
+            let len = 441.min(3 * loop_len - t);
+            let transport = BlockTransport {
+                playing: true,
+                pos_beats: Some((t % loop_len) as f64 / (STEP * 4) as f64),
+                tempo: Some(TEMPO),
+                loop_range: Some((0.0, 1.5)),
+            };
+            plugin.run_block(transport, len as u64, &[], &mut |e| {
+                if let NoteEvent::NoteOn { velocity, .. } = e {
+                    played.push((t + e.timing() as i64, (velocity * 127.0).round() as i64 - 1));
+                }
+            });
+            t += len;
+        }
+        let expected: Vec<(i64, i64)> = (0..18).map(|i| (i * STEP, i % 6)).collect();
+        assert_eq!(played, expected);
+    }
+
+    #[test]
+    fn a_looped_clip_plays_every_bar_every_time_round() {
+        let hosts = [
+            LoopHost::SplitsCalls,
+            LoopHost::OneCall,
+            LoopHost::TransportEvent,
+            LoopHost::TransportEventNotesFirst,
+        ];
+        for quantize in Quantize::ALL {
+            for host in hosts {
+                let mut plugin = setup();
+                plugin.params.pattern.set_midi_control(true);
+                plugin.params.pattern.set_midi_quantize(quantize);
+                let played = play_loop(&mut plugin, host, 3, &loop_clip());
+                let expected: Vec<(i64, usize, usize)> = (0..3 * 192)
+                    .map(|step| {
+                        (
+                            step * STEP,
+                            (step % 192 / 64) as usize,
+                            (step % 16) as usize,
+                        )
+                    })
+                    .collect();
+                assert_eq!(played, expected, "{quantize:?}, {host:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn midi_control_pauses_auto_advance() {
+        let mut plugin = setup();
+        let pattern = &plugin.params.pattern;
+        pattern.set_auto_advance(true);
+        pattern.slot(0).set_bars(1);
+        pattern.slot(1).set_in_chain(true);
+        pattern.slot(1).set_bars(1);
+        pattern.set_midi_control(true);
+        pattern.set_midi_latch(true);
+        let notes = played(&run(&mut plugin, 0, at_step(40.0), true, &[]));
+        assert!(notes.iter().all(|n| n.1 == 0));
+    }
+
+    // --- Rate ---------------------------------------------------------------------------------
+
+    /// Rate index of 1×.
+    const RATE_1: i32 = rate::DEFAULT_RATE;
+    /// Rate index → steps per sixteenth.
+    fn steps_per_sixteenth(index: i32) -> f64 {
+        rate::steps_per_bar(index) as f64 / 16.0
+    }
+
+    /// Set Rate as automation would, between two blocks.
+    fn set_rate(plugin: &mut Drumany, index: i32) {
+        Arc::get_mut(&mut plugin.params).unwrap().rate = rate_param(index);
+    }
+
+    fn set_swing(plugin: &mut Drumany, percent: f32) {
+        Arc::get_mut(&mut plugin.params).unwrap().swing = swing_param(percent);
+    }
+
+    /// Where song sample `at` is, in sixteenths, rounded to a sample's worth.
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() * STEP as f64 <= 1.0
+    }
+
+    fn assert_notes(notes: &[(f64, usize, usize)], expected: &[(f64, usize, usize)], what: &str) {
+        assert_eq!(notes.len(), expected.len(), "{what}: {notes:?}");
+        for (n, e) in notes.iter().zip(expected) {
+            assert!(
+                close(n.0, e.0) && (n.1, n.2) == (e.1, e.2),
+                "{what}: got {n:?}, want {e:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_rate_counts_steps_from_the_bar_start() {
+        for index in 0..rate::RATES as i32 {
+            let r = steps_per_sixteenth(index);
+            let mut plugin = setup();
+            set_rate(&mut plugin, index);
+            let out = run(&mut plugin, 0, at_step(32.0), true, &[]);
+            // Two bars: 32 × Rate steps, each 1/Rate sixteenths long, from the song start.
+            let expected: Vec<_> = (0..(32.0 * r) as usize)
+                .map(|k| (k as f64 / r, 0, k % 16))
+                .collect();
+            assert_notes(&played(&out), &expected, rate::label(index));
+            // The note is 0.9 of a step long.
+            let first_off = out.iter().find(|(_, o)| *o == Out::Off).unwrap().0;
+            assert!(
+                close(first_off as f64 / STEP as f64, 0.9 / r),
+                "{}",
+                rate::label(index)
+            );
+
+            // Started mid-bar: the steps still lie on the bar's grid, where they would have been.
+            let mut plugin = setup();
+            set_rate(&mut plugin, index);
+            let from = 21.3;
+            let out = run(&mut plugin, at_step(from), at_step(48.0), true, &[]);
+            let first = (from * r).ceil() as usize;
+            let expected: Vec<_> = (first..(48.0 * r) as usize)
+                .map(|k| (k as f64 / r, 0, k % 16))
+                .collect();
+            assert_notes(&played(&out), &expected, rate::label(index));
+        }
+    }
+
+    #[test]
+    fn a_rate_change_takes_effect_at_the_next_bar_start() {
+        let mut plugin = setup();
+        // Bar 1 (sixteenth 16) starts inside a block, so the change lands mid-block.
+        assert_ne!(at_step(16.0) % BLOCK as i64, 0);
+        let mut notes = played(&run(&mut plugin, 0, at_step(6.5), true, &[]));
+        set_rate(&mut plugin, 1); // ½×, turned in the middle of bar 0
+        notes.extend(played(&run(
+            &mut plugin,
+            at_step(6.5),
+            at_step(48.0),
+            true,
+            &[],
+        )));
+        // Bar 0 at 1×, then eighths from bar 1 on. The step count runs on: step 16 is the
+        // first eighth, so the pattern goes on from its step 0.
+        let mut expected: Vec<_> = (0..16).map(|k| (k as f64, 0, k)).collect();
+        expected.extend((0..16).map(|j| (16.0 + 2.0 * j as f64, 0, j)));
+        assert_notes(&notes, &expected, "1× → ½×");
+
+        // And back up mid-bar: 2× from the bar after.
+        let mut plugin = setup();
+        set_rate(&mut plugin, 1);
+        let mut notes = played(&run(&mut plugin, 0, at_step(20.0), true, &[]));
+        set_rate(&mut plugin, 4);
+        notes.extend(played(&run(
+            &mut plugin,
+            at_step(20.0),
+            at_step(40.0),
+            true,
+            &[],
+        )));
+        let mut expected: Vec<_> = (0..16).map(|k| (2.0 * k as f64, 0, k % 16)).collect();
+        expected.extend((0..16).map(|j| (32.0 + j as f64 / 2.0, 0, j)));
+        assert_notes(&notes, &expected, "½× → 2×");
+    }
+
+    #[test]
+    fn swing_follows_the_steps_at_half_triplet_and_double_rate() {
+        // 75 %: every odd step half a step late.
+        for (index, r) in [(1, 0.5), (3, 1.5), (4, 2.0)] {
+            let mut plugin = setup();
+            set_rate(&mut plugin, index);
+            set_swing(&mut plugin, 75.0);
+            let out = run(&mut plugin, 0, at_step(16.0), true, &[]);
+            let expected: Vec<_> = (0..(16.0 * r) as usize)
+                .map(|k| {
+                    let late = if k % 2 == 1 { 0.5 } else { 0.0 };
+                    ((k as f64 + late) / r, 0, k % 16)
+                })
+                .collect();
+            assert_notes(&played(&out), &expected, rate::label(index));
+        }
+    }
+
+    #[test]
+    fn a_jump_at_rate_3_lands_where_continuous_play_would() {
+        let mut plugin = setup();
+        set_rate(&mut plugin, 5);
+        let continuous = played(&run(&mut plugin, 0, at_step(80.0), true, &[]));
+        for jump in [37.2, 16.0, 70.9, 3.0] {
+            let mut plugin = setup();
+            set_rate(&mut plugin, 5);
+            run(&mut plugin, 0, at_step(10.0), true, &[]);
+            let after_jump = played(&run(&mut plugin, at_step(jump), at_step(80.0), true, &[]));
+            let expected: Vec<_> = continuous
+                .iter()
+                .copied()
+                .filter(|&(at, _, _)| at >= jump - 1e-9)
+                .collect();
+            assert_notes(&after_jump, &expected, &format!("jump to {jump}"));
+        }
+        // Also when Rate was changed during play: after a jump the position is as if the Rate had
+        // been 3× all along.
+        let mut plugin = setup();
+        run(&mut plugin, 0, at_step(20.0), true, &[]);
+        set_rate(&mut plugin, 5);
+        run(&mut plugin, at_step(20.0), at_step(60.0), true, &[]);
+        let after_jump = played(&run(&mut plugin, at_step(37.2), at_step(80.0), true, &[]));
+        let expected: Vec<_> = continuous
+            .iter()
+            .copied()
+            .filter(|&(at, _, _)| at >= 37.2)
+            .collect();
+        assert_notes(&after_jump, &expected, "after a change");
+    }
+
+    #[test]
+    fn a_loop_at_rate_3_restarts_on_the_grid() {
+        let mut plugin = setup();
+        set_rate(&mut plugin, 5);
+        // Loop bars 1–2 (sixteenths 16–48), blocks that don't fit it.
+        let mut notes = Vec::new();
+        let (loop_start, loop_end) = (16.0, 48.0);
+        let mut pos = loop_start * STEP as f64;
+        for _ in 0..3 * 32 * STEP as usize / 441 {
+            let transport = BlockTransport {
+                playing: true,
+                pos_beats: Some(pos / (STEP * 4) as f64),
+                tempo: Some(TEMPO),
+                loop_range: Some((loop_start / 4.0, loop_end / 4.0)),
+            };
+            let start = pos;
+            plugin.run_block(transport, 441, &[], &mut |e| {
+                if let NoteEvent::NoteOn { velocity, .. } = e {
+                    let mut at = start + e.timing() as f64;
+                    if at >= loop_end * STEP as f64 {
+                        at -= (loop_end - loop_start) * STEP as f64;
+                    }
+                    notes.push((at / STEP as f64, (velocity * 127.0).round() as usize - 1));
+                }
+            });
+            pos += 441.0;
+            if pos >= loop_end * STEP as f64 {
+                pos -= (loop_end - loop_start) * STEP as f64;
+            }
+        }
+        // Every time round: 96 steps a third of a sixteenth apart, from step 48 (index 0).
+        for (n, &(at, index)) in notes.iter().enumerate() {
+            let k = n % 96;
+            assert!(close(at, loop_start + k as f64 / 3.0), "note {n} at {at}");
+            assert_eq!(index, (48 + k) % 16, "note {n}");
+        }
+        assert!(notes.len() >= 2 * 96);
+    }
+
+    #[test]
+    fn patterns_still_change_on_host_bars() {
+        // Auto-Advance A (1 bar) → B (1 bar) at ½×: each host bar is 8 steps of one pattern.
+        let mut plugin = setup();
+        set_rate(&mut plugin, 1);
+        let pattern = &plugin.params.pattern;
+        pattern.set_auto_advance(true);
+        pattern.slot(0).set_bars(1);
+        pattern.slot(1).set_in_chain(true);
+        pattern.slot(1).set_bars(1);
+        let notes = played(&run(&mut plugin, 0, at_step(48.0), true, &[]));
+        let mut expected = Vec::new();
+        for bar in 0..3 {
+            let p = bar % 2;
+            expected.extend((0..8).map(|j| (16.0 * bar as f64 + 2.0 * j as f64, p, j)));
+        }
+        assert_notes(&notes, &expected, "Auto-Advance at ½×");
+
+        // MIDI control, Takt, at 2×: B pressed at sixteenth 5 starts at host bar 1.
+        let mut plugin = setup();
+        set_rate(&mut plugin, 4);
+        plugin.params.pattern.set_midi_control(true);
+        let notes = played(&run(
+            &mut plugin,
+            0,
+            at_step(24.0),
+            true,
+            &[(at_step(5.0), note_on(1))],
+        ));
+        let expected: Vec<_> = (0..16).map(|j| (16.0 + j as f64 / 2.0, 1, j)).collect();
+        assert_notes(&notes, &expected, "MIDI control at 2×");
+    }
+
+    /// Pattern A, every step, bar by bar with these steps per bar: (sixteenth, A, A's step).
+    /// The step count runs on unbroken from bar to bar.
+    fn bars_at(steps_per_bar: &[i64]) -> Vec<(f64, usize, usize)> {
+        let mut step = 0;
+        let mut notes = Vec::new();
+        for (bar, &spb) in steps_per_bar.iter().enumerate() {
+            for j in 0..spb {
+                notes.push((
+                    16.0 * bar as f64 + j as f64 * 16.0 / spb as f64,
+                    0,
+                    step % 16,
+                ));
+                step += 1;
+            }
+        }
+        notes
+    }
+
+    /// Play from the song start to `to` (sixteenths) with Rate changes `(sample, Rate index)`,
+    /// each arriving as automation would: between two host blocks.
+    fn play_with_rate_changes(to: f64, changes: &[(i64, i32)]) -> Vec<(f64, usize, usize)> {
+        let mut plugin = setup();
+        let mut notes = Vec::new();
+        let mut at = 0;
+        for &(sample, rate) in changes {
+            notes.extend(played(&run(&mut plugin, at, sample, true, &[])));
+            set_rate(&mut plugin, rate);
+            at = sample;
+        }
+        notes.extend(played(&run(&mut plugin, at, at_step(to), true, &[])));
+        notes
+    }
+
+    #[test]
+    fn a_rate_change_on_or_just_around_a_bar_start_counts_from_that_bar() {
+        let bar_1 = at_step(16.0);
+        // 1× → 2× from bar 1, whether it comes on the bar start, a sample after, a 1/32 before
+        // or just under a 1/32 after.
+        for (what, sample) in [
+            ("on the bar start", bar_1),
+            ("1 sample after", bar_1 + 1),
+            ("a little before", bar_1 - STEP / 4),
+            ("just before", bar_1 - 1),
+            ("a 1/32 before", bar_1 - STEP / 2),
+            ("0.4 sixteenths after", bar_1 + STEP * 2 / 5),
+            ("a 1/32 after", bar_1 + STEP / 2),
+        ] {
+            let notes = play_with_rate_changes(48.0, &[(sample, 4)]);
+            assert_notes(&notes, &bars_at(&[16, 32, 32]), what);
+        }
+        // Down again (2× → 1×), late by 0.4 sixteenths: bar 1 is at 1× from its start.
+        let notes = play_with_rate_changes(48.0, &[(0, 4), (bar_1 + STEP * 2 / 5, RATE_1)]);
+        assert_notes(&notes, &bars_at(&[32, 16, 16]), "2× → 1×, late");
+        // Later than a 1/32: from the next bar start, as before.
+        let notes = play_with_rate_changes(48.0, &[(bar_1 + STEP * 3 / 5, 4)]);
+        assert_notes(&notes, &bars_at(&[16, 16, 32]), "0.6 sixteenths after");
+    }
+
+    #[test]
+    fn a_modulator_switching_rate_every_other_bar_keeps_every_bar_exact() {
+        // Like Bitwig's Steps on Rate: 1×, 2×, 1×, 2× …, its value landing a little late or a
+        // little early around each bar start, mid-block.
+        let changes: Vec<(i64, i32)> = (1..8)
+            .map(|bar| {
+                let jitter = if bar % 2 == 1 { 37 } else { -211 };
+                let rate = if bar % 2 == 1 { 4 } else { RATE_1 };
+                (at_step(16.0 * bar as f64) + jitter, rate)
+            })
+            .collect();
+        let notes = play_with_rate_changes(128.0, &changes);
+        assert_notes(
+            &notes,
+            &bars_at(&[16, 32, 16, 32, 16, 32, 16, 32]),
+            "every other bar",
+        );
+    }
+
+    #[test]
+    fn a_pattern_with_its_own_rate_switches_rate_with_the_pattern_under_midi_control() {
+        let mut plugin = setup();
+        // B plays at 2× whatever the Rate parameter (1×) says.
+        plugin.params.pattern.slot(1).set_rate(Some(4));
+        plugin.params.pattern.set_midi_control(true);
+        plugin.params.pattern.set_midi_latch(true);
+        // A in bar 0; B pressed in bar 0 → bar 1; A pressed in bar 1 → bar 2.
+        let events = [(at_step(5.0), note_on(1)), (at_step(20.0), note_on(0))];
+        let notes = played(&run(&mut plugin, 0, at_step(48.0), true, &events));
+        let mut expected: Vec<_> = (0..16).map(|k| (k as f64, 0, k)).collect();
+        expected.extend((0..32).map(|j| (16.0 + j as f64 / 2.0, 1, j % 16)));
+        expected.extend((0..16).map(|k| (32.0 + k as f64, 0, k)));
+        assert_notes(&notes, &expected, "A 1×, B 2×, A 1×");
+    }
+
+    /// Auto-Advance A (1×, 1 bar) → B (own 3×, 1 bar) → A …: (sixteenth, pattern, step).
+    fn chain_with_rates() -> Drumany {
+        let plugin = setup();
+        let pattern = &plugin.params.pattern;
+        pattern.set_auto_advance(true);
+        pattern.slot(0).set_bars(1);
+        pattern.slot(1).set_in_chain(true);
+        pattern.slot(1).set_bars(1);
+        pattern.slot(1).set_rate(Some(5));
+        plugin
+    }
+
+    fn chain_with_rates_expected(to_bar: usize) -> Vec<(f64, usize, usize)> {
+        (0..to_bar)
+            .flat_map(|bar| {
+                let (p, spb) = if bar % 2 == 0 { (0, 16) } else { (1, 48) };
+                (0..spb).map(move |j| (16.0 * bar as f64 + j as f64 * 16.0 / spb as f64, p, j % 16))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn patterns_with_their_own_rate_land_right_after_a_jump_or_loop() {
+        let continuous = played(&run(&mut chain_with_rates(), 0, at_step(96.0), true, &[]));
+        let expected = chain_with_rates_expected(6);
+        assert_notes(&continuous, &expected, "continuous");
+        for jump in [21.3, 40.0, 55.9, 16.0, 3.2] {
+            let mut plugin = chain_with_rates();
+            run(&mut plugin, 0, at_step(70.0), true, &[]);
+            let after = played(&run(&mut plugin, at_step(jump), at_step(96.0), true, &[]));
+            let want: Vec<_> = expected
+                .iter()
+                .copied()
+                .filter(|&(at, _, _)| at >= jump - 1e-9)
+                .collect();
+            assert_notes(&after, &want, &format!("jump to {jump}"));
+        }
+
+        // Loop bars 1–2 (B at 3×, then A at 1×), blocks that don't fit it: the same each time.
+        let mut plugin = chain_with_rates();
+        let (loop_start, loop_end) = (16.0, 48.0);
+        let mut pos = loop_start * STEP as f64;
+        let mut notes = Vec::new();
+        for _ in 0..3 * 32 * STEP as usize / 441 {
+            let transport = BlockTransport {
+                playing: true,
+                pos_beats: Some(pos / (STEP * 4) as f64),
+                tempo: Some(TEMPO),
+                loop_range: Some((loop_start / 4.0, loop_end / 4.0)),
+            };
+            let start = pos;
+            plugin.run_block(transport, 441, &[], &mut |e| {
+                if let NoteEvent::NoteOn { note, velocity, .. } = e {
+                    let mut at = start + e.timing() as f64;
+                    if at >= loop_end * STEP as f64 {
+                        at -= (loop_end - loop_start) * STEP as f64;
+                    }
+                    let index = (velocity * 127.0).round() as usize - 1;
+                    notes.push((at / STEP as f64, note as usize - 36, index));
+                }
+            });
+            pos += 441.0;
+            if pos >= loop_end * STEP as f64 {
+                pos -= (loop_end - loop_start) * STEP as f64;
+            }
+        }
+        let round: Vec<_> = expected
+            .iter()
+            .copied()
+            .filter(|&(at, _, _)| (16.0..48.0).contains(&at))
+            .collect();
+        assert!(notes.len() >= 2 * round.len());
+        for (n, (got, want)) in notes.iter().zip(round.iter().cycle()).enumerate() {
+            assert!(
+                close(got.0, want.0) && (got.1, got.2) == (want.1, want.2),
+                "loop note {n}: got {got:?}, want {want:?}"
+            );
+        }
+    }
+
+    // --- Accent notes -----------------------------------------------------------------------
+
+    /// Every NoteOn and NoteOff from `from` to `to` (song samples), as (sample, on?, note).
+    fn raw_notes(plugin: &mut Drumany, from: i64, to: i64) -> Vec<(i64, bool, u8)> {
+        let mut result = Vec::new();
+        let mut start = from;
+        while start < to {
+            let len = BLOCK.min((to - start) as u64);
+            let transport = BlockTransport {
+                playing: true,
+                pos_beats: Some(start as f64 / (STEP * 4) as f64),
+                tempo: Some(TEMPO),
+                loop_range: None,
+            };
+            plugin.run_block(transport, len, &[], &mut |e| match e {
+                NoteEvent::NoteOn { note, timing, .. } => {
+                    result.push((start + timing as i64, true, note))
+                }
+                NoteEvent::NoteOff { note, timing, .. } => {
+                    result.push((start + timing as i64, false, note))
+                }
+                _ => {}
+            });
+            start += len as i64;
+        }
+        result
+    }
+
+    #[test]
+    fn a_row_plays_its_accent_note_on_accent_steps_and_ratchets_and_ends_it() {
+        let mut plugin = setup();
+        let a = plugin.params.pattern.slot(0);
+        a.set_accent(0, true);
+        a.set_accent(4, true);
+        a.set_ratchet(0, 4, 3);
+        a.set_ratchet(0, 5, 2);
+        plugin.params.pattern.set_accent_note(0, Some(60));
+
+        let events = raw_notes(&mut plugin, 0, at_step(8.0));
+        let ons: Vec<u8> = events.iter().filter(|e| e.1).map(|e| e.2).collect();
+        // Steps 0–7: accent, 3 plain, the accent step's 3 hits, 2 hits, 2 plain.
+        assert_eq!(ons, [60, 36, 36, 36, 60, 60, 60, 36, 36, 36, 36]);
+        // Every NoteOff is for the note that was sounding.
+        let mut sounding = None;
+        for &(at, on, note) in &events {
+            if on {
+                assert_eq!(sounding, None, "a note on at {at} over another");
+                sounding = Some(note);
+            } else {
+                assert_eq!(sounding.take(), Some(note), "note off at {at}");
+            }
+        }
+
+        // Without an accent note, an accent step plays the row's own note, as before.
+        let mut plugin = setup();
+        plugin.params.pattern.slot(0).set_accent(0, true);
+        let events = raw_notes(&mut plugin, 0, at_step(2.0));
+        assert!(events.iter().filter(|e| e.1).all(|e| e.2 == 36));
+    }
+
+    #[test]
+    fn ghost_notes_use_the_rows_own_note_even_on_accent_steps() {
+        let mut plugin = setup();
+        Arc::get_mut(&mut plugin.params).unwrap().chaos = FloatParam::new(
+            "Chaos",
+            100.0,
+            FloatRange::Linear {
+                min: 0.0,
+                max: 100.0,
+            },
+        );
+        let pattern = &plugin.params.pattern;
+        for step in 0..16 {
+            pattern.slot(0).set_accent(step, true);
+        }
+        // Row 1 (Snare) has no steps in A: anything it plays is a ghost note.
+        pattern.set_accent_note(1, Some(70));
+        let events = raw_notes(&mut plugin, 0, at_step(64.0));
+        let ghosts: Vec<u8> = events
+            .iter()
+            .filter(|e| e.1 && e.2 != 36)
+            .map(|e| e.2)
+            .collect();
+        assert!(!ghosts.is_empty());
+        // Snare (37) and HH Closed (38) ghosts; never the Snare's accent note.
+        assert!(ghosts.contains(&37) && !ghosts.contains(&70), "{ghosts:?}");
+    }
+
+    #[test]
+    fn a_row_accent_accents_like_the_accent_lane_on_that_row_only() {
+        let mut plugin = setup();
+        let a = plugin.params.pattern.slot(0);
+        a.set_accent(0, true);
+        a.set_row_accent(0, 3, true);
+        // On row 1 (not playing in A) a row accent on step 5 changes nothing for row 0.
+        a.set_row_accent(1, 5, true);
+        a.set_step(1, 5, false);
+        let notes = played(&run(&mut plugin, 0, at_step(8.0), true, &[]));
+        // Velocity Accent (127) on the accent-lane step and the row-accented one; the step's
+        // own velocity (step + 1) elsewhere.
+        let velocities: Vec<usize> = notes.iter().map(|n| n.2 + 1).collect();
+        assert_eq!(velocities, [127, 2, 3, 127, 5, 6, 7, 8]);
+
+        // The accent note plays on row-accented steps.
+        let mut plugin = setup();
+        plugin.params.pattern.set_accent_note(0, Some(60));
+        plugin.params.pattern.slot(0).set_row_accent(0, 2, true);
+        let ons: Vec<u8> = raw_notes(&mut plugin, 0, at_step(4.0))
+            .iter()
+            .filter(|e| e.1)
+            .map(|e| e.2)
+            .collect();
+        assert_eq!(ons, [36, 36, 60, 36]);
+    }
+
+    #[test]
+    fn chaos_never_skips_a_row_accented_step() {
+        let mut plugin = setup();
+        Arc::get_mut(&mut plugin.params).unwrap().chaos = FloatParam::new(
+            "Chaos",
+            100.0,
+            FloatRange::Linear {
+                min: 0.0,
+                max: 100.0,
+            },
+        );
+        for step in 0..16 {
+            plugin.params.pattern.slot(0).set_row_accent(0, step, true);
+        }
+        let kicks = played(&run(&mut plugin, 0, at_step(64.0), true, &[]))
+            .iter()
+            .filter(|n| n.1 == 0)
+            .count();
+        assert_eq!(kicks, 64);
+    }
+
+    // --- Row lengths ------------------------------------------------------------------------
+
+    /// Pattern A only, rows 0–3 on every step (velocity = row step + 1), rows 1–3 with their
+    /// own lengths 3, 5 and 20. Row 0 follows A's 16.
+    fn polymeter() -> Drumany {
+        let plugin = setup();
+        let a = plugin.params.pattern.slot(0);
+        for row in 0..4 {
+            a.set_row_steps(row, u32::MAX);
+            for step in 0..NUM_STEPS {
+                a.set_step_velocity(row, step, step as u8 + 1);
+            }
+        }
+        for (row, length) in [(1, 3), (2, 5), (3, 20)] {
+            a.set_row_length(row, length);
+        }
+        plugin
+    }
+
+    const POLY_LENGTHS: [i64; 4] = [16, 3, 5, 20];
+
+    /// Every step from `from` to `to` (sixteenths): (step, row, row step) for rows 0–3, as
+    /// steps since the song start mod each row's length.
+    fn poly_expected(from: i64, to: i64) -> Vec<(f64, usize, usize)> {
+        (from..to)
+            .flat_map(|k| {
+                (0..4).map(move |row| (k as f64, row, k.rem_euclid(POLY_LENGTHS[row]) as usize))
+            })
+            .collect()
+    }
+
+    /// (step, row, row step), sorted the same way as [`poly_expected`].
+    fn poly_played(out: &[(i64, Out)]) -> Vec<(f64, usize, usize)> {
+        let mut notes = played(out);
+        notes.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        notes
+    }
+
+    #[test]
+    fn rows_of_their_own_length_drift_apart_and_meet_again() {
+        let mut plugin = polymeter();
+        // 15 bars: 16, 3, 5 and 20 all line up again at step 240.
+        let out = run(&mut plugin, 0, at_step(241.0), true, &[]);
+        let notes = poly_played(&out);
+        assert_notes(&notes, &poly_expected(0, 241), "four lengths");
+        let at_240: Vec<_> = notes.iter().filter(|n| n.0 == 240.0).map(|n| n.2).collect();
+        assert_eq!(at_240, [0, 0, 0, 0]);
+        // Row 3 (20 steps) is longer than A (16): it runs on over A's end.
+        assert!(notes.contains(&(17.0, 3, 17)));
+
+        // Length caps every row: at 4, row 3 (20) and row 0 (16) play 4, row 2 (5) plays 4.
+        let mut plugin = polymeter();
+        Arc::get_mut(&mut plugin.params).unwrap().length = IntParam::new(
+            "Length",
+            4,
+            IntRange::Linear {
+                min: 1,
+                max: NUM_STEPS as i32,
+            },
+        );
+        let notes = poly_played(&run(&mut plugin, 0, at_step(12.0), true, &[]));
+        for &(at, row, index) in &notes {
+            let length = POLY_LENGTHS[row].min(4);
+            assert_eq!(index as i64, at as i64 % length, "row {row} at {at}");
+        }
+    }
+
+    #[test]
+    fn rows_of_their_own_length_restart_with_a_new_pattern() {
+        // A plays 10 steps, then B is queued: from bar 1 B's rows count from its own step 0.
+        let mut plugin = polymeter();
+        let b = plugin.params.pattern.slot(1);
+        b.set_row_steps(1, u32::MAX);
+        b.set_row_length(1, 3);
+        run(&mut plugin, 0, at_step(10.0), true, &[]);
+        plugin.params.pattern.queue(Some(1));
+        let notes = poly_played(&run(&mut plugin, at_step(10.0), at_step(24.0), true, &[]));
+        let from_bar_1: Vec<_> = notes.iter().filter(|n| n.0 >= 16.0 && n.1 == 1).collect();
+        for &&(at, _, index) in &from_bar_1 {
+            assert_eq!(index as i64, (at as i64 - 16) % 3);
+        }
+        assert_eq!(from_bar_1.len(), 8);
+    }
+
+    #[test]
+    fn a_jump_or_loop_lands_every_row_where_straight_play_would() {
+        for jump in [37.0, 16.0, 113.4, 5.0] {
+            let mut plugin = polymeter();
+            run(&mut plugin, 0, at_step(50.0), true, &[]);
+            let notes = poly_played(&run(&mut plugin, at_step(jump), at_step(150.0), true, &[]));
+            let first = jump.ceil() as i64;
+            assert_notes(
+                &notes,
+                &poly_expected(first, 150),
+                &format!("jump to {jump}"),
+            );
+        }
+
+        // Loop bars 2–4 (sixteenths 32–80), in blocks that don't fit it: every time round the
+        // rows are where straight play has them at bar 2 (32 mod 3 = 2, 32 mod 5 = 2, …).
+        let mut plugin = polymeter();
+        let (loop_start, loop_end) = (32.0, 80.0);
+        let mut pos = loop_start * STEP as f64;
+        let mut notes = Vec::new();
+        for _ in 0..3 * 48 * STEP as usize / 441 {
+            let transport = BlockTransport {
+                playing: true,
+                pos_beats: Some(pos / (STEP * 4) as f64),
+                tempo: Some(TEMPO),
+                loop_range: Some((loop_start / 4.0, loop_end / 4.0)),
+            };
+            let start = pos;
+            plugin.run_block(transport, 441, &[], &mut |e| {
+                if let NoteEvent::NoteOn { note, velocity, .. } = e {
+                    let mut at = start + e.timing() as f64;
+                    if at >= loop_end * STEP as f64 {
+                        at -= (loop_end - loop_start) * STEP as f64;
+                    }
+                    let row = note as usize - 36;
+                    notes.push((
+                        (at / STEP as f64).round(),
+                        row,
+                        (velocity * 127.0).round() as usize - 1,
+                    ));
+                }
+            });
+            pos += 441.0;
+            if pos >= loop_end * STEP as f64 {
+                pos -= (loop_end - loop_start) * STEP as f64;
+            }
+        }
+        assert!(notes.len() >= 2 * 48 * 4);
+        for &(at, row, index) in &notes {
+            assert_eq!(
+                index as i64,
+                at as i64 % POLY_LENGTHS[row],
+                "row {row} at {at}"
+            );
+        }
+    }
+
+    #[test]
+    fn rate_1_is_the_default_and_older_states_get_it() {
+        let plugin = setup();
+        assert_eq!(plugin.params.rate.value(), RATE_1);
+        assert_eq!(rate::label(RATE_1), "1×");
+        // A version 6 state has no Rate: loading it leaves the default.
+        let v6 = include_str!("../tests/fixtures/state-version6.json");
+        let raw: serde_json::Value = serde_json::from_str(v6).unwrap();
+        assert!(raw["params"].get("rate").is_none());
+    }
+
+    #[test]
+    fn a_rate_saved_before_one_and_a_half_keeps_its_value() {
+        use nih_plug::wrapper::state::ParamValue;
+        let load = |json: &str| {
+            let mut state: PluginState = serde_json::from_str(json).unwrap();
+            Drumany::filter_state(&mut state);
+            match state.params.get("rate") {
+                Some(ParamValue::I32(index)) => rate::label(*index),
+                other => panic!("{other:?}"),
+            }
+        };
+        // Version 11 saved 3× as 4 (¼ ½ 1 2 3), today 4 is 2×.
+        let v11 = include_str!("../tests/fixtures/state-version11.json");
+        assert!(v11.contains(r#""rate": {"#) && v11.contains(r#""i32": 4"#));
+        assert_eq!(load(v11), "3×");
+        // Saved today: left alone.
+        let v12 = v11.replace(r#"{\"version\":11,"#, r#"{\"version\":12,"#);
+        assert_ne!(v12, v11);
+        assert_eq!(load(&v12), "2×");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Play `steps` continuously from `from`, returning (pattern, pattern step) per step.
+    fn play(pattern: &Pattern, cap: i32, from: i64, steps: i64) -> Vec<(usize, i64)> {
+        let (mut current, mut anchor) = (pattern.playing(), 0);
+        (from..from + steps)
+            .map(|step| {
+                (current, anchor) = select_pattern(
+                    pattern,
+                    step,
+                    step == from,
+                    current,
+                    anchor,
+                    &Bars::default(),
+                );
+                let length = played_length(pattern, current, cap);
+                (current, (step - anchor).rem_euclid(length))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn one_pattern_plays_exactly_as_before() {
+        // Before patterns, step index = global step mod Length. A migrated preset has A's length
+        // = the old Length and the cap unchanged.
+        for length in [1, 7, 12, 16, 23, 32] {
+            let pattern = Pattern::default();
+            pattern.slot(0).set_length(length as usize);
+            for (step, (p, index)) in (0..).zip(play(&pattern, length, 0, 200)) {
+                assert_eq!((p, index), (0, step % length as i64));
+            }
+            // Started mid-song, too.
+            for (step, (p, index)) in (77..).zip(play(&pattern, length, 77, 100)) {
+                assert_eq!((p, index), (0, step % length as i64));
+            }
+        }
+    }
+
+    #[test]
+    fn length_caps_each_pattern() {
+        let pattern = Pattern::default();
+        pattern.slot(0).set_length(24);
+        pattern.slot(1).set_length(12);
+        assert_eq!(played_length(&pattern, 0, 16), 16);
+        assert_eq!(played_length(&pattern, 0, 32), 24);
+        assert_eq!(played_length(&pattern, 1, 32), 12);
+        assert_eq!(played_length(&pattern, 1, 1), 1);
+        let steps = play(&pattern, 16, 0, 40);
+        assert_eq!(steps[17], (0, 1));
+    }
+
+    #[test]
+    fn queued_pattern_starts_at_the_next_bar_from_its_step_0() {
+        let pattern = Pattern::default();
+        pattern.slot(0).set_length(12);
+        let (mut current, mut anchor) = (0, 0);
+        let mut at = |step: i64| {
+            (current, anchor) =
+                select_pattern(&pattern, step, false, current, anchor, &Bars::default());
+            (current, step - anchor)
+        };
+        for step in 0..20 {
+            at(step);
+        }
+        pattern.queue(Some(3));
+        // Steps 20–31 are still in bar 2: A keeps playing.
+        for step in 20..32 {
+            assert_eq!(at(step).0, 0, "step {step}");
+            assert_eq!(pattern.queued(), Some(3));
+        }
+        assert_eq!(at(32), (3, 0));
+        assert_eq!(at(33), (3, 1));
+        assert_eq!(pattern.playing(), 3);
+        assert_eq!(pattern.queued(), None);
+    }
+
+    #[test]
+    fn pattern_chosen_while_stopped_starts_at_the_first_bar_start() {
+        let pattern = Pattern::default();
+        pattern.set_playing(2);
+        let steps = play(&pattern, 32, 40, 30);
+        // Started mid-bar (step 40): the old pattern finishes the bar.
+        assert_eq!(steps[0], (2, 8));
+        let pattern = Pattern::default();
+        let (current, anchor) = select_pattern(&pattern, 40, true, 0, 0, &Bars::default());
+        assert_eq!((current, anchor), (0, 0));
+        pattern.set_playing(2);
+        assert_eq!(
+            select_pattern(&pattern, 41, false, 0, 0, &Bars::default()),
+            (0, 0)
+        );
+        assert_eq!(
+            select_pattern(&pattern, 48, false, 0, 0, &Bars::default()),
+            (2, 48)
+        );
+    }
+
+    #[test]
+    fn auto_advance_chain_is_the_same_after_a_jump() {
+        let pattern = Pattern::default();
+        pattern.set_auto_advance(true);
+        pattern.slot(0).set_bars(2);
+        pattern.slot(0).set_length(12);
+        pattern.slot(1).set_in_chain(true);
+        pattern.slot(1).set_bars(1);
+        pattern.slot(3).set_in_chain(true);
+        pattern.slot(3).set_bars(3);
+        pattern.slot(3).set_length(32);
+        let continuous = play(&pattern, 32, 0, 16 * 30);
+        // A, A, B, D, D, D, A, …
+        let bars: Vec<usize> = (0..12).map(|bar| continuous[bar * 16].0).collect();
+        assert_eq!(bars, [0, 0, 1, 3, 3, 3, 0, 0, 1, 3, 3, 3]);
+        // Each pattern starts from its step 0 at its first bar.
+        assert_eq!(continuous[32], (1, 0));
+        assert_eq!(continuous[48], (3, 0));
+        assert_eq!(continuous[64], (3, 16));
+        assert_eq!(continuous[16 + 3], (0, 7)); // A (12 steps) runs on over its 2 bars
+                                                // Jump anywhere (a loop or relocate in the host): same pattern and position.
+        for jump in [5, 16, 37, 64, 70, 100, 250, 401] {
+            for (offset, played) in play(&pattern, 32, jump, 60).into_iter().enumerate() {
+                assert_eq!(played, continuous[jump as usize + offset], "jump to {jump}");
+            }
+        }
+    }
+
+    #[test]
+    fn auto_advance_ignores_clicks_and_without_a_chain_falls_back() {
+        let pattern = Pattern::default();
+        pattern.set_auto_advance(true);
+        pattern.queue(Some(5));
+        // A (4 bars, the whole chain) keeps playing from bar 0; the click isn't queued.
+        assert_eq!(
+            select_pattern(&pattern, 16, false, 0, 0, &Bars::default()),
+            (0, 0)
+        );
+        assert_eq!(pattern.queued(), None);
+        pattern.slot(0).set_in_chain(false);
+        pattern.queue(Some(5));
+        assert_eq!(
+            select_pattern(&pattern, 32, false, 0, 16, &Bars::default()),
+            (5, 32)
+        );
+    }
+
+    #[test]
+    fn legacy_length_goes_to_pattern_a() {
+        let v4 = include_str!("../tests/fixtures/state-version4.json");
+        let raw: serde_json::Value = serde_json::from_str(v4).unwrap();
+        let field = raw["fields"]["pattern"].as_str().unwrap();
+        let with_length = state::add_legacy_length(field, 7);
+        let state: state::PatternState = serde_json::from_str(&with_length).unwrap();
+        assert_eq!(state.patterns[0].length, 7);
+        assert_eq!(state.patterns[1].length, 16);
+        // Not added twice, and never to a version 5 pattern.
+        assert_eq!(state::add_legacy_length(&with_length, 9), with_length);
+        let v5 = serde_json::to_string(&state).unwrap();
+        assert_eq!(state::add_legacy_length(&v5, 9), v5);
+    }
+}

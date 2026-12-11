@@ -1,0 +1,177 @@
+//! Small flat widgets drawn with the egui painter, in the editor's palette: a text button and a
+//! −/+ number stepper. Sizes are at scale 1 times `s`.
+
+use crate::editor::{corner_radius, BUTTON_FONT_SIZE};
+pub use crate::theme::DIM_TEXT;
+use crate::theme::{BACKGROUND, BLUE, BUTTON_HOVER, BUTTON_OFF, TEXT};
+use nih_plug_egui::egui::{self, Align2, FontId, Id, Pos2, Rect, Sense, Vec2};
+
+/// An active text button: Bitwig's blue, as the V button.
+const ACTIVE_FILL: nih_plug_egui::egui::Color32 = BLUE;
+const GAP: f32 = 4.0;
+const STEPPER_VALUE_WIDTH: f32 = 30.0;
+
+/// Flat button in the M/S/V style. Returns true when clicked.
+pub fn text_button(
+    ui: &egui::Ui,
+    s: f32,
+    id: impl std::hash::Hash,
+    rect: Rect,
+    text: &str,
+    active: bool,
+    enabled: bool,
+) -> bool {
+    let response = ui.interact(
+        rect,
+        Id::new(id),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let (fill, text_color) = if active {
+        (ACTIVE_FILL, BACKGROUND)
+    } else if enabled && response.hovered() {
+        (BUTTON_HOVER, TEXT)
+    } else {
+        (BUTTON_OFF, if enabled { TEXT } else { DIM_TEXT })
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, corner_radius(s), fill);
+    let drawn = painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        text,
+        FontId::proportional(BUTTON_FONT_SIZE * s),
+        text_color,
+    );
+    log_text(text, rect, drawn, true);
+    enabled && response.clicked()
+}
+
+/// Note a text and its room (see [`layout`]). Nothing outside tests.
+#[inline]
+pub fn log_text(text: &str, room: Rect, drawn: Rect, button: bool) {
+    #[cfg(test)]
+    layout::LOG.with(|log| {
+        log.borrow_mut().push(layout::Drawn {
+            text: text.to_owned(),
+            room,
+            drawn,
+            button,
+        })
+    });
+    #[cfg(not(test))]
+    let _ = (text, room, drawn, button);
+}
+
+/// Width of a text in the button font.
+pub fn text_width(ui: &egui::Ui, s: f32, text: &str) -> f32 {
+    ui.painter()
+        .layout_no_wrap(
+            text.to_owned(),
+            FontId::proportional(BUTTON_FONT_SIZE * s),
+            TEXT,
+        )
+        .size()
+        .x
+}
+
+/// Width of a [`stepper`] with this label, `h` high.
+pub fn stepper_width(ui: &egui::Ui, s: f32, label: &str, h: f32) -> f32 {
+    text_width(ui, s, label) + 6.0 * s + 2.0 * h + 2.0 * GAP * s + STEPPER_VALUE_WIDTH * s
+}
+
+/// `label` then "− value +" at (`x`, `y`), `h` high. The wheel over the value steps it too.
+/// Returns the new value (if changed) and the x after the stepper.
+#[allow(clippy::too_many_arguments)]
+pub fn stepper(
+    ui: &egui::Ui,
+    s: f32,
+    id: &str,
+    x: f32,
+    y: f32,
+    h: f32,
+    label: &str,
+    value: usize,
+    min: usize,
+    max: usize,
+    shown: &str,
+) -> (Option<usize>, f32) {
+    let painter = ui.painter();
+    let drawn = painter.text(
+        Pos2::new(x, y + h / 2.0),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(BUTTON_FONT_SIZE * s),
+        TEXT,
+    );
+    let label_end = x + text_width(ui, s, label);
+    log_text(
+        label,
+        Rect::from_min_max(Pos2::new(x, y), Pos2::new(label_end + 1.0, y + h)),
+        drawn,
+        false,
+    );
+    let mut x = label_end + 6.0 * s;
+    let small = Vec2::splat(h);
+    let minus = Rect::from_min_size(Pos2::new(x, y), small);
+    x = minus.right() + GAP * s;
+    let value_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(STEPPER_VALUE_WIDTH * s, h));
+    x = value_rect.right() + GAP * s;
+    let plus = Rect::from_min_size(Pos2::new(x, y), small);
+
+    let mut new = value;
+    if text_button(ui, s, (id, "-"), minus, "-", false, value > min) {
+        new = value - 1;
+    }
+    if text_button(ui, s, (id, "+"), plus, "+", false, value < max) {
+        new = value + 1;
+    }
+    let response = ui.interact(value_rect, Id::new((id, "value")), Sense::hover());
+    if response.hovered() {
+        let scroll = ui.input(|i| i.raw_scroll_delta.y);
+        if scroll > 0.0 {
+            new = (value + 1).min(max);
+        } else if scroll < 0.0 {
+            new = value.saturating_sub(1).max(min);
+        }
+    }
+    let painter = ui.painter();
+    painter.rect_filled(value_rect, corner_radius(s), BACKGROUND);
+    let drawn = painter.text(
+        value_rect.center(),
+        Align2::CENTER_CENTER,
+        shown,
+        FontId::proportional(BUTTON_FONT_SIZE * s),
+        TEXT,
+    );
+    log_text(shown, value_rect, drawn, true);
+    ((new != value).then_some(new), plus.right())
+}
+
+/// Tests: every text drawn with the room it has, to check that it fits in both languages.
+#[cfg(test)]
+pub mod layout {
+    use super::Rect;
+    use std::cell::RefCell;
+
+    #[derive(Debug, Clone)]
+    pub struct Drawn {
+        pub text: String,
+        /// The room for it: a button, or the space before the next thing.
+        pub room: Rect,
+        /// Where the text ended up.
+        pub drawn: Rect,
+        pub button: bool,
+    }
+
+    thread_local! {
+        pub static LOG: RefCell<Vec<Drawn>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub fn take() -> Vec<Drawn> {
+        LOG.with(|log| std::mem::take(&mut *log.borrow_mut()))
+    }
+}

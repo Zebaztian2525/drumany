@@ -1,0 +1,1 @@
+{"version":"0.1.0","params":{"length":{"i32":12},"swing":{"f32":62.5},"vel_accent":{"i32":127},"vel_normal":{"i32":90}},"fields":{"editor-state":"{\"size\":[760,420]}","pattern":"{\"steps\":[4369,4112,65535,16384,0,0,0,0],\"notes\":[36,37,38,39,40,41,42,43],\"accent\":17,\"mute\":4,\"solo\":0}"}}

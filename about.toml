@@ -1,0 +1,33 @@
+# cargo-about configuration for THIRD_PARTY_LICENSES:
+#
+#   cargo about generate -o THIRD_PARTY_LICENSES about.hbs
+#   cat assets/fonts/LICENSE-OpenSans.txt >> THIRD_PARTY_LICENSES
+#
+# Only what goes into the plugin (not xtask, dev or build dependencies), for every release
+# platform. A new dependency under any other license makes the generation fail.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unlicense",
+    "OFL-1.1",
+    # Outside the list above, checked by hand:
+    # clipboard-win, error-code (Windows clipboard): permissive, notice only in source copies.
+    "BSL-1.0",
+    # egui's default fonts (epaint_default_fonts): Ubuntu-Light. Free to redistribute.
+    "Ubuntu-font-1.0",
+    # unicode-ident: build time only (a proc-macro dependency), not in the plugin.
+    "Unicode-3.0",
+]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true

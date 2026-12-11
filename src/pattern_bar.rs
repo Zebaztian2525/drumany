@@ -1,0 +1,437 @@
+//! The row above the grid for patterns A–H: one button per pattern, the shown pattern's length,
+//! Rate (Follow or its own), Auto-Advance bars and "In chain", Auto-Advance and "Follow
+//! playback", and Copy / Paste / Clear for the shown pattern. (Texts: [`crate::i18n`].)
+//!
+//! - A–H: a pattern with its own Rate shows it in the corner ("2×"), the shown pattern has a
+//!   frame, the playing one a small amber bar, a queued one blinks softly until it starts, empty
+//!   ones are dimmed.
+//! - Click: show (and edit) that pattern. Without Auto-Advance or MIDI control it is also queued:
+//!   it starts at the next bar (or right away while the transport is stopped).
+//! - Under each button its control note. With MIDI control on, "Playing" shows the playing
+//!   pattern, or "–" when Gate has no note held.
+//!
+//! [`draw_midi_settings`] draws the MIDI control settings, right-aligned in the import row.
+
+use crate::editor::{corner_radius, BUTTON_FONT_SIZE};
+use crate::i18n::t;
+use crate::midi_control::{Quantize, MAX_BASE_NOTE};
+use crate::pattern::{note_name, Pattern, MAX_BARS, NUM_PATTERNS, NUM_STEPS, PATTERN_NAMES};
+use crate::state::SlotState;
+use crate::theme::{BLUE, BUTTON_HOVER, BUTTON_OFF, ORANGE, TEXT};
+use crate::widgets::{stepper, stepper_width, text_button, text_width, DIM_TEXT};
+use nih_plug_egui::egui::{self, Align2, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+
+const PATTERN_BUTTON_WIDTH: f32 = 26.0;
+/// Room under the A–H buttons for their control notes.
+pub const NOTE_LABEL_HEIGHT: f32 = 12.0;
+const NOTE_LABEL_FONT_SIZE: f32 = 9.0;
+/// A pattern's own Rate, in the corner of its A–H button.
+const RATE_LABEL_FONT_SIZE: f32 = 8.0;
+const GAP: f32 = 4.0;
+const GROUP_GAP: f32 = 16.0;
+/// Text buttons get this much room on each side of their text.
+const BUTTON_PADDING: f32 = 10.0;
+const FRAME_WIDTH: f32 = 1.5;
+/// The playing pattern's mark: a bar at the bottom of its button.
+const PLAYING_MARK_HEIGHT: f32 = 3.0;
+const PLAYING_MARK_INSET: f32 = 6.0;
+/// Queued: the fill pulses towards amber this many times a second, between these strengths.
+const BLINK_HZ: f64 = 1.2;
+const BLINK_MIN: f32 = 0.12;
+const BLINK_MAX: f32 = 0.38;
+
+/// GUI-only pattern state, not saved with the plugin.
+pub struct PatternBarUi {
+    /// The pattern shown and edited in the grid.
+    pub shown: usize,
+    clipboard: Option<SlotState>,
+    /// The playing pattern last frame, to follow changes ("Follow playback").
+    last_playing: usize,
+}
+
+impl PatternBarUi {
+    pub fn new(pattern: &Pattern) -> Self {
+        Self {
+            shown: pattern.playing(),
+            clipboard: None,
+            last_playing: pattern.playing(),
+        }
+    }
+
+    /// "Follow playback": when the playing pattern changes, show it. Between changes any
+    /// pattern can be shown.
+    pub fn follow(&mut self, pattern: &Pattern) {
+        let playing = pattern.playing();
+        if pattern.follow() && playing != self.last_playing {
+            self.shown = playing;
+        }
+        self.last_playing = playing;
+    }
+}
+
+/// A button sized to its text, at `x`. Returns (clicked, x after it).
+#[allow(clippy::too_many_arguments)]
+fn sized_button(
+    ui: &egui::Ui,
+    s: f32,
+    id: &str,
+    x: f32,
+    rect: Rect,
+    text: &str,
+    active: bool,
+    enabled: bool,
+) -> (bool, f32) {
+    let width = text_width(ui, s, text) + 2.0 * BUTTON_PADDING * s;
+    let button = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(width, rect.height()));
+    let clicked = text_button(ui, s, id, button, text, active, enabled);
+    (clicked, button.right())
+}
+
+pub fn draw(
+    ui: &egui::Ui,
+    rect: Rect,
+    s: f32,
+    pattern: &Pattern,
+    running: bool,
+    bar: &mut PatternBarUi,
+) {
+    let h = rect.height();
+    let playing = pattern.playing();
+    let queued = pattern.queued();
+    let auto = pattern.auto_advance();
+    let midi = pattern.midi_control();
+    let silent = midi && pattern.is_silent();
+    let base_note = pattern.midi_base_note();
+
+    // A–H.
+    let mut x = rect.left();
+    for (p, name) in PATTERN_NAMES.iter().enumerate() {
+        let button = Rect::from_min_size(
+            Pos2::new(x, rect.top()),
+            Vec2::new(PATTERN_BUTTON_WIDTH * s, h),
+        );
+        x = button.right() + GAP * s;
+        let response = ui.interact(button, Id::new(("pattern", p)), Sense::click());
+        if response.clicked() {
+            bar.shown = p;
+            // Auto-Advance or MIDI decides what plays: a click only shows.
+            if !auto && !midi {
+                if !running {
+                    // Nothing is playing: it's simply the pattern to start with.
+                    pattern.set_playing(p);
+                    pattern.queue(None);
+                } else if p == playing {
+                    pattern.queue(None);
+                } else {
+                    pattern.queue(Some(p));
+                }
+            }
+        }
+
+        let mut fill = if response.hovered() {
+            BUTTON_HOVER
+        } else {
+            BUTTON_OFF
+        };
+        if queued == Some(p) {
+            let t = ui.input(|i| i.time);
+            let wave = (0.5 + 0.5 * (t * BLINK_HZ * std::f64::consts::TAU).sin()) as f32;
+            fill = fill.lerp_to_gamma(ORANGE, BLINK_MIN + (BLINK_MAX - BLINK_MIN) * wave);
+            ui.ctx().request_repaint();
+        }
+        let painter = ui.painter();
+        painter.rect_filled(button, corner_radius(s), fill);
+        let text_color = if pattern.slot(p).is_empty() {
+            DIM_TEXT
+        } else {
+            TEXT
+        };
+        painter.text(
+            button.center(),
+            Align2::CENTER_CENTER,
+            *name,
+            FontId::proportional(BUTTON_FONT_SIZE * s),
+            text_color,
+        );
+        // Its control note, under the button.
+        painter.text(
+            Pos2::new(button.center().x, button.bottom() + 1.0 * s),
+            Align2::CENTER_TOP,
+            note_name(base_note + p as u8),
+            FontId::proportional(NOTE_LABEL_FONT_SIZE * s),
+            DIM_TEXT,
+        );
+        // Its own Rate, small in the top right corner (none while it follows the parameter).
+        if let Some(rate) = pattern.slot(p).rate() {
+            painter.text(
+                Pos2::new(button.right() - 1.5 * s, button.top() + 0.5 * s),
+                Align2::RIGHT_TOP,
+                crate::rate::label(rate),
+                FontId::proportional(RATE_LABEL_FONT_SIZE * s),
+                BLUE,
+            );
+        }
+        if p == playing && !silent {
+            let mark = Rect::from_min_max(
+                Pos2::new(
+                    button.left() + PLAYING_MARK_INSET * s,
+                    button.bottom() - PLAYING_MARK_HEIGHT * s,
+                ),
+                Pos2::new(button.right() - PLAYING_MARK_INSET * s, button.bottom()),
+            );
+            painter.rect_filled(mark, corner_radius(s), ORANGE);
+        }
+        if p == bar.shown {
+            painter.rect_stroke(
+                button,
+                corner_radius(s),
+                Stroke::new(FRAME_WIDTH * s, TEXT),
+                StrokeKind::Inside,
+            );
+        }
+    }
+    if midi {
+        // What MIDI plays, "–" for none (Gate, no note held).
+        let text = if silent {
+            t().playing_none.to_owned()
+        } else {
+            (t().playing)(PATTERN_NAMES[playing])
+        };
+        let left = x + (GROUP_GAP - GAP) * s / 2.0;
+        let drawn = ui.painter().text(
+            Pos2::new(left, rect.center().y),
+            Align2::LEFT_CENTER,
+            &text,
+            FontId::proportional(BUTTON_FONT_SIZE * s),
+            TEXT,
+        );
+        let room = text_width(ui, s, &(t().playing)("H"));
+        crate::widgets::log_text(
+            &text,
+            Rect::from_min_size(
+                Pos2::new(left, rect.top()),
+                Vec2::new(room + 1.0, rect.height()),
+            ),
+            drawn,
+            false,
+        );
+        x += room + (GROUP_GAP - GAP) * s;
+    }
+    x += (GROUP_GAP - GAP) * s;
+
+    // The shown pattern's settings.
+    let slot = pattern.slot(bar.shown);
+    let length = slot.length();
+    let (new, next_x) = stepper(
+        ui,
+        s,
+        "pattern-length",
+        x,
+        rect.top(),
+        h,
+        t().length,
+        length,
+        1,
+        NUM_STEPS,
+        &length.to_string(),
+    );
+    if let Some(length) = new {
+        slot.set_length(length);
+    }
+    x = next_x + GROUP_GAP * s;
+    // Rate: Follow (the Rate parameter), then ¼× … 3×. Stored as 0 = Follow, 1–6.
+    let rate = slot.rate().map_or(0, |r| r as usize + 1);
+    let (new, next_x) = stepper(
+        ui,
+        s,
+        "pattern-rate",
+        x,
+        rect.top(),
+        h,
+        t().rate,
+        rate,
+        0,
+        crate::rate::RATES,
+        &rate_text(slot.rate()),
+    );
+    if let Some(rate) = new {
+        slot.set_rate(rate.checked_sub(1).map(|r| r as i32));
+    }
+    x = next_x + GROUP_GAP * s;
+    let bars = slot.bars();
+    let (new, next_x) = stepper(
+        ui,
+        s,
+        "pattern-bars",
+        x,
+        rect.top(),
+        h,
+        t().bars,
+        bars,
+        1,
+        MAX_BARS as usize,
+        &bars.to_string(),
+    );
+    if let Some(bars) = new {
+        slot.set_bars(bars);
+    }
+    x = next_x + GAP * s;
+    let (clicked, next_x) = sized_button(
+        ui,
+        s,
+        "pattern-chain",
+        x,
+        rect,
+        t().in_chain,
+        slot.in_chain(),
+        true,
+    );
+    if clicked {
+        slot.set_in_chain(!slot.in_chain());
+    }
+    x = next_x + GROUP_GAP * s;
+
+    // Global switches.
+    let (clicked, next_x) =
+        sized_button(ui, s, "auto-advance", x, rect, t().auto_advance, auto, true);
+    if clicked {
+        pattern.set_auto_advance(!auto);
+        pattern.queue(None);
+    }
+    x = next_x + GAP * s;
+    let follow = pattern.follow();
+    let (clicked, _) = sized_button(ui, s, "follow", x, rect, t().follow_playback, follow, true);
+    if clicked {
+        pattern.set_follow(!follow);
+        if !follow {
+            bar.shown = playing;
+        }
+    }
+
+    // Copy / Paste / Clear, from the right.
+    let mut right = rect.right();
+    let mut right_button = |text: &str| {
+        let width = text_width(ui, s, text) + 2.0 * BUTTON_PADDING * s;
+        let button = Rect::from_min_max(
+            Pos2::new(right - width, rect.top()),
+            Pos2::new(right, rect.bottom()),
+        );
+        right = button.left() - GAP * s;
+        button
+    };
+    let clear = right_button(t().clear);
+    let paste = right_button(t().paste);
+    let copy = right_button(t().copy);
+    if text_button(ui, s, "pattern-copy", copy, t().copy, false, true) {
+        bar.clipboard = Some(slot.snapshot());
+    }
+    if text_button(
+        ui,
+        s,
+        "pattern-paste",
+        paste,
+        t().paste,
+        false,
+        bar.clipboard.is_some(),
+    ) {
+        if let Some(copied) = &bar.clipboard {
+            slot.set_content(copied);
+        }
+    }
+    if text_button(ui, s, "pattern-clear", clear, t().clear, false, true) {
+        slot.clear();
+    }
+
+    debug_assert!(bar.shown < NUM_PATTERNS);
+}
+
+/// "Follow" or "2×".
+fn rate_text(rate: Option<i32>) -> String {
+    rate.map_or_else(
+        || t().follow.to_owned(),
+        |r| crate::rate::label(r).to_owned(),
+    )
+}
+
+/// MIDI control settings, right-aligned in `rect`: MIDI control, Gate/Latch, Bar/Step/Immediate,
+/// Start note and Pass through. Returns the left edge of what it drew.
+pub fn draw_midi_settings(ui: &egui::Ui, rect: Rect, s: f32, pattern: &Pattern) -> f32 {
+    let h = rect.height();
+    let width = |text: &str| text_width(ui, s, text) + 2.0 * BUTTON_PADDING * s;
+    let modes = ["Gate", "Latch"];
+    let quantize_labels = Quantize::ALL.map(Quantize::label);
+    let group = |labels: &[&str]| {
+        labels.iter().map(|l| width(l)).sum::<f32>() + (labels.len() - 1) as f32 * GAP * s
+    };
+    let total = width(t().midi_control)
+        + group(&modes)
+        + group(&quantize_labels)
+        + stepper_width(ui, s, t().base_note, h)
+        + width(t().pass_through)
+        + 4.0 * GROUP_GAP * s;
+    let left = rect.right() - total;
+    let mut x = left;
+
+    let control = pattern.midi_control();
+    let (clicked, next) = sized_button(
+        ui,
+        s,
+        "midi-control",
+        x,
+        rect,
+        t().midi_control,
+        control,
+        true,
+    );
+    if clicked {
+        pattern.set_midi_control(!control);
+    }
+    x = next + GROUP_GAP * s;
+
+    let latch = pattern.midi_latch();
+    for (i, label) in modes.iter().enumerate() {
+        let is_latch = i == 1;
+        let (clicked, next) = sized_button(ui, s, label, x, rect, label, latch == is_latch, true);
+        if clicked {
+            pattern.set_midi_latch(is_latch);
+        }
+        x = next + GAP * s;
+    }
+    x += (GROUP_GAP - GAP) * s;
+
+    let quantize = pattern.midi_quantize();
+    for q in Quantize::ALL {
+        let (clicked, next) = sized_button(ui, s, q.key(), x, rect, q.label(), quantize == q, true);
+        if clicked {
+            pattern.set_midi_quantize(q);
+        }
+        x = next + GAP * s;
+    }
+    x += (GROUP_GAP - GAP) * s;
+
+    let base = pattern.midi_base_note() as usize;
+    let (new, next) = stepper(
+        ui,
+        s,
+        "midi-base-note",
+        x,
+        rect.top(),
+        h,
+        t().base_note,
+        base,
+        0,
+        MAX_BASE_NOTE as usize,
+        &note_name(base as u8),
+    );
+    if let Some(note) = new {
+        pattern.set_midi_base_note(note as u8);
+    }
+    x = next + GROUP_GAP * s;
+
+    let thru = pattern.midi_thru();
+    let (clicked, _) = sized_button(ui, s, "midi-thru", x, rect, t().pass_through, thru, true);
+    if clicked {
+        pattern.set_midi_thru(!thru);
+    }
+    left
+}

@@ -1,0 +1,1894 @@
+//! Step-grid editor: accent lane + 16 rows × 32 steps (two bars), mute/solo/velocity buttons, an
+//! editable name and a MIDI note per row, a per-step velocity lane under one row at a time, a
+//! playhead column and a row of knobs (length, velocities, swing | humanize, drift, chaos, seed). Above the grid: the
+//! pattern row A–H (see [`crate::pattern_bar`]) and MIDI import (see [`crate::import_panel`]),
+//! whose browser panel takes the grid's place while open. The grid shows one pattern at a time.
+//!
+//! The window can be resized from its bottom-right corner. Everything is laid out for
+//! [`WIDTH`] × [`HEIGHT`] and scaled with the window: the cells fill the space, and sizes, gaps
+//! and text follow the smaller of the width and height ratios.
+
+use crate::i18n::{self, t, Lang};
+use crate::import_panel::{self, ImportUi, TOOLBAR_HEIGHT};
+use crate::knob::{self, knob};
+use crate::pad_names::{self, PadsUi};
+use crate::pattern::{
+    note_name, Pattern, Slot, DEFAULT_NOTES, MAX_NAME_CHARS, NUM_ROWS, NUM_STEPS,
+};
+use crate::pattern_bar::{self, PatternBarUi};
+use crate::DrumanyParams;
+use nih_plug::prelude::{Editor, ParamSetter};
+use nih_plug_egui::egui::{
+    self, Align2, Color32, CornerRadius, FontId, Id, Key, Pos2, Rect, Sense, Stroke, Vec2,
+};
+use nih_plug_egui::resizable_window::ResizableWindow;
+use nih_plug_egui::{create_egui_editor, EguiState};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Arc;
+
+/// Start size, and the size every layout constant below is designed for (scale 1).
+pub const WIDTH: u32 = 1240;
+pub const HEIGHT: u32 = 800;
+/// The corner can't drag the window smaller than this.
+const MIN_WIDTH: f32 = 800.0;
+const MIN_HEIGHT: f32 = 520.0;
+
+use crate::theme::{
+    Family, ACCENT_ON, BLUE, BORDER, BUTTON_HOVER, MUTE_ON, PANEL, SOLO_ON, VELOCITY_BAR,
+};
+pub(crate) use crate::theme::{BACKGROUND, BUTTON_OFF, STEP_OFF, STEP_OFF_ALT, STEP_ON, TEXT};
+/// Ratchet ticks: dark on a lit step, dim text colour on an unlit one.
+const RATCHET_TICK_ON: Color32 = BACKGROUND;
+const RATCHET_TICK_OFF: Color32 = crate::theme::DIM_TEXT;
+const RATCHET_TICK_WIDTH: f32 = 2.0;
+const RATCHET_TICK_GAP: f32 = 3.0;
+/// Tick height as a fraction of the cell height.
+const RATCHET_TICK_HEIGHT: f32 = 0.4;
+/// Steps beyond the pattern length are drawn at this opacity over the background.
+const OUT_OF_LENGTH_ALPHA: f32 = 0.35;
+/// Velocity bar of a step that follows the global Velocity Normal.
+const FOLLOW_GLOBAL_ALPHA: f32 = 0.35;
+/// Velocity bar of a step that is off.
+const STEP_OFF_BAR_ALPHA: f32 = 0.45;
+/// Height of the velocity lane, in drum-row heights.
+const VELOCITY_LANE_ROWS: f32 = 2.0;
+const CORNER_RADIUS: u8 = 3;
+
+const MARGIN: f32 = 12.0;
+/// Space between panels.
+const PANEL_GAP: f32 = 8.0;
+/// A panel's title strip, above its content.
+const PANEL_HEADER: f32 = 22.0;
+/// Space inside a panel around its content (sides and bottom).
+const PANEL_PADDING: f32 = 10.0;
+const PANEL_RADIUS: u8 = 6;
+const PANEL_TITLE_FONT_SIZE: f32 = 12.0;
+/// The EN / SV buttons in the top right corner.
+const LANGUAGE_BUTTON_WIDTH: f32 = 24.0;
+const LANGUAGE_BUTTON_HEIGHT: f32 = 15.0;
+/// The bold font family of the panel titles (Open Sans Bold, see `assets/fonts`).
+const BOLD: &str = "bold";
+/// Room for the family strip left of a row name, and the space after it.
+const FAMILY_STRIP_WIDTH: f32 = 3.0;
+const FAMILY_STRIP_GAP: f32 = 6.0;
+/// The family strip's height, as a fraction of the row height.
+const FAMILY_STRIP_HEIGHT: f32 = 0.7;
+/// Room for the family strip and a row name of about 20 characters, such as "Hi-Hat Closed Tight"
+/// (plus [`NAME_PADDING`]). Longer (wider) names end in "…" and are shown whole in a tooltip.
+const NAME_WIDTH: f32 = 150.0 + FAMILY_STRIP_WIDTH + FAMILY_STRIP_GAP;
+const BUTTON_SIZE: f32 = 20.0;
+const BUTTON_GAP: f32 = 4.0;
+/// The row's MIDI note, right of the V button.
+const NOTE_WIDTH: f32 = 32.0;
+/// The frame around a step with its row's own accent.
+const ROW_ACCENT_FRAME: f32 = 1.5;
+const ROW_ACCENT_COLOR: Color32 = crate::theme::ROW_ACCENT;
+/// The row's accent note, right of the note.
+const ACCENT_NOTE_WIDTH: f32 = 32.0;
+/// The row's own length, right of the accent note.
+const ROW_LENGTH_WIDTH: f32 = 22.0;
+/// Pixels of vertical drag per step on the row length display.
+const ROW_LENGTH_DRAG_PIXELS: f32 = 8.0;
+/// Pixels of vertical drag per semitone on the note display.
+const NOTE_DRAG_PIXELS: f32 = 8.0;
+/// Space between the note display and the grid.
+const BUTTONS_TO_GRID: f32 = 14.0;
+const CELL_GAP: f32 = 4.0;
+/// Extra space between groups of four steps.
+const GROUP_GAP: f32 = 8.0;
+/// Further space between the two bars (steps 16 and 17).
+const BAR_GAP: f32 = 12.0;
+const STEPS_PER_BAR: usize = 16;
+/// Extra space between the accent lane and the drum rows.
+const ACCENT_GAP: f32 = 8.0;
+const CONTROLS_HEIGHT: f32 = knob::HEIGHT;
+/// Extra space between the two groups of four knobs.
+const KNOB_GROUP_GAP: f32 = 40.0;
+pub(crate) const FONT_SIZE: f32 = 13.0;
+pub(crate) const BUTTON_FONT_SIZE: f32 = 11.0;
+const VALUE_FONT_SIZE: f32 = 11.0;
+/// Space between the import status text and the MIDI settings.
+const MIDI_SETTINGS_GAP: f32 = 16.0;
+/// Space between a row name and its M button.
+const NAME_PADDING: f32 = 6.0;
+
+/// GUI-only state, not saved with the plugin.
+pub(crate) struct EditorUi {
+    patterns: PatternBarUi,
+    /// The row whose velocity lane is open. One at a time; the lane takes room from the other rows.
+    velocity_row: Option<usize>,
+    name_edit: Option<NameEdit>,
+    import: ImportUi,
+    /// Pad names from Bitwig.
+    pads: PadsUi,
+    /// A drag drawing or erasing steps, while the left button is down.
+    paint: Option<Paint>,
+    /// Modifier keys as they were when the left button last went down. Clicks read these, not
+    /// the live state: on X11, baseview reports the left button itself as Alt in every release
+    /// and drag event (it maps `KeyButMask::BUTTON1` to Alt), so the live state can't be trusted
+    /// for Alt, and a press is the moment a click's modifiers mean something anyway.
+    press_modifiers: egui::Modifiers,
+}
+
+/// A row name being edited.
+struct NameEdit {
+    row: usize,
+    text: String,
+    focus_requested: bool,
+}
+
+pub fn create(
+    params: Arc<DrumanyParams>,
+    playhead: Arc<AtomicI64>,
+    egui_state: Arc<EguiState>,
+) -> Option<Box<dyn Editor>> {
+    create_egui_editor(
+        egui_state.clone(),
+        EditorUi {
+            patterns: PatternBarUi::new(&params.pattern),
+            velocity_row: None,
+            name_edit: None,
+            import: ImportUi::default(),
+            pads: PadsUi::default(),
+            paint: None,
+            press_modifiers: egui::Modifiers::NONE,
+        },
+        |ctx, _| {
+            // The language every Drumany uses, from the config file.
+            i18n::load();
+            ctx.set_visuals(visuals());
+            ctx.set_fonts(fonts());
+        },
+        move |ctx, setter, editor_ui| {
+            let counter = playhead.load(Ordering::Relaxed);
+            let playhead = (counter != crate::PLAYHEAD_STOPPED).then_some(counter);
+
+            ResizableWindow::new("drumany-window")
+                .min_size(Vec2::new(MIN_WIDTH, MIN_HEIGHT))
+                .show(ctx, &egui_state, |ui| {
+                    draw_editor(ui, &params, setter, playhead, editor_ui);
+                });
+
+            // Keep the playhead moving while the transport runs.
+            if playhead.is_some() {
+                ctx.request_repaint();
+            }
+        },
+    )
+}
+
+/// The whole editor in the window's `ui`: panels, grid (or import browser) and knobs.
+pub(crate) fn draw_editor(
+    ui: &mut egui::Ui,
+    params: &Arc<DrumanyParams>,
+    setter: &ParamSetter,
+    playhead: Option<i64>,
+    editor_ui: &mut EditorUi,
+) {
+    ui.input(|i| {
+        for event in &i.events {
+            if let egui::Event::PointerButton {
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers,
+                ..
+            } = event
+            {
+                editor_ui.press_modifiers = *modifiers;
+            }
+        }
+    });
+    let window = ui.max_rect();
+    let s = (window.width() / WIDTH as f32).min(window.height() / HEIGHT as f32);
+    ui.painter().rect_filled(window, 0.0, BACKGROUND);
+    let area = window.shrink(MARGIN * s);
+    // Panels from the top: PATTERN, MIDI, the grid (takes what's left), GROOVE.
+    let panel_height = |content: f32| (PANEL_HEADER + content + PANEL_PADDING) * s;
+    let pattern_panel =
+        area.with_max_y(area.top() + panel_height(TOOLBAR_HEIGHT + pattern_bar::NOTE_LABEL_HEIGHT));
+    let midi_panel = Rect::from_min_size(
+        Pos2::new(area.left(), pattern_panel.bottom() + PANEL_GAP * s),
+        Vec2::new(area.width(), panel_height(TOOLBAR_HEIGHT)),
+    );
+    let groove_panel = area.with_min_y(area.bottom() - panel_height(CONTROLS_HEIGHT));
+    let grid_panel = Rect::from_min_max(
+        Pos2::new(area.left(), midi_panel.bottom() + PANEL_GAP * s),
+        Pos2::new(area.right(), groove_panel.top() - PANEL_GAP * s),
+    );
+
+    editor_ui.patterns.follow(&params.pattern);
+    let patterns = panel(ui, pattern_panel, s, t().pattern_panel);
+    language_buttons(ui, pattern_panel, s);
+    // (The A–H control notes go under the buttons, in the room below them.)
+    pattern_bar::draw(
+        ui,
+        patterns.with_max_y(patterns.top() + TOOLBAR_HEIGHT * s),
+        s,
+        &params.pattern,
+        playhead.is_some(),
+        &mut editor_ui.patterns,
+    );
+
+    // MIDI import on the left, MIDI control on the right.
+    let midi = panel(ui, midi_panel, s, t().midi_panel);
+    let midi_left = pattern_bar::draw_midi_settings(ui, midi, s, &params.pattern);
+    let undone = import_panel::draw_toolbar(
+        ui,
+        midi.with_max_x(midi_left - MIDI_SETTINGS_GAP * s),
+        s,
+        params,
+        &mut editor_ui.import,
+    );
+    if undone {
+        // "Undo import" put back the rows from before the match to the kit as well.
+        editor_ui.pads.forget();
+    }
+
+    // An answer from Bitwig, whatever is shown; after an import, the match to the kit.
+    if editor_ui.import.take_imported() && editor_ui.import.match_kit {
+        editor_ui.pads.match_after_import();
+    }
+    pad_names::poll(ui.ctx(), &params.pattern, &mut editor_ui.pads);
+
+    if editor_ui.import.is_open() {
+        let grid_area = panel(ui, grid_panel, s, t().import_panel);
+        import_panel::draw_panel(
+            ui,
+            grid_area,
+            s,
+            params,
+            editor_ui.patterns.shown,
+            &mut editor_ui.import,
+        );
+    } else {
+        let grid_area = panel(ui, grid_panel, s, t().grid_panel);
+        // Pad names from Bitwig, in the title strip.
+        let strip = Rect::from_min_max(
+            Pos2::new(grid_area.left(), grid_panel.top()),
+            Pos2::new(grid_area.right(), grid_area.top()),
+        );
+        pad_names::draw(ui, strip, s, &params.pattern, &mut editor_ui.pads);
+        draw_grid(ui, grid_area, s, params, playhead, editor_ui);
+    }
+    let controls = panel(ui, groove_panel, s, t().groove_panel);
+    draw_controls(ui, controls, s, params, setter);
+}
+
+/// "EN" and "SV" in the top right corner (the right end of `panel`'s title strip): the language,
+/// for every Drumany. The one in use is lit.
+fn language_buttons(ui: &egui::Ui, panel: Rect, s: f32) {
+    let (width, height) = (LANGUAGE_BUTTON_WIDTH * s, LANGUAGE_BUTTON_HEIGHT * s);
+    let mut x = panel.right() - PANEL_PADDING * s - 2.0 * width - BUTTON_GAP * s;
+    let y = panel.top() + (PANEL_HEADER * s - height) / 2.0;
+    for lang in Lang::ALL {
+        let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
+        if crate::widgets::text_button(
+            ui,
+            s,
+            ("language", lang.code()),
+            rect,
+            lang.code(),
+            i18n::lang() == lang,
+            true,
+        ) {
+            i18n::set_lang(lang);
+        }
+        ui.interact(rect, Id::new(("language-tip", lang.code())), Sense::hover())
+            .on_hover_text(t().language_tooltip);
+        x += width + BUTTON_GAP * s;
+    }
+}
+
+/// A rounded panel with a thin frame and its title centred at the top, in the Masterbus UI style.
+/// Returns the room for its content.
+fn panel(ui: &egui::Ui, rect: Rect, s: f32, title: &str) -> Rect {
+    let radius = CornerRadius::same((PANEL_RADIUS as f32 * s).round() as u8);
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        radius,
+        PANEL,
+        Stroke::new(1.0_f32, BORDER),
+        egui::StrokeKind::Inside,
+    );
+    let drawn = painter.text(
+        Pos2::new(rect.center().x, rect.top() + PANEL_HEADER * s / 2.0),
+        Align2::CENTER_CENTER,
+        title,
+        FontId::new(
+            PANEL_TITLE_FONT_SIZE * s,
+            egui::FontFamily::Name(BOLD.into()),
+        ),
+        TEXT,
+    );
+    crate::widgets::log_text(
+        title,
+        rect.with_max_y(rect.top() + PANEL_HEADER * s),
+        drawn,
+        false,
+    );
+    Rect::from_min_max(
+        Pos2::new(
+            rect.left() + PANEL_PADDING * s,
+            rect.top() + PANEL_HEADER * s,
+        ),
+        Pos2::new(
+            rect.right() - PANEL_PADDING * s,
+            rect.bottom() - PANEL_PADDING * s,
+        ),
+    )
+}
+
+/// egui's fonts plus Open Sans Bold as the [`BOLD`] family, for the panel titles.
+fn fonts() -> egui::FontDefinitions {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        BOLD.to_owned(),
+        Arc::new(egui::FontData::from_static(include_bytes!(
+            "../assets/fonts/OpenSans-Bold.ttf"
+        ))),
+    );
+    fonts
+        .families
+        .insert(egui::FontFamily::Name(BOLD.into()), vec![BOLD.to_owned()]);
+    fonts
+}
+
+/// Flat dark look for the egui widgets (the name text field): no shadows, no strokes, 3 px corners.
+fn visuals() -> egui::Visuals {
+    let mut visuals = egui::Visuals::dark();
+    let radius = CornerRadius::same(CORNER_RADIUS);
+    visuals.window_shadow = egui::Shadow::NONE;
+    visuals.popup_shadow = egui::Shadow::NONE;
+    visuals.panel_fill = BACKGROUND;
+    visuals.window_fill = BACKGROUND;
+    visuals.extreme_bg_color = BACKGROUND;
+    visuals.text_cursor.stroke = Stroke::new(1.5_f32, BLUE);
+    visuals.override_text_color = Some(TEXT);
+    visuals.selection.bg_fill = STEP_ON;
+    visuals.selection.stroke = Stroke::NONE;
+    for (widget, fill) in [
+        (&mut visuals.widgets.noninteractive, BACKGROUND),
+        (&mut visuals.widgets.inactive, STEP_OFF),
+        (&mut visuals.widgets.hovered, BUTTON_HOVER),
+        (&mut visuals.widgets.active, BUTTON_HOVER),
+        (&mut visuals.widgets.open, BUTTON_HOVER),
+    ] {
+        widget.bg_fill = fill;
+        widget.weak_bg_fill = fill;
+        widget.bg_stroke = Stroke::NONE;
+        widget.fg_stroke = Stroke::new(1.0_f32, TEXT);
+        widget.corner_radius = radius;
+        widget.expansion = 0.0;
+    }
+    visuals
+}
+
+fn draw_grid(
+    ui: &mut egui::Ui,
+    area: Rect,
+    s: f32,
+    params: &DrumanyParams,
+    playhead: Option<i64>,
+    editor_ui: &mut EditorUi,
+) {
+    let pattern = &params.pattern;
+    let shown = editor_ui.patterns.shown;
+    let slot = pattern.slot(shown);
+    // Steps past the played length (own length, capped by Length) are drawn faded: the
+    // pattern's length on the accent lane, each row's own length on its row.
+    let cap = params.length.value().max(1) as usize;
+    let length = slot.played_length(cap);
+    // The playhead belongs to the playing pattern (none while MIDI control keeps it quiet).
+    // Each row shows its own step: steps since the pattern started, mod the row's length.
+    let playhead = playhead.filter(|_| shown == pattern.playing() && !pattern.is_silent());
+    let current = |length: usize| playhead.map(|c| c.rem_euclid(length as i64) as usize);
+    let radius = corner_radius(s);
+    let (cell_gap, group_gap, bar_gap) = (CELL_GAP * s, GROUP_GAP * s, BAR_GAP * s);
+    let (name_width, button_size_max, button_gap) =
+        (NAME_WIDTH * s, BUTTON_SIZE * s, BUTTON_GAP * s);
+
+    // The cells fill the space left over.
+    let grid_left = area.left()
+        + name_width
+        + 3.0 * button_size_max
+        + 4.0 * button_gap
+        + NOTE_WIDTH * s
+        + button_gap
+        + ACCENT_NOTE_WIDTH * s
+        + ROW_LENGTH_WIDTH * s
+        + BUTTONS_TO_GRID * s;
+    let groups = (NUM_STEPS / 4) as f32;
+    let bars = (NUM_STEPS / STEPS_PER_BAR) as f32;
+    let cell_w = (area.right()
+        - grid_left
+        - (NUM_STEPS as f32 - 1.0) * cell_gap
+        - (groups - 1.0) * group_gap
+        - (bars - 1.0) * bar_gap)
+        / NUM_STEPS as f32;
+    // One accent lane + the drum rows (+ the velocity lane, which takes room from the others).
+    let lanes = NUM_ROWS as f32 + 1.0;
+    let (velocity_lanes, velocity_gaps) = match editor_ui.velocity_row {
+        Some(_) => (VELOCITY_LANE_ROWS, 1.0),
+        None => (0.0, 0.0),
+    };
+    let cell_h = (area.height() - (lanes - 1.0 + velocity_gaps) * cell_gap - ACCENT_GAP * s)
+        / (lanes + velocity_lanes);
+    let velocity_lane_h = cell_h * VELOCITY_LANE_ROWS;
+    let button_size = button_size_max.min(cell_h);
+
+    let step_x = |step: usize| {
+        grid_left
+            + step as f32 * (cell_w + cell_gap)
+            + (step / 4) as f32 * group_gap
+            + (step / STEPS_PER_BAR) as f32 * bar_gap
+    };
+    let step_rect = |lane_top: f32, step: usize| {
+        Rect::from_min_size(Pos2::new(step_x(step), lane_top), Vec2::new(cell_w, cell_h))
+    };
+    // A step, faded past `length`. The lane's `current` step (the playhead) is discreet: an
+    // empty step a little lighter, a lit one with a thin grey frame (see `theme`).
+    let paint_step = |ui: &egui::Ui,
+                      rect: Rect,
+                      step: usize,
+                      fill: Color32,
+                      on: bool,
+                      length: usize,
+                      current: Option<usize>| {
+        let playing = current == Some(step);
+        let fill = dim_if_outside(fill, step, length);
+        let fill = if playing && !on {
+            crate::theme::playhead_fill(fill)
+        } else {
+            fill
+        };
+        ui.painter().rect_filled(rect, radius, fill);
+        if playing && on {
+            ui.painter().rect_stroke(
+                rect,
+                radius,
+                Stroke::new(
+                    crate::theme::PLAYHEAD_FRAME_WIDTH * s,
+                    crate::theme::PLAYHEAD_FRAME,
+                ),
+                egui::StrokeKind::Inside,
+            );
+        }
+    };
+
+    // Accent lane.
+    let accent_top = area.top();
+    label(
+        ui,
+        area.left() + (FAMILY_STRIP_WIDTH + FAMILY_STRIP_GAP) * s,
+        accent_top + cell_h / 2.0,
+        s,
+        t().accent_lane,
+    );
+    // Headings over the row controls, on the accent lane's line (it has no controls).
+    {
+        let mute_x = area.left() + name_width;
+        let column = |i: f32| mute_x + i * (button_size_max + button_gap);
+        let note_x = column(3.0);
+        let accent_x = note_x + NOTE_WIDTH * s + button_gap;
+        let length_x = accent_x + ACCENT_NOTE_WIDTH * s + button_gap;
+        let center_y = accent_top + cell_h / 2.0;
+        for (x, text) in [
+            (column(0.0) + button_size_max / 2.0, "M"),
+            (column(1.0) + button_size_max / 2.0, "S"),
+            (column(2.0) + button_size_max / 2.0, "V"),
+            (note_x + NOTE_WIDTH * s / 2.0, t().note_heading),
+            (
+                accent_x + ACCENT_NOTE_WIDTH * s / 2.0,
+                t().accent_note_heading,
+            ),
+            (length_x + ROW_LENGTH_WIDTH * s / 2.0, "L"),
+        ] {
+            ui.painter().text(
+                Pos2::new(x, center_y),
+                Align2::CENTER_CENTER,
+                text,
+                FontId::proportional(BUTTON_FONT_SIZE * s),
+                crate::theme::DIM_TEXT,
+            );
+        }
+    }
+    // Every step cell, for drawing by dragging (see `paint_by_drag`).
+    let mut cells: Vec<(Lane, usize, Rect)> = Vec::with_capacity((NUM_ROWS + 1) * NUM_STEPS);
+    for step in 0..NUM_STEPS {
+        let rect = step_rect(accent_top, step);
+        // Click and drag: see `paint_by_drag`.
+        ui.interact(rect, Id::new(("accent", step)), Sense::click())
+            .on_hover_text(t().grid_tooltip);
+        cells.push((Lane::Accent, step, rect));
+        let on = slot.is_accent(step);
+        let fill = if on { ACCENT_ON } else { base_fill(step) };
+        paint_step(ui, rect, step, fill, on, length, current(length));
+    }
+
+    // Drum rows.
+    let mut y = accent_top + cell_h + cell_gap + ACCENT_GAP * s;
+    for row in 0..NUM_ROWS {
+        let name_rect = Rect::from_min_size(
+            Pos2::new(area.left(), y),
+            Vec2::new(name_width - NAME_PADDING * s, cell_h),
+        );
+        let no_pad = editor_ui.pads.is_no_pad(pattern, row);
+        row_name(
+            ui,
+            name_rect,
+            s,
+            pattern,
+            row,
+            no_pad,
+            &mut editor_ui.name_edit,
+        );
+
+        let mute_x = area.left() + name_width;
+        let solo_x = mute_x + button_size_max + button_gap;
+        let velocity_x = solo_x + button_size_max + button_gap;
+        let button_y = y + (cell_h - button_size) / 2.0;
+        let button = |x: f32| Rect::from_min_size(Pos2::new(x, button_y), Vec2::splat(button_size));
+        if toggle_button(
+            ui,
+            s,
+            ("mute", row),
+            button(mute_x),
+            "M",
+            pattern.is_muted(row),
+            MUTE_ON,
+        ) {
+            pattern.set_muted(row, !pattern.is_muted(row));
+        }
+        if toggle_button(
+            ui,
+            s,
+            ("solo", row),
+            button(solo_x),
+            "S",
+            pattern.is_soloed(row),
+            SOLO_ON,
+        ) {
+            pattern.set_soloed(row, !pattern.is_soloed(row));
+        }
+        let velocity_open = editor_ui.velocity_row == Some(row);
+        if toggle_button(
+            ui,
+            s,
+            ("vel", row),
+            button(velocity_x),
+            "V",
+            velocity_open,
+            BLUE,
+        ) {
+            editor_ui.velocity_row = if velocity_open { None } else { Some(row) };
+        }
+        let note_rect = Rect::from_min_size(
+            Pos2::new(velocity_x + button_size_max + button_gap, button_y),
+            Vec2::new(NOTE_WIDTH * s, button_size),
+        );
+        note_display(ui, note_rect, s, pattern, row);
+        let accent_rect = Rect::from_min_size(
+            Pos2::new(note_rect.right() + button_gap, button_y),
+            Vec2::new(ACCENT_NOTE_WIDTH * s, button_size),
+        );
+        accent_note_display(ui, accent_rect, s, pattern, row);
+        let length_rect = Rect::from_min_size(
+            Pos2::new(accent_rect.right() + button_gap, button_y),
+            Vec2::new(ROW_LENGTH_WIDTH * s, button_size),
+        );
+        row_length_display(ui, length_rect, s, slot, row);
+        let row_length = slot.played_row_length(row, cap);
+        let row_current = current(row_length);
+
+        for step in 0..NUM_STEPS {
+            let rect = step_rect(y, step);
+            // Left click or drag: on/off (Ctrl: the row accent), see `paint_by_drag`. Shift +
+            // click: the row ends on this step. Right click: ratchet 1 → 2 → 3 → 4 → 1.
+            let response = ui.interact(rect, Id::new(("step", row, step)), Sense::click());
+            cells.push((Lane::Row(row), step, rect));
+            if response.clicked() && editor_ui.press_modifiers.shift {
+                slot.set_row_length(row, step + 1);
+            }
+            if response.secondary_clicked() {
+                slot.cycle_ratchet(row, step);
+            }
+            response.on_hover_text(t().grid_tooltip);
+            let on = slot.is_on(row, step);
+            let fill = if on { STEP_ON } else { base_fill(step) };
+            paint_step(ui, rect, step, fill, on, row_length, row_current);
+            if slot.is_row_accent(row, step) {
+                // The row's own accent: a light frame in the accent colour.
+                ui.painter().rect_stroke(
+                    rect.shrink(ROW_ACCENT_FRAME * s / 2.0),
+                    radius,
+                    Stroke::new(
+                        ROW_ACCENT_FRAME * s,
+                        dim_if_outside(ROW_ACCENT_COLOR, step, row_length),
+                    ),
+                    egui::StrokeKind::Middle,
+                );
+            }
+
+            let hits = slot.ratchet(row, step);
+            if hits > 1 {
+                let color = if on {
+                    RATCHET_TICK_ON
+                } else {
+                    RATCHET_TICK_OFF
+                };
+                paint_ratchet_ticks(ui, rect, s, hits, dim_if_outside(color, step, row_length));
+            }
+        }
+        y += cell_h + cell_gap;
+
+        if editor_ui.velocity_row == Some(row) {
+            let normal = params.velocity_normal.value() as u8;
+            for step in 0..NUM_STEPS {
+                let column = Rect::from_min_size(
+                    Pos2::new(step_x(step), y),
+                    Vec2::new(cell_w, velocity_lane_h),
+                );
+                velocity_bar(ui, column, s, slot, row, step, normal, row_length);
+            }
+            y += velocity_lane_h + cell_gap;
+        }
+    }
+
+    let spacing = cell_w.min(cell_h) / 3.0;
+    if paint_by_drag(ui, &cells, slot, spacing, &mut editor_ui.paint) {
+        ui.ctx().request_repaint();
+    }
+}
+
+/// The accent lane or a drum row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lane {
+    Accent,
+    Row(usize),
+}
+
+/// A drag that draws or erases steps.
+#[derive(Debug, Clone)]
+pub(crate) struct Paint {
+    /// Started on the accent lane: only accent-lane cells change. Otherwise only drum rows.
+    accent_lane: bool,
+    /// Ctrl: the row accents rather than the steps.
+    row_accent: bool,
+    /// Draw (on) or erase (off): the opposite of what the first cell was.
+    on: bool,
+    /// Cells already changed: each at most once per drag.
+    done: Vec<(Lane, usize)>,
+    /// Where the pointer was last.
+    last: Pos2,
+}
+
+impl Paint {
+    fn is_on(&self, slot: &Slot, lane: Lane, step: usize) -> bool {
+        match lane {
+            Lane::Accent => slot.is_accent(step),
+            Lane::Row(row) if self.row_accent => slot.is_row_accent(row, step),
+            Lane::Row(row) => slot.is_on(row, step),
+        }
+    }
+
+    /// Change the cell, unless it was changed already in this drag or is in the other kind of
+    /// lane. True if it changed.
+    fn apply(&mut self, slot: &Slot, lane: Lane, step: usize) -> bool {
+        if (lane == Lane::Accent) != self.accent_lane || self.done.contains(&(lane, step)) {
+            return false;
+        }
+        self.done.push((lane, step));
+        let changed = self.is_on(slot, lane, step) != self.on;
+        match lane {
+            Lane::Accent => slot.set_accent(step, self.on),
+            Lane::Row(row) if self.row_accent => slot.set_row_accent(row, step, self.on),
+            Lane::Row(row) => slot.set_step(row, step, self.on),
+        }
+        changed
+    }
+}
+
+/// Left button down on a step and drag: the first cell decides draw (it was off) or erase (it
+/// was on), and every cell the pointer passes gets the same, once, across rows too. The path is
+/// followed in short pieces (`spacing`), so a fast drag skips nothing. Ctrl (read from the press,
+/// as Shift): the row accents. A plain click is a drag that goes nowhere. True if a cell changed.
+fn paint_by_drag(
+    ui: &egui::Ui,
+    cells: &[(Lane, usize, Rect)],
+    slot: &Slot,
+    spacing: f32,
+    paint: &mut Option<Paint>,
+) -> bool {
+    let (events, down) = ui.input(|i| (i.events.clone(), i.pointer.primary_down()));
+    let cell_at = |pos: Pos2| {
+        cells
+            .iter()
+            .find(|(_, _, rect)| rect.contains(pos))
+            .map(|&(lane, step, _)| (lane, step))
+    };
+    let mut changed = false;
+    for event in events {
+        match event {
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers,
+            } => {
+                *paint = None;
+                // Shift + click sets the row length instead.
+                let Some((lane, step)) = cell_at(pos).filter(|_| !modifiers.shift) else {
+                    continue;
+                };
+                let mut new = Paint {
+                    accent_lane: lane == Lane::Accent,
+                    // On X11, baseview reports Ctrl in a press as `command`, and `ctrl` only
+                    // follows key events (which may not reach the plugin window): use `command`.
+                    row_accent: modifiers.command,
+                    on: false,
+                    done: Vec::new(),
+                    last: pos,
+                };
+                new.on = !new.is_on(slot, lane, step);
+                changed |= new.apply(slot, lane, step);
+                *paint = Some(new);
+            }
+            egui::Event::PointerMoved(pos) => {
+                if let Some(paint) = paint.as_mut() {
+                    let pieces = (paint.last.distance(pos) / spacing).ceil().max(1.0) as usize;
+                    for k in 1..=pieces {
+                        let at = paint.last.lerp(pos, k as f32 / pieces as f32);
+                        if let Some((lane, step)) = cell_at(at) {
+                            changed |= paint.apply(slot, lane, step);
+                        }
+                    }
+                    paint.last = pos;
+                }
+            }
+            egui::Event::PointerButton {
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                ..
+            }
+            | egui::Event::PointerGone => *paint = None,
+            _ => {}
+        }
+    }
+    if !down {
+        *paint = None;
+    }
+    changed
+}
+
+fn base_fill(step: usize) -> Color32 {
+    if (step / 4) % 2 == 1 {
+        STEP_OFF_ALT
+    } else {
+        STEP_OFF
+    }
+}
+
+pub(crate) fn corner_radius(s: f32) -> CornerRadius {
+    CornerRadius::same((CORNER_RADIUS as f32 * s).round() as u8)
+}
+
+/// Steps beyond the pattern length are drawn faded.
+fn dim_if_outside(color: Color32, step: usize, length: usize) -> Color32 {
+    if step < length {
+        color
+    } else {
+        color.gamma_multiply(OUT_OF_LENGTH_ALPHA)
+    }
+}
+
+/// One step's velocity bar. Drag (or click) sets the value from the pointer height, double click
+/// returns it to "follow Velocity Normal" (0), shown faded at the Velocity Normal height.
+#[allow(clippy::too_many_arguments)]
+fn velocity_bar(
+    ui: &egui::Ui,
+    column: Rect,
+    s: f32,
+    slot: &Slot,
+    row: usize,
+    step: usize,
+    normal: u8,
+    length: usize,
+) {
+    let response = ui.interact(
+        column,
+        Id::new(("velocity", row, step)),
+        Sense::click_and_drag(),
+    );
+    let editing = response.is_pointer_button_down_on();
+    if response.double_clicked() {
+        slot.set_step_velocity(row, step, 0);
+    } else if editing {
+        if let Some(pointer) = response.interact_pointer_pos() {
+            let fraction = (column.bottom() - pointer.y) / column.height();
+            let velocity = (fraction * 127.0).round().clamp(1.0, 127.0) as u8;
+            slot.set_step_velocity(row, step, velocity);
+        }
+    }
+
+    let velocity = slot.step_velocity(row, step);
+    let follows_global = velocity == 0;
+    let shown = if follows_global { normal } else { velocity };
+
+    let painter = ui.painter();
+    let radius = corner_radius(s);
+    painter.rect_filled(
+        column,
+        radius,
+        dim_if_outside(base_fill(step), step, length),
+    );
+
+    let mut color = VELOCITY_BAR;
+    if follows_global {
+        color = color.gamma_multiply(FOLLOW_GLOBAL_ALPHA);
+    }
+    if !slot.is_on(row, step) {
+        color = color.gamma_multiply(STEP_OFF_BAR_ALPHA);
+    }
+    let bar_h = column.height() * shown as f32 / 127.0;
+    let bar = Rect::from_min_max(
+        Pos2::new(column.left(), column.bottom() - bar_h),
+        column.max,
+    );
+    painter.rect_filled(bar, radius, dim_if_outside(color, step, length));
+
+    // The value while dragging: dark on the bar if the bar reaches the text, otherwise light.
+    if editing {
+        let text_pos = Pos2::new(column.center().x, column.top() + 2.0 * s);
+        let on_bar = bar.top() < text_pos.y + VALUE_FONT_SIZE * s;
+        painter.text(
+            text_pos,
+            Align2::CENTER_TOP,
+            velocity.to_string(),
+            FontId::proportional(VALUE_FONT_SIZE * s),
+            if on_bar { BACKGROUND } else { TEXT },
+        );
+    }
+}
+
+/// Row name. Double click → text field; Enter saves, Esc (or clicking elsewhere) cancels.
+fn row_name(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    s: f32,
+    pattern: &Pattern,
+    row: usize,
+    no_pad: bool,
+    name_edit: &mut Option<NameEdit>,
+) {
+    // The family strip, then the name.
+    let name = pattern.name(row);
+    let strip_h = rect.height() * FAMILY_STRIP_HEIGHT;
+    let strip = Rect::from_min_size(
+        Pos2::new(rect.left(), rect.center().y - strip_h / 2.0),
+        Vec2::new(FAMILY_STRIP_WIDTH * s, strip_h),
+    );
+    ui.painter()
+        .rect_filled(strip, CornerRadius::same(1), Family::of(&name).color());
+    let rect = rect.with_min_x(strip.right() + FAMILY_STRIP_GAP * s);
+
+    if let Some(edit) = name_edit.as_mut().filter(|edit| edit.row == row) {
+        let response = ui.put(
+            rect,
+            egui::TextEdit::singleline(&mut edit.text)
+                .char_limit(MAX_NAME_CHARS)
+                .font(FontId::proportional(FONT_SIZE * s))
+                .text_color(TEXT)
+                .background_color(STEP_OFF)
+                .margin(Vec2::new(4.0, 2.0) * s),
+        );
+        if !edit.focus_requested {
+            response.request_focus();
+            edit.focus_requested = true;
+        }
+        let (enter, escape) = ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
+        if escape {
+            *name_edit = None;
+        } else if enter {
+            pattern.set_name(row, edit.text.trim());
+            *name_edit = None;
+        } else if response.lost_focus() {
+            *name_edit = None;
+        }
+        return;
+    }
+
+    // A blank row: "–", dimmed. A row the kit has no pad for: red.
+    let blank = name.trim().is_empty();
+    let (shown, color) = if blank {
+        ("–", crate::theme::DIM_TEXT)
+    } else if no_pad {
+        (name.as_str(), crate::theme::NO_PAD_TEXT)
+    } else {
+        (name.as_str(), TEXT)
+    };
+    let font = FontId::proportional(FONT_SIZE * s);
+    let (shown, cut) = fit_with_ellipsis(ui, shown, &font, rect.width());
+    let drawn = ui.painter().text(
+        Pos2::new(rect.left(), rect.center().y),
+        Align2::LEFT_CENTER,
+        &shown,
+        font,
+        color,
+    );
+    crate::widgets::log_text(&shown, rect, drawn, false);
+    let response = ui.interact(rect, Id::new(("name", row)), Sense::click());
+    if response.double_clicked() {
+        *name_edit = Some(NameEdit {
+            row,
+            text: name,
+            focus_requested: false,
+        });
+    } else if blank {
+        response.on_hover_text(t().blank_row_tooltip);
+    } else if no_pad {
+        response.on_hover_text(format!("{name}\n\n{}", t().no_pad_tooltip));
+    } else if cut {
+        // Shortened: the whole name on hover.
+        response.on_hover_text(name);
+    }
+}
+
+/// `text` as it fits in `width`: whole, or as much as fits followed by "…" (true when cut).
+fn fit_with_ellipsis(ui: &egui::Ui, text: &str, font: &FontId, width: f32) -> (String, bool) {
+    let fits = |text: &str| {
+        ui.fonts(|fonts| {
+            fonts
+                .layout_no_wrap(text.to_owned(), font.clone(), TEXT)
+                .size()
+                .x
+        }) <= width
+    };
+    if fits(text) {
+        return (text.to_owned(), false);
+    }
+    let chars: Vec<char> = text.chars().collect();
+    // The longest start that fits with "…" after it (no space before the "…").
+    let shortened = (0..chars.len())
+        .rev()
+        .map(|n| format!("{}…", chars[..n].iter().collect::<String>().trim_end()))
+        .find(|candidate| fits(candidate))
+        .unwrap_or_else(|| "…".to_owned());
+    (shortened, true)
+}
+
+/// The row's own length: "–" while it follows the pattern's length, otherwise the number. Wheel
+/// or drag up/down changes it (1–32; from "–" it starts at the pattern's length), double click
+/// returns it to "–". Shift + click on a step sets it too.
+fn row_length_display(ui: &egui::Ui, rect: Rect, s: f32, slot: &Slot, row: usize) {
+    let id = Id::new(("row-length", row));
+    let response = ui.interact(rect, id, Sense::click_and_drag());
+    let own = slot.row_length(row);
+    let shown = if own == 0 { slot.length() } else { own };
+
+    if response.double_clicked() {
+        slot.set_row_length(row, 0);
+    } else {
+        if response.drag_started() {
+            ui.memory_mut(|m| m.data.insert_temp(id, shown as f32));
+        }
+        if response.dragged() {
+            let position: f32 = ui.memory(|m| m.data.get_temp(id)).unwrap_or(shown as f32);
+            let position = (position - response.drag_delta().y / (ROW_LENGTH_DRAG_PIXELS * s))
+                .clamp(1.0, NUM_STEPS as f32);
+            ui.memory_mut(|m| m.data.insert_temp(id, position));
+            slot.set_row_length(row, position.round() as usize);
+        }
+        if response.drag_stopped() {
+            ui.memory_mut(|m| m.data.remove::<f32>(id));
+        }
+        if response.hovered() && !response.dragged() {
+            let scroll = ui.input(|i| i.raw_scroll_delta.y);
+            if scroll > 0.0 {
+                slot.set_row_length(row, (shown + 1).min(NUM_STEPS));
+            } else if scroll < 0.0 {
+                slot.set_row_length(row, shown.saturating_sub(1).max(1));
+            }
+        }
+    }
+
+    let fill = if response.hovered() || response.dragged() {
+        BUTTON_HOVER
+    } else {
+        BUTTON_OFF
+    };
+    let own = slot.row_length(row);
+    let painter = ui.painter();
+    painter.rect_filled(rect, corner_radius(s), fill);
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        if own == 0 {
+            "–".to_owned()
+        } else {
+            own.to_string()
+        },
+        FontId::proportional(BUTTON_FONT_SIZE * s),
+        if own == 0 {
+            crate::theme::DIM_TEXT
+        } else {
+            TEXT
+        },
+    );
+    response.on_hover_text(t().row_length_tooltip);
+}
+
+/// The row's MIDI note, e.g. "D#1". Wheel or drag up/down changes it (0–127), double click returns
+/// it to the row's default. The audio thread reads the new note at the next hit; a note already
+/// sounding still gets its NoteOff on the note it was sent with.
+fn note_display(ui: &egui::Ui, rect: Rect, s: f32, pattern: &Pattern, row: usize) {
+    let response = note_box(
+        ui,
+        rect,
+        s,
+        Id::new(("note", row)),
+        Some(pattern.note(row)),
+        pattern.note(row),
+        |note| pattern.set_note(row, note.unwrap_or(DEFAULT_NOTES[row])),
+    );
+    response.on_hover_text(t().note_tooltip);
+}
+
+/// The row's accent note: "–" (none) or its name. Wheel or drag sets it (from "–" it starts at
+/// the row's note), double click takes it away.
+fn accent_note_display(ui: &egui::Ui, rect: Rect, s: f32, pattern: &Pattern, row: usize) {
+    let response = note_box(
+        ui,
+        rect,
+        s,
+        Id::new(("accent-note", row)),
+        pattern.accent_note(row),
+        pattern.note(row),
+        |note| pattern.set_accent_note(row, note),
+    );
+    response.on_hover_text(t().accent_note_tooltip);
+}
+
+/// A note box: `value` ("–" when None), changed by drag (a semitone per few pixels) or wheel (a
+/// semitone per notch), starting from `start` when None; double click sets None.
+fn note_box(
+    ui: &egui::Ui,
+    rect: Rect,
+    s: f32,
+    id: Id,
+    value: Option<u8>,
+    start: u8,
+    set: impl Fn(Option<u8>),
+) -> egui::Response {
+    let response = ui.interact(rect, id, Sense::click_and_drag());
+    let note = value.unwrap_or(start);
+    let mut shown = value;
+
+    if response.double_clicked() {
+        set(None);
+        shown = None;
+    } else {
+        // Drag: keep an unrounded position so slow drags still move, one semitone per few pixels.
+        if response.drag_started() {
+            ui.memory_mut(|m| m.data.insert_temp(id, note as f32));
+        }
+        if response.dragged() {
+            let position: f32 = ui.memory(|m| m.data.get_temp(id)).unwrap_or(note as f32);
+            let position =
+                (position - response.drag_delta().y / (NOTE_DRAG_PIXELS * s)).clamp(0.0, 127.0);
+            ui.memory_mut(|m| m.data.insert_temp(id, position));
+            shown = Some(position.round() as u8);
+            set(shown);
+        }
+        if response.drag_stopped() {
+            ui.memory_mut(|m| m.data.remove::<f32>(id));
+        }
+
+        // Mouse wheel: one semitone per notch (from "–": the start note itself).
+        if response.hovered() && !response.dragged() {
+            let scroll = ui.input(|i| i.raw_scroll_delta.y);
+            let step = |up: bool| match value {
+                None => note,
+                Some(n) if up => n.saturating_add(1).min(127),
+                Some(n) => n.saturating_sub(1),
+            };
+            if scroll != 0.0 {
+                shown = Some(step(scroll > 0.0));
+                set(shown);
+            }
+        }
+    }
+
+    let fill = if response.hovered() || response.dragged() {
+        BUTTON_HOVER
+    } else {
+        BUTTON_OFF
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, corner_radius(s), fill);
+    let (text, color) = match shown {
+        Some(note) => (note_name(note), TEXT),
+        None => ("–".to_owned(), crate::theme::DIM_TEXT),
+    };
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        text,
+        FontId::proportional(BUTTON_FONT_SIZE * s),
+        color,
+    );
+    response
+}
+
+/// `hits` short vertical lines centred in the cell.
+fn paint_ratchet_ticks(ui: &egui::Ui, cell: Rect, s: f32, hits: u8, color: Color32) {
+    let height = cell.height() * RATCHET_TICK_HEIGHT;
+    let (tick_w, tick_gap) = (RATCHET_TICK_WIDTH * s, RATCHET_TICK_GAP * s);
+    let total_width = hits as f32 * tick_w + (hits as f32 - 1.0) * tick_gap;
+    let left = cell.center().x - total_width / 2.0;
+    let top = cell.center().y - height / 2.0;
+    for i in 0..hits {
+        let x = left + i as f32 * (tick_w + tick_gap);
+        let tick = Rect::from_min_size(Pos2::new(x, top), Vec2::new(tick_w, height));
+        ui.painter().rect_filled(tick, CornerRadius::same(1), color);
+    }
+}
+
+fn label(ui: &egui::Ui, x: f32, center_y: f32, s: f32, text: &str) {
+    ui.painter().text(
+        Pos2::new(x, center_y),
+        Align2::LEFT_CENTER,
+        text,
+        FontId::proportional(FONT_SIZE * s),
+        TEXT,
+    );
+}
+
+/// Small square M/S/V button. Returns true when clicked.
+fn toggle_button(
+    ui: &egui::Ui,
+    s: f32,
+    id: impl std::hash::Hash,
+    rect: Rect,
+    text: &str,
+    active: bool,
+    active_fill: Color32,
+) -> bool {
+    let clicked = ui.interact(rect, Id::new(id), Sense::click()).clicked();
+    let (fill, text_color) = if active {
+        (active_fill, BACKGROUND)
+    } else {
+        (BUTTON_OFF, TEXT)
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, corner_radius(s), fill);
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        text,
+        FontId::proportional(BUTTON_FONT_SIZE * s),
+        text_color,
+    );
+    clicked
+}
+
+fn draw_controls(
+    ui: &mut egui::Ui,
+    area: Rect,
+    s: f32,
+    params: &DrumanyParams,
+    setter: &ParamSetter,
+) {
+    // Nine equal columns sized from the window: timing and velocity (five), then randomness
+    // (four).
+    const COLUMNS: usize = 9;
+    const FIRST_GROUP: usize = 5;
+    let column_w = (area.width() - KNOB_GROUP_GAP * s) / COLUMNS as f32;
+    let cell = |column: usize| {
+        let group_gap = if column >= FIRST_GROUP {
+            KNOB_GROUP_GAP * s
+        } else {
+            0.0
+        };
+        Rect::from_min_size(
+            Pos2::new(
+                area.left() + column as f32 * column_w + group_gap,
+                area.top(),
+            ),
+            Vec2::new(column_w, area.height()),
+        )
+    };
+
+    knob(ui, cell(0), s, "Length", &params.length, setter);
+    knob(ui, cell(1), s, "Rate", &params.rate, setter);
+    knob(ui, cell(2), s, "Velocity", &params.velocity_normal, setter);
+    knob(ui, cell(3), s, "Accent", &params.velocity_accent, setter);
+    knob(ui, cell(4), s, "Swing", &params.swing, setter);
+    knob(ui, cell(5), s, "Humanize", &params.humanize, setter);
+    knob(ui, cell(6), s, "Drift", &params.drift, setter);
+    knob(ui, cell(7), s, "Chaos", &params.chaos, setter);
+    knob(ui, cell(8), s, "Seed", &params.seed, setter);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::midi_import::gm_name;
+    use crate::pattern::DEFAULT_NAMES;
+
+    fn text_width(ctx: &egui::Context, text: &str) -> f32 {
+        ctx.fonts(|fonts| {
+            fonts
+                .layout_no_wrap(text.into(), FontId::proportional(FONT_SIZE), TEXT)
+                .size()
+                .x
+        })
+    }
+
+    /// Renders the editor to `target/preview/` (PPM): start size, start size with a velocity lane
+    /// open, the smallest size, and the smallest size with the import panel open; in English,
+    /// and the first and last two in Swedish (`-sv`). For looking at, not checking: run with
+    /// `--ignored`.
+    #[test]
+    #[ignore]
+    fn render_editor_preview() {
+        let params = Arc::new(DrumanyParams::default());
+        // Rows of their own length, to see them drift apart: with the playhead on step 5 (the
+        // transport running), the rows of 3 and 6 are on their steps 2 and 5.
+        params.pattern.slot(0).set_row_length(2, 3);
+        params.pattern.slot(0).set_row_length(1, 6);
+        // A row the kit has no pad for (red after the match), with a step.
+        params.pattern.set_name(6, "Cowbell");
+        params.pattern.slot(0).set_step(6, 3, true);
+        // Row accents on Snare (steps 4 and 12 are on in A).
+        params.pattern.slot(0).set_row_accent(1, 4, true);
+        params.pattern.slot(0).set_row_accent(1, 10, true);
+        // Kick with an accent note.
+        params.pattern.set_accent_note(0, Some(50));
+        // B with its own Rate: "2×" in the corner of its button.
+        params.pattern.slot(1).set_rate(Some(4));
+        let host = crate::preview::NoHost;
+        let setter = ParamSetter::new(&host);
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/preview");
+        let (min_w, min_h) = (MIN_WIDTH as u32, MIN_HEIGHT as u32);
+        for (file, lang, width, height, velocity_row, import_open) in [
+            ("start.ppm", Lang::En, WIDTH, HEIGHT, None, false),
+            ("velocity.ppm", Lang::En, WIDTH, HEIGHT, Some(1), false),
+            ("min.ppm", Lang::En, min_w, min_h, None, false),
+            ("import.ppm", Lang::En, min_w, min_h, None, true),
+            ("start-sv.ppm", Lang::Sv, WIDTH, HEIGHT, None, false),
+            ("min-sv.ppm", Lang::Sv, min_w, min_h, None, false),
+            ("import-sv.ppm", Lang::Sv, min_w, min_h, None, true),
+        ] {
+            i18n::set_lang(lang);
+            let mut import = ImportUi::default();
+            if import_open {
+                import.open_for_test(&params.pattern, true);
+            }
+            let mut editor_ui = EditorUi {
+                patterns: PatternBarUi::new(&params.pattern),
+                velocity_row,
+                name_edit: None,
+                import,
+                // The longest message: no reply from Bitwig (start size); a match (smallest).
+                pads: PadsUi::preview(velocity_row.is_none() && width == WIDTH, &params.pattern),
+                paint: None,
+                press_modifiers: egui::Modifiers::NONE,
+            };
+            crate::preview::render(width, height, visuals(), fonts(), &dir.join(file), |ui| {
+                draw_editor(ui, &params, &setter, Some(4), &mut editor_ui)
+            });
+        }
+    }
+
+    /// Every text at the smallest size, in `lang`, with the most shown: MIDI control on (the
+    /// MIDI row and "Playing"), a match status with Undo, the import panel open on a file with
+    /// every message, "Undo import". Panel titles, labels and the texts in buttons.
+    /// `import`: the import panel closed (None), or open, spreading over patterns or not.
+    fn texts_at_smallest_size(
+        lang: Lang,
+        import: Option<bool>,
+    ) -> Vec<crate::widgets::layout::Drawn> {
+        i18n::set_lang(lang);
+        let params = Arc::new(DrumanyParams::default());
+        params.pattern.set_midi_control(true);
+        params.pattern.slot(0).set_rate(Some(0));
+        let mut import_ui = ImportUi::default();
+        import_ui.open_for_test(&params.pattern, import.unwrap_or(false));
+        if import.is_none() {
+            import_ui.close_for_test();
+        }
+        let import = import_ui;
+        let mut editor_ui = EditorUi {
+            patterns: PatternBarUi::new(&params.pattern),
+            velocity_row: None,
+            name_edit: None,
+            import,
+            pads: PadsUi::preview(false, &params.pattern),
+            paint: None,
+            press_modifiers: egui::Modifiers::NONE,
+        };
+        // Names of 32 characters, too wide: they end in "…" (after the match above).
+        params
+            .pattern
+            .set_name(6, "Hi-Hat Berlin 512 Closed Tight 2");
+        params
+            .pattern
+            .set_name(7, "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW");
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts());
+        ctx.set_visuals(visuals());
+        let host = crate::preview::NoHost;
+        let setter = ParamSetter::new(&host);
+        let mut texts = Vec::new();
+        // Twice: fonts are ready from the second frame on.
+        for _ in 0..2 {
+            crate::widgets::layout::take();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(MIN_WIDTH, MIN_HEIGHT),
+                )),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| {
+                        draw_editor(ui, &params, &setter, Some(3), &mut editor_ui)
+                    });
+            });
+            texts = crate::widgets::layout::take();
+        }
+        i18n::set_lang(Lang::En);
+        texts
+    }
+
+    #[test]
+    fn every_text_fits_at_the_smallest_size_in_both_languages() {
+        for lang in Lang::ALL {
+            for import in [None, Some(false), Some(true)] {
+                let texts = texts_at_smallest_size(lang, import);
+                assert!(texts.len() > 30, "{lang:?}: only {} texts", texts.len());
+                // Each text inside its room (a button, a value box, a label's space).
+                for text in &texts {
+                    assert!(
+                        text.drawn.min.x >= text.room.min.x - 0.5
+                            && text.drawn.max.x <= text.room.max.x + 0.5,
+                        "{lang:?}: {:?} doesn't fit: {:?} in {:?}",
+                        text.text,
+                        text.drawn,
+                        text.room,
+                    );
+                }
+                // Nothing on top of anything else: buttons, and the text of labels and titles.
+                let boxes: Vec<_> = texts
+                    .iter()
+                    .map(|t| (&t.text, if t.button { t.room } else { t.drawn }))
+                    .collect();
+                for (i, (a, a_box)) in boxes.iter().enumerate() {
+                    for (b, b_box) in &boxes[i + 1..] {
+                        let overlap = a_box.intersect(*b_box);
+                        assert!(
+                            overlap.width() <= 0.5 || overlap.height() <= 0.5,
+                            "{lang:?}: {a:?} {a_box:?} and {b:?} {b_box:?} overlap",
+                        );
+                    }
+                }
+                // Everything inside the window.
+                for (text, rect) in &boxes {
+                    assert!(
+                        rect.max.x <= MIN_WIDTH + 0.5 && rect.max.y <= MIN_HEIGHT + 0.5,
+                        "{lang:?}: {text:?} outside the window: {rect:?}",
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_font_has_every_letter_of_the_texts() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts());
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        let font = FontId::proportional(FONT_SIZE);
+        let missing = |text: &str| -> Vec<char> {
+            ctx.fonts(|fonts| {
+                text.chars()
+                    .filter(|&c| !c.is_whitespace())
+                    .filter(|c| !fonts.has_glyphs(&font, &c.to_string()))
+                    .collect()
+            })
+        };
+        for lang in Lang::ALL {
+            for import in [None, Some(true)] {
+                for text in texts_at_smallest_size(lang, import) {
+                    assert!(missing(&text.text).is_empty(), "{lang:?}: {:?}", text.text);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_texts_follow_the_language() {
+        let both = |lang| {
+            let mut texts = texts_at_smallest_size(lang, None);
+            texts.extend(texts_at_smallest_size(lang, Some(true)));
+            texts
+        };
+        let (english, swedish) = (both(Lang::En), both(Lang::Sv));
+        let has = |texts: &[crate::widgets::layout::Drawn], text: &str| {
+            texts.iter().any(|t| t.text == text)
+        };
+        for text in [
+            "PATTERN",
+            "GRID",
+            "Copy",
+            "Get pad names",
+            "Undo import",
+            "Cancel",
+        ] {
+            assert!(has(&english, text) && !has(&swedish, text), "{text}");
+        }
+        for text in [
+            "MÖNSTER",
+            "RUTNÄT",
+            "Kopiera",
+            "Hämta padnamn",
+            "Ångra import",
+            "Avbryt",
+        ] {
+            assert!(has(&swedish, text) && !has(&english, text), "{text}");
+        }
+        // The same in both.
+        for text in ["GROOVE", "EN", "SV", "Gate", "Auto-Advance", "General MIDI"] {
+            assert!(has(&english, text) && has(&swedish, text), "{text}");
+        }
+    }
+
+    /// The pictures in `docs/MANUAL.md`, as PPM in `target/manual/` (cropped and turned into PNG
+    /// in `docs/images/`): a neutral example beat at the start size with the transport running
+    /// (the playhead on step 5), the same with a velocity lane open, and the import panel open.
+    /// Run with `--ignored`.
+    #[test]
+    #[ignore]
+    fn render_manual_images() {
+        i18n::set_lang(Lang::En);
+        let params = Arc::new(DrumanyParams::default());
+        let pattern = &params.pattern;
+        let names = [
+            "Kick",
+            "Snare",
+            "HH Closed",
+            "HH Open",
+            "Rim",
+            "Clap",
+            "Tom Low",
+            "Tom High",
+            "Crash",
+            "Ride",
+            "Shaker",
+            "Cowbell",
+            "",
+            "",
+            "",
+            "",
+        ]
+        .map(String::from);
+        pattern.set_rows(&std::array::from_fn(|row| 36 + row as u8), &names);
+        let a = pattern.slot(0);
+        a.clear();
+        for step in [0, 6, 8, 10] {
+            a.set_step(0, step, true);
+        }
+        for step in [4, 12] {
+            a.set_step(1, step, true);
+        }
+        for step in (0..16).step_by(2) {
+            a.set_step(2, step, true);
+        }
+        a.set_step(3, 14, true);
+        a.set_step(2, 14, false);
+        a.set_step(4, 15, true);
+        a.set_ratchet(1, 12, 1);
+        a.set_step(5, 15, true);
+        a.set_ratchet(5, 15, 3);
+        a.set_step(10, 3, true);
+        a.set_step(10, 7, true);
+        a.set_step(10, 11, true);
+        // Accent lane on the beats; Snare's own accent on its second hit.
+        for step in [0, 8] {
+            a.set_accent(step, true);
+        }
+        a.set_row_accent(1, 12, true);
+        // Softer hi-hats off the beat.
+        for step in [2, 6, 10] {
+            a.set_step_velocity(2, step, 70);
+        }
+        // Shaker: a row of its own length (12 against 16).
+        a.set_row_length(10, 12);
+        pattern.set_accent_note(1, Some(50));
+        // B: a fill at double speed, in the chain with A.
+        pattern.slot(1).set_rate(Some(4));
+        pattern.slot(1).set_step(0, 0, true);
+        a.set_in_chain(true);
+        pattern.slot(1).set_in_chain(true);
+        pattern.set_midi_control(true);
+
+        let host = crate::preview::NoHost;
+        let setter = ParamSetter::new(&host);
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/manual");
+        for (file, velocity_row, import_open) in [
+            ("overview.ppm", None, false),
+            ("velocity.ppm", Some(2), false),
+            ("import.ppm", None, true),
+        ] {
+            let mut import = ImportUi::default();
+            if import_open {
+                import.open_example_for_test();
+            }
+            let mut editor_ui = EditorUi {
+                patterns: PatternBarUi::new(pattern),
+                velocity_row,
+                name_edit: None,
+                import,
+                pads: PadsUi::default(),
+                paint: None,
+                press_modifiers: egui::Modifiers::NONE,
+            };
+            crate::preview::render(WIDTH, HEIGHT, visuals(), fonts(), &dir.join(file), |ui| {
+                draw_editor(ui, &params, &setter, Some(4), &mut editor_ui)
+            });
+        }
+    }
+
+    /// One editor frame at the start size with these input events and live modifiers.
+    fn frame(
+        ctx: &egui::Context,
+        params: &Arc<DrumanyParams>,
+        editor_ui: &mut EditorUi,
+        events: Vec<egui::Event>,
+        modifiers: egui::Modifiers,
+    ) {
+        let host = crate::preview::NoHost;
+        let setter = ParamSetter::new(&host);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(WIDTH as f32, HEIGHT as f32),
+            )),
+            events,
+            modifiers,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    draw_editor(ui, params, &setter, Some(3), editor_ui)
+                });
+        });
+    }
+
+    /// Click `id`'s centre: press with `press` held, release with `release` held (live state too).
+    fn click(
+        ctx: &egui::Context,
+        params: &Arc<DrumanyParams>,
+        editor_ui: &mut EditorUi,
+        id: Id,
+        press: egui::Modifiers,
+        release: egui::Modifiers,
+    ) {
+        let pos = ctx.read_response(id).expect("widget drawn").rect.center();
+        let button = |pressed, modifiers| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers,
+        };
+        let events = vec![egui::Event::PointerMoved(pos), button(true, press)];
+        frame(ctx, params, editor_ui, events, press);
+        frame(
+            ctx,
+            params,
+            editor_ui,
+            vec![button(false, release)],
+            release,
+        );
+        frame(ctx, params, editor_ui, vec![], release);
+    }
+
+    #[test]
+    fn a_click_toggles_a_step_and_shift_click_ends_the_row_there() {
+        let params = Arc::new(DrumanyParams::default());
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts());
+        let mut editor_ui = EditorUi {
+            patterns: PatternBarUi::new(&params.pattern),
+            velocity_row: None,
+            name_edit: None,
+            import: ImportUi::default(),
+            pads: PadsUi::default(),
+            paint: None,
+            press_modifiers: egui::Modifiers::NONE,
+        };
+        frame(&ctx, &params, &mut editor_ui, vec![], egui::Modifiers::NONE);
+        let slot = params.pattern.slot(0);
+        let step = |row: usize, step: usize| Id::new(("step", row, step));
+        let none = egui::Modifiers::NONE;
+        // On X11, baseview reports the left button as Alt on release (and Alt may stick when
+        // the window manager takes the key). A plain click still toggles the step.
+        let alt = egui::Modifiers::ALT;
+        assert!(!slot.is_on(0, 1));
+        click(&ctx, &params, &mut editor_ui, step(0, 1), none, alt);
+        assert!(slot.is_on(0, 1));
+        assert_eq!(slot.row_length(0), 0);
+        click(&ctx, &params, &mut editor_ui, step(0, 1), alt, alt);
+        assert!(!slot.is_on(0, 1));
+        assert_eq!(slot.row_length(0), 0);
+
+        // Shift + click: row 2 ends on step 5 (length 6); the step itself is left alone.
+        let shift = egui::Modifiers::SHIFT;
+        let was_on = slot.is_on(2, 5);
+        click(&ctx, &params, &mut editor_ui, step(2, 5), shift, shift);
+        assert_eq!((slot.row_length(2), slot.is_on(2, 5)), (6, was_on));
+        // Shift let go before the release still counts: it was held when the click began.
+        click(&ctx, &params, &mut editor_ui, step(2, 3), shift, none);
+        assert_eq!(slot.row_length(2), 4);
+        // And after it, plain clicks toggle again, on that row and the others.
+        click(&ctx, &params, &mut editor_ui, step(2, 1), none, none);
+        assert!(slot.is_on(2, 1));
+        click(&ctx, &params, &mut editor_ui, step(5, 9), none, alt);
+        assert!(slot.is_on(5, 9));
+        assert_eq!(slot.row_length(5), 0);
+    }
+
+    /// An editor on a fresh plugin with pattern A empty, after one frame.
+    fn empty_editor() -> (egui::Context, Arc<DrumanyParams>, EditorUi) {
+        let params = Arc::new(DrumanyParams::default());
+        params.pattern.slot(0).clear();
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts());
+        let mut editor_ui = EditorUi {
+            patterns: PatternBarUi::new(&params.pattern),
+            velocity_row: None,
+            name_edit: None,
+            import: ImportUi::default(),
+            pads: PadsUi::default(),
+            paint: None,
+            press_modifiers: egui::Modifiers::NONE,
+        };
+        frame(&ctx, &params, &mut editor_ui, vec![], egui::Modifiers::NONE);
+        (ctx, params, editor_ui)
+    }
+
+    fn cell(ctx: &egui::Context, lane: Lane, step: usize) -> Pos2 {
+        let id = match lane {
+            Lane::Accent => Id::new(("accent", step)),
+            Lane::Row(row) => Id::new(("step", row, step)),
+        };
+        ctx.read_response(id).expect("cell drawn").rect.center()
+    }
+
+    /// Press at the first point, move through the others (`per_frame` moves a frame; the pointer
+    /// jumps straight from point to point), release.
+    fn drag(
+        ctx: &egui::Context,
+        params: &Arc<DrumanyParams>,
+        editor_ui: &mut EditorUi,
+        points: &[Pos2],
+        modifiers: egui::Modifiers,
+        per_frame: usize,
+    ) {
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers,
+        };
+        let first = points[0];
+        frame(
+            ctx,
+            params,
+            editor_ui,
+            vec![egui::Event::PointerMoved(first), button(first, true)],
+            modifiers,
+        );
+        for chunk in points[1..].chunks(per_frame) {
+            let moves = chunk
+                .iter()
+                .map(|&p| egui::Event::PointerMoved(p))
+                .collect();
+            frame(ctx, params, editor_ui, moves, modifiers);
+        }
+        let last = *points.last().unwrap();
+        frame(ctx, params, editor_ui, vec![button(last, false)], modifiers);
+        frame(ctx, params, editor_ui, vec![], egui::Modifiers::NONE);
+    }
+
+    fn on_steps(slot: &Slot, row: usize) -> Vec<usize> {
+        (0..NUM_STEPS)
+            .filter(|&step| slot.is_on(row, step))
+            .collect()
+    }
+
+    #[test]
+    fn dragging_draws_from_an_off_step_and_erases_from_an_on_step() {
+        let (ctx, params, mut ui) = empty_editor();
+        let slot = params.pattern.slot(0);
+        let none = egui::Modifiers::NONE;
+        let row = |step| cell(&ctx, Lane::Row(4), step);
+        // Draw steps 1–6, one cell per frame.
+        let points: Vec<Pos2> = (1..=6).map(row).collect();
+        drag(&ctx, &params, &mut ui, &points, none, 1);
+        assert_eq!(on_steps(slot, 4), [1, 2, 3, 4, 5, 6]);
+        // From an on step: erase 3–5, back and forth; each step changes once, so 4 stays off.
+        let points = [row(3), row(5), row(3), row(4)];
+        drag(&ctx, &params, &mut ui, &points, none, 1);
+        assert_eq!(on_steps(slot, 4), [1, 2, 6]);
+        // Drawing over a step that is already on leaves it on.
+        drag(&ctx, &params, &mut ui, &[row(0), row(2)], none, 1);
+        assert_eq!(on_steps(slot, 4), [0, 1, 2, 6]);
+    }
+
+    #[test]
+    fn a_fast_drag_skips_no_step_and_a_drag_goes_across_rows() {
+        let (ctx, params, mut ui) = empty_editor();
+        let slot = params.pattern.slot(0);
+        let none = egui::Modifiers::NONE;
+        // From step 0 to step 31 in a single move.
+        drag(
+            &ctx,
+            &params,
+            &mut ui,
+            &[cell(&ctx, Lane::Row(1), 0), cell(&ctx, Lane::Row(1), 31)],
+            none,
+            1,
+        );
+        assert_eq!(on_steps(slot, 1), (0..32).collect::<Vec<_>>());
+        // Down step 7 from row 3 to row 12 in one move: every row in between.
+        drag(
+            &ctx,
+            &params,
+            &mut ui,
+            &[cell(&ctx, Lane::Row(3), 7), cell(&ctx, Lane::Row(12), 7)],
+            none,
+            1,
+        );
+        for row in 3..=12 {
+            assert_eq!(on_steps(slot, row), [7], "row {row}");
+        }
+        // Several moves in one frame.
+        let points: Vec<Pos2> = [0, 9, 3, 15].map(|s| cell(&ctx, Lane::Row(14), s)).to_vec();
+        drag(&ctx, &params, &mut ui, &points, none, 3);
+        assert_eq!(on_steps(slot, 14), (0..16).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn dragging_on_the_accent_lane_draws_accents_and_leaves_the_rows() {
+        let (ctx, params, mut ui) = empty_editor();
+        let slot = params.pattern.slot(0);
+        let points = [
+            cell(&ctx, Lane::Accent, 2),
+            cell(&ctx, Lane::Accent, 5),
+            // Down into the drum rows: they stay as they are.
+            cell(&ctx, Lane::Row(2), 5),
+        ];
+        drag(&ctx, &params, &mut ui, &points, egui::Modifiers::NONE, 1);
+        let accents: Vec<usize> = (0..NUM_STEPS).filter(|&s| slot.is_accent(s)).collect();
+        assert_eq!(accents, [2, 3, 4, 5]);
+        assert!((0..NUM_ROWS).all(|row| slot.row_steps(row) == 0));
+        // And a drag started on a row leaves the accent lane alone.
+        let points = [cell(&ctx, Lane::Row(0), 9), cell(&ctx, Lane::Accent, 9)];
+        drag(&ctx, &params, &mut ui, &points, egui::Modifiers::NONE, 1);
+        assert!(!slot.is_accent(9) && slot.is_on(0, 9));
+    }
+
+    #[test]
+    fn ctrl_click_and_drag_set_row_accents() {
+        let (ctx, params, mut ui) = empty_editor();
+        let slot = params.pattern.slot(0);
+        let ctrl = egui::Modifiers::COMMAND;
+        let none = egui::Modifiers::NONE;
+        let at = |step| cell(&ctx, Lane::Row(2), step);
+        // Ctrl+click on an off step: on, with its accent.
+        drag(&ctx, &params, &mut ui, &[at(4)], ctrl, 1);
+        assert!(slot.is_on(2, 4) && slot.is_row_accent(2, 4));
+        // Again: the accent goes, the step stays.
+        drag(&ctx, &params, &mut ui, &[at(4)], ctrl, 1);
+        assert!(slot.is_on(2, 4) && !slot.is_row_accent(2, 4));
+        // Ctrl+drag draws accents over steps 4–7, the off ones going on.
+        drag(&ctx, &params, &mut ui, &[at(4), at(7)], ctrl, 1);
+        assert!((4..=7).all(|s| slot.is_on(2, s) && slot.is_row_accent(2, s)));
+        assert!(!slot.is_accent(4), "not the accent lane");
+        // Ctrl+drag from an accented step erases accents only.
+        drag(&ctx, &params, &mut ui, &[at(6), at(7)], ctrl, 1);
+        assert!(slot.is_on(2, 6) && !slot.is_row_accent(2, 6) && slot.is_row_accent(2, 5));
+        // A plain click turns a step off, and its accent with it.
+        drag(&ctx, &params, &mut ui, &[at(5)], none, 1);
+        assert!(!slot.is_on(2, 5) && !slot.is_row_accent(2, 5));
+        drag(&ctx, &params, &mut ui, &[at(5)], none, 1);
+        assert!(slot.is_on(2, 5) && !slot.is_row_accent(2, 5));
+    }
+
+    #[test]
+    fn too_long_row_names_end_in_an_ellipsis() {
+        for lang in Lang::ALL {
+            let texts = texts_at_smallest_size(lang, None);
+            let shown: Vec<&str> = texts.iter().map(|t| t.text.as_str()).collect();
+            assert!(
+                shown
+                    .iter()
+                    .any(|t| t.starts_with("Hi-Hat Berlin 512") && t.ends_with('…')),
+                "{shown:?}"
+            );
+            assert!(shown
+                .iter()
+                .any(|t| t.starts_with("WWW") && t.ends_with('…')));
+            assert!(shown.contains(&"Crash"), "short names stay whole");
+        }
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts());
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let font = FontId::proportional(FONT_SIZE);
+                assert_eq!(
+                    fit_with_ellipsis(ui, "Kick", &font, 100.0),
+                    ("Kick".to_owned(), false)
+                );
+                // No space before the "…".
+                let (cut, was_cut) = fit_with_ellipsis(ui, "Snare Center Hard", &font, 60.0);
+                assert!(
+                    was_cut && cut.ends_with('…') && !cut.ends_with(" …"),
+                    "{cut}"
+                );
+                assert_eq!(fit_with_ellipsis(ui, "Snare", &font, 1.0).0, "…");
+            });
+        });
+    }
+
+    #[test]
+    fn row_names_fit_the_name_column() {
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput::default());
+        let room = NAME_WIDTH - NAME_PADDING - FAMILY_STRIP_WIDTH - FAMILY_STRIP_GAP;
+        let names = (35..=81)
+            .map(gm_name)
+            .chain(DEFAULT_NAMES.map(String::from))
+            // Ordinary names of up to 20 characters, such as a kit's pads without the kit name.
+            .chain(
+                [
+                    "Snare Rimshot 02",
+                    "Kick Sub Layer B",
+                    "Hi-Hat Closed Tight",
+                    "Hi-Hat Pedal Loose",
+                    "Snare Center Hard 2",
+                ]
+                .map(String::from),
+            );
+        for name in names {
+            let width = text_width(&ctx, &name);
+            assert!(width <= room, "{name:?} is {width} px, room for {room}");
+        }
+    }
+}

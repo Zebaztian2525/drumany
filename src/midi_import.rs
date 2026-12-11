@@ -1,0 +1,865 @@
+//! MIDI file import: read a standard MIDI file and turn it into the pattern's rows.
+//!
+//! Runs on the GUI thread only. The result is the rows' notes and names (written with
+//! [`crate::pattern::Pattern::set_rows`]) and one pattern's steps, ratchets, velocities and length
+//! per bar range (written with [`crate::pattern::Slot::set_hits`]). Accent, mute and solo are
+//! left alone.
+//!
+//! - Every note-on on every track and channel counts. Timing is assumed to be 4/4 (the panel
+//!   warns when the file says otherwise).
+//! - Hits are quantized to the nearest sixteenth; one or two bars are imported, from any bar.
+//! - 2–4 evenly spaced hits of one note within one step become a ratchet on that step.
+//! - Several hits on the same row and step merge: the loudest velocity and most hits win.
+
+use crate::pattern::{note_name, DEFAULT_NAMES, DEFAULT_NOTES, MAX_RATCHET, NUM_ROWS, NUM_STEPS};
+use crate::state::SlotState;
+use midly::{MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
+use std::collections::BTreeMap;
+
+const STEPS_PER_BEAT: u32 = 4;
+const STEPS_PER_BAR: usize = 16;
+/// Hits of one note that start within this part of a step from the first are ratchet candidates.
+const RATCHET_WINDOW: f64 = 0.9;
+/// How far (as a fraction of the even spacing) each gap may be off and still count as a ratchet.
+const RATCHET_TOLERANCE: f64 = 0.2;
+
+/// How the file's notes are mapped to rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Guess from the notes used.
+    Auto,
+    /// Bitwig Drum Machine layout (36 = Kick, 37 = Snare, …): notes are kept as they are.
+    Bitwig,
+    /// General MIDI drums (Cubase and most other DAWs): mapped onto the Bitwig layout.
+    Gm,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 3] = [Mode::Auto, Mode::Bitwig, Mode::Gm];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Auto => "Auto",
+            Mode::Bitwig => "Bitwig",
+            Mode::Gm => "General MIDI",
+        }
+    }
+}
+
+/// One note-on read from the file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hit {
+    /// Position in steps (sixteenths) from the start of the file, not yet quantized.
+    pub pos: f64,
+    pub note: u8,
+    pub velocity: u8,
+}
+
+/// The note-ons of a MIDI file and how long it is.
+#[derive(Debug)]
+pub struct MidiFile {
+    /// Every note-on, sorted by position.
+    pub hits: Vec<Hit>,
+    /// Length in 4/4 bars (at least 1): up to the last hit or the end of the longest track.
+    pub bars: usize,
+    /// Time signatures in the file other than 4/4, as (numerator, denominator), in order.
+    pub other_time_signatures: Vec<(u8, u16)>,
+}
+
+/// Read every note-on in a standard MIDI file.
+pub fn read(bytes: &[u8]) -> Result<MidiFile, String> {
+    let smf =
+        Smf::parse(bytes).map_err(|e| (crate::i18n::t().could_not_read_midi)(&e.to_string()))?;
+    let ticks_per_beat = match smf.header.timing {
+        Timing::Metrical(ticks) if ticks.as_int() > 0 => ticks.as_int() as f64,
+        Timing::Metrical(_) => return Err(crate::i18n::t().midi_no_timing.into()),
+        Timing::Timecode(..) => return Err(crate::i18n::t().midi_smpte.into()),
+    };
+    let ticks_per_step = ticks_per_beat / STEPS_PER_BEAT as f64;
+
+    let mut hits = Vec::new();
+    let mut other_time_signatures = Vec::new();
+    let mut end_tick: u64 = 0;
+    for track in &smf.tracks {
+        let mut tick: u64 = 0;
+        for event in track {
+            tick += event.delta.as_int() as u64;
+            match event.kind {
+                TrackEventKind::Midi {
+                    message: MidiMessage::NoteOn { key, vel },
+                    ..
+                } if vel.as_int() > 0 => {
+                    // (Velocity 0 is a note-off.)
+                    hits.push(Hit {
+                        pos: tick as f64 / ticks_per_step,
+                        note: key.as_int(),
+                        velocity: vel.as_int(),
+                    });
+                }
+                TrackEventKind::Meta(MetaMessage::TimeSignature(numerator, power, ..)) => {
+                    let signature = (numerator, 1u16 << power.min(15));
+                    if signature != (4, 4) && !other_time_signatures.contains(&signature) {
+                        other_time_signatures.push(signature);
+                    }
+                }
+                _ => {}
+            }
+        }
+        end_tick = end_tick.max(tick);
+    }
+    hits.sort_by(|a, b| a.pos.total_cmp(&b.pos).then(a.note.cmp(&b.note)));
+    if hits.is_empty() {
+        return Err(crate::i18n::t().midi_no_notes.into());
+    }
+
+    // The bar of the last (quantized) hit, or the bar the tracks end in, whichever is later.
+    // An end exactly on a bar line doesn't start a new bar.
+    let last_step = hits
+        .iter()
+        .map(|h| h.pos.round() as usize)
+        .max()
+        .unwrap_or(0);
+    let end_step = (end_tick as f64 / ticks_per_step).round() as usize;
+    let bars = (last_step / STEPS_PER_BAR + 1)
+        .max(end_step.div_ceil(STEPS_PER_BAR))
+        .max(1);
+    Ok(MidiFile {
+        hits,
+        bars,
+        other_time_signatures,
+    })
+}
+
+/// The mode Auto picks, and why.
+pub fn guess_mode(hits: &[Hit]) -> (Mode, &'static str) {
+    let has = |note: u8| hits.iter().any(|hit| hit.note == note);
+    if has(36) && has(38) && has(42) {
+        (Mode::Gm, crate::i18n::t().guess_gm_notes)
+    } else if has(36) && has(37) && has(38) {
+        (Mode::Bitwig, crate::i18n::t().guess_bitwig_notes)
+    } else if hits.iter().all(|hit| (36..=51).contains(&hit.note)) {
+        (Mode::Bitwig, crate::i18n::t().guess_bitwig_range)
+    } else {
+        (Mode::Gm, crate::i18n::t().guess_outside_range)
+    }
+}
+
+/// Which bars of the file to import.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BarRange {
+    /// First bar, counted from 1.
+    pub from: usize,
+    /// 1 or 2 bars.
+    pub count: usize,
+}
+
+impl Default for BarRange {
+    fn default() -> Self {
+        Self { from: 1, count: 2 }
+    }
+}
+
+impl BarRange {
+    /// Keep the range inside a file of `bars` bars: `from` at most the last bar, and only one bar
+    /// when `from` is the last.
+    pub fn clamped(self, bars: usize) -> Self {
+        let bars = bars.max(1);
+        let from = self.from.clamp(1, bars);
+        let count = self
+            .count
+            .clamp(1, NUM_STEPS / STEPS_PER_BAR)
+            .min(bars - from + 1);
+        Self { from, count }
+    }
+
+    /// "bars 3–4" or "bar 5" (in the language in use).
+    pub fn label(self) -> String {
+        (crate::i18n::t().bar_range)(self.from, self.from + self.count - 1)
+    }
+
+    /// "3–4" or "5".
+    pub fn numbers(self) -> String {
+        if self.count == 1 {
+            self.from.to_string()
+        } else {
+            format!("{}–{}", self.from, self.from + self.count - 1)
+        }
+    }
+}
+
+/// A note that didn't get a row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dropped {
+    pub note: u8,
+    pub name: String,
+    pub hits: usize,
+}
+
+/// A row the import fills, and the file notes that go there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowSource {
+    pub row: usize,
+    pub name: String,
+    pub notes: Vec<u8>,
+    pub hits: usize,
+}
+
+/// What an import will do, ready to apply.
+#[derive(Debug)]
+pub struct Imported {
+    /// The mode actually used (never Auto).
+    pub mode: Mode,
+    /// The bars imported, one range per pattern (clamped to the file).
+    pub ranges: Vec<BarRange>,
+    /// Every row's note and name (shared by all patterns).
+    pub notes: [u8; NUM_ROWS],
+    pub names: [String; NUM_ROWS],
+    /// One per range: steps, ratchets, velocities and length (16 per bar). Accent and the
+    /// Auto-Advance settings are unused.
+    pub patterns: Vec<SlotState>,
+    /// The rows that get steps, in row order.
+    pub row_sources: Vec<RowSource>,
+    /// Number of rows that get steps.
+    pub used_rows: usize,
+    /// Note-ons in the ranges (ratchet hits counted one by one), dropped notes included.
+    pub hits_in_range: usize,
+    /// Notes left out because there were more than 16 rows' worth.
+    pub dropped: Vec<Dropped>,
+}
+
+impl Imported {
+    /// "bars 3–4", or for several patterns "bars 1–8".
+    pub fn bars_label(&self) -> String {
+        match (self.ranges.first(), self.ranges.last()) {
+            (Some(first), Some(last)) => BarRange {
+                from: first.from,
+                count: last.from + last.count - first.from,
+            }
+            .label(),
+            _ => String::new(),
+        }
+    }
+}
+
+/// "Split across patterns": `range` (from bar, bars per pattern), then the same number of bars
+/// again for each following pattern, until the file ends or `patterns` ranges are made. The
+/// last range may be a bar shorter if the file ends there.
+pub fn distribute(range: BarRange, bars: usize, patterns: usize) -> Vec<BarRange> {
+    let first = range.clamped(bars);
+    let mut ranges = Vec::new();
+    let mut from = first.from;
+    while from <= bars && ranges.len() < patterns {
+        ranges.push(
+            BarRange {
+                from,
+                count: range.count,
+            }
+            .clamped(bars),
+        );
+        from += range.count.max(1);
+    }
+    ranges
+}
+
+/// (step, ratchet hits, velocity) of one note in one range.
+type StepHit = (usize, u8, u8);
+
+/// Turn the hits of `ranges` into rows in `mode`, one pattern per range (Auto is resolved with
+/// [`guess_mode`] over the whole file, so the guess doesn't change with the range). The rows
+/// (notes and names) are shared, so they are laid out once over all the ranges together.
+pub fn build(file: &MidiFile, mode: Mode, ranges: &[BarRange]) -> Imported {
+    let mode = match mode {
+        Mode::Auto => guess_mode(&file.hits).0,
+        mode => mode,
+    };
+    let ranges: Vec<BarRange> = ranges.iter().map(|r| r.clamped(file.bars)).collect();
+
+    // Quantize each note over the whole file (so a ratchet or a slightly early hit at a range's
+    // edge is judged the same as anywhere else), then keep what lands in each range.
+    // by_note[note][range] = (step in that range, ratchet, velocity).
+    let mut by_note: BTreeMap<u8, Vec<Vec<StepHit>>> = BTreeMap::new();
+    let mut notes: Vec<u8> = file.hits.iter().map(|h| h.note).collect();
+    notes.sort_unstable();
+    notes.dedup();
+    for note in notes {
+        let note_hits: Vec<Hit> = file
+            .hits
+            .iter()
+            .copied()
+            .filter(|h| h.note == note)
+            .collect();
+        let quantized = quantize(&note_hits);
+        let per_range: Vec<Vec<StepHit>> = ranges
+            .iter()
+            .map(|range| {
+                let start = ((range.from - 1) * STEPS_PER_BAR) as i64;
+                let steps = (range.count * STEPS_PER_BAR) as i64;
+                quantized
+                    .iter()
+                    .filter(|&&(step, ..)| (start..start + steps).contains(&step))
+                    .map(|&(step, ratchet, velocity)| ((step - start) as usize, ratchet, velocity))
+                    .collect()
+            })
+            .collect();
+        if per_range.iter().any(|hits| !hits.is_empty()) {
+            by_note.insert(note, per_range);
+        }
+    }
+    let counts: BTreeMap<u8, usize> = by_note
+        .iter()
+        .map(|(&note, ranges)| {
+            let hits = ranges.iter().flatten().map(|&(_, r, _)| r as usize).sum();
+            (note, hits)
+        })
+        .collect();
+
+    // Which row each file note goes to, and that row's note and name.
+    let layout = match mode {
+        Mode::Gm => gm_layout(&counts),
+        _ => bitwig_layout(&counts),
+    };
+
+    let mut row_notes = DEFAULT_NOTES;
+    let mut names = DEFAULT_NAMES.map(String::from);
+    for (row, target) in layout.rows.iter().enumerate() {
+        if let Some((note, name)) = target {
+            row_notes[row] = *note;
+            names[row] = name.clone();
+        }
+    }
+
+    let patterns = ranges
+        .iter()
+        .enumerate()
+        .map(|(i, range)| {
+            let mut slot = SlotState {
+                length: (range.count * STEPS_PER_BAR) as u8,
+                ..SlotState::empty()
+            };
+            for (&note, &row) in &layout.row_of {
+                for &(step, ratchet, velocity) in &by_note[&note][i] {
+                    let bit = 1u32 << step;
+                    let (old_ratchet, old_velocity) = if slot.steps[row] & bit != 0 {
+                        (
+                            ((slot.ratchets[row] >> (2 * step)) & 0b11) as u8 + 1,
+                            slot.velocities[row][step],
+                        )
+                    } else {
+                        (1, 0)
+                    };
+                    slot.steps[row] |= bit;
+                    let ratchet = ratchet.max(old_ratchet);
+                    slot.ratchets[row] = (slot.ratchets[row] & !(0b11 << (2 * step)))
+                        | (((ratchet - 1) as u64) << (2 * step));
+                    slot.velocities[row][step] = velocity.max(old_velocity);
+                }
+            }
+            slot
+        })
+        .collect();
+
+    let row_sources: Vec<RowSource> = (0..NUM_ROWS)
+        .filter_map(|row| {
+            let notes: Vec<u8> = layout
+                .row_of
+                .iter()
+                .filter(|&(_, &r)| r == row)
+                .map(|(&note, _)| note)
+                .collect();
+            (!notes.is_empty()).then(|| RowSource {
+                row,
+                name: names[row].clone(),
+                hits: notes.iter().map(|note| counts[note]).sum(),
+                notes,
+            })
+        })
+        .collect();
+
+    Imported {
+        mode,
+        ranges,
+        notes: row_notes,
+        names,
+        patterns,
+        used_rows: row_sources.len(),
+        row_sources,
+        hits_in_range: counts.values().sum(),
+        dropped: layout.dropped,
+    }
+}
+
+/// Hits of one note → (step, ratchet hits, velocity). Steps are counted from position 0 and can
+/// be negative or past the pattern; the caller picks the range.
+fn quantize(hits: &[Hit]) -> Vec<(i64, u8, u8)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < hits.len() {
+        let first = hits[i];
+        let step = first.pos.round() as i64;
+        // Hits starting within most of a step from this one: a ratchet if evenly spaced.
+        let group = hits[i..]
+            .iter()
+            .take_while(|h| h.pos - first.pos < RATCHET_WINDOW)
+            .count();
+        if (2..=MAX_RATCHET as usize).contains(&group) && evenly_spaced(&hits[i..i + group]) {
+            out.push((step, group as u8, first.velocity));
+            i += group;
+        } else {
+            // A single hit (or a flam/uneven cluster: the others quantize on their own).
+            out.push((step, 1, first.velocity));
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Are these hits spread evenly over one step (gap ≈ 1/n step)?
+fn evenly_spaced(group: &[Hit]) -> bool {
+    let spacing = 1.0 / group.len() as f64;
+    group
+        .windows(2)
+        .all(|pair| ((pair[1].pos - pair[0].pos) - spacing).abs() <= spacing * RATCHET_TOLERANCE)
+}
+
+struct Layout {
+    /// File note → row.
+    row_of: BTreeMap<u8, usize>,
+    /// Per row: the note and name to set, or None to leave the default.
+    rows: [Option<(u8, String)>; NUM_ROWS],
+    dropped: Vec<Dropped>,
+}
+
+/// (note, hits) pairs.
+type NoteCounts = Vec<(u8, usize)>;
+
+/// The `keep` most used of `notes` (ties: lower note first) and the rest.
+fn most_used(notes: NoteCounts, keep: usize) -> (NoteCounts, NoteCounts) {
+    let mut sorted = notes;
+    sorted.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let rest = sorted.split_off(keep.min(sorted.len()));
+    (sorted, rest)
+}
+
+/// Notes as they are: 36–51 on their own row (row = note − 36), other notes in the free rows in
+/// ascending order. Kick/Snare/HH Closed/HH Open for 36–39, otherwise "Pad N".
+fn bitwig_layout(counts: &BTreeMap<u8, usize>) -> Layout {
+    let (kept, rest) = most_used(counts.iter().map(|(&n, &c)| (n, c)).collect(), NUM_ROWS);
+    let mut rows: [Option<(u8, String)>; NUM_ROWS] = Default::default();
+    let mut row_of = BTreeMap::new();
+    let mut others: Vec<u8> = Vec::new();
+    for &(note, _) in &kept {
+        match DEFAULT_NOTES.iter().position(|&n| n == note) {
+            Some(row) => {
+                rows[row] = Some((note, DEFAULT_NAMES[row].to_owned()));
+                row_of.insert(note, row);
+            }
+            None => others.push(note),
+        }
+    }
+    others.sort_unstable();
+    // There are at most 16 kept notes, so there is always a free row.
+    let free: Vec<usize> = (0..NUM_ROWS).filter(|&row| rows[row].is_none()).collect();
+    for (note, row) in others.into_iter().zip(free) {
+        rows[row] = Some((note, note_name(note)));
+        row_of.insert(note, row);
+    }
+    Layout {
+        row_of,
+        rows,
+        dropped: rest
+            .into_iter()
+            .map(|(note, hits)| Dropped {
+                note,
+                name: note_name(note),
+                hits,
+            })
+            .collect(),
+    }
+}
+
+/// GM onto the Bitwig layout: kick, snare and hi-hats on rows 1–4 (notes 36–39), every other GM
+/// note on its own row after them, in note order, with notes 40, 41, 42 … and its GM name.
+fn gm_layout(counts: &BTreeMap<u8, usize>) -> Layout {
+    const CORE: usize = 4;
+    let core_row = |note: u8| match note {
+        35 | 36 => Some(0),
+        38 | 40 => Some(1),
+        42 | 44 => Some(2),
+        46 => Some(3),
+        _ => None,
+    };
+    let mut rows: [Option<(u8, String)>; NUM_ROWS] = Default::default();
+    let mut row_of = BTreeMap::new();
+    let mut extras = Vec::new();
+    for (&note, &count) in counts {
+        match core_row(note) {
+            Some(row) => {
+                rows[row] = Some((DEFAULT_NOTES[row], DEFAULT_NAMES[row].to_owned()));
+                row_of.insert(note, row);
+            }
+            None => extras.push((note, count)),
+        }
+    }
+    let (mut kept, rest) = most_used(extras, NUM_ROWS - CORE);
+    kept.sort_unstable();
+    for (i, &(note, _)) in kept.iter().enumerate() {
+        let row = CORE + i;
+        rows[row] = Some((DEFAULT_NOTES[row], gm_name(note)));
+        row_of.insert(note, row);
+    }
+    Layout {
+        row_of,
+        rows,
+        dropped: rest
+            .into_iter()
+            .map(|(note, hits)| Dropped {
+                note,
+                name: gm_name(note),
+                hits,
+            })
+            .collect(),
+    }
+}
+
+/// Short General MIDI drum name (at most 16 characters), or the note name outside 35–81.
+pub fn gm_name(note: u8) -> String {
+    const NAMES: [&str; 47] = [
+        "Bass Drum 2",    // 35
+        "Bass Drum",      // 36
+        "Side Stick",     // 37
+        "Snare",          // 38
+        "Hand Clap",      // 39
+        "Electric Snare", // 40
+        "Low Floor Tom",  // 41
+        "HH Closed",      // 42
+        "High Floor Tom", // 43
+        "HH Pedal",       // 44
+        "Low Tom",        // 45
+        "HH Open",        // 46
+        "Low-Mid Tom",    // 47
+        "Hi-Mid Tom",     // 48
+        "Crash 1",        // 49
+        "High Tom",       // 50
+        "Ride",           // 51
+        "China",          // 52
+        "Ride Bell",      // 53
+        "Tambourine",     // 54
+        "Splash",         // 55
+        "Cowbell",        // 56
+        "Crash 2",        // 57
+        "Vibraslap",      // 58
+        "Ride 2",         // 59
+        "Hi Bongo",       // 60
+        "Low Bongo",      // 61
+        "Mute Hi Conga",  // 62
+        "Open Hi Conga",  // 63
+        "Low Conga",      // 64
+        "High Timbale",   // 65
+        "Low Timbale",    // 66
+        "High Agogo",     // 67
+        "Low Agogo",      // 68
+        "Cabasa",         // 69
+        "Maracas",        // 70
+        "Short Whistle",  // 71
+        "Long Whistle",   // 72
+        "Short Guiro",    // 73
+        "Long Guiro",     // 74
+        "Claves",         // 75
+        "Hi Wood Block",  // 76
+        "Low Wood Block", // 77
+        "Mute Cuica",     // 78
+        "Open Cuica",     // 79
+        "Mute Triangle",  // 80
+        "Open Triangle",  // 81
+    ];
+    match note {
+        35..=81 => NAMES[(note - 35) as usize].to_owned(),
+        _ => note_name(note),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GM: &[u8] = include_bytes!("../tests/fixtures/midi/gm-1bar.mid");
+    const BITWIG: &[u8] = include_bytes!("../tests/fixtures/midi/bitwig-2bars.mid");
+    const RATCHETS: &[u8] = include_bytes!("../tests/fixtures/midi/ratchets.mid");
+    const LONG: &[u8] = include_bytes!("../tests/fixtures/midi/long-4bars.mid");
+    const MANY: &[u8] = include_bytes!("../tests/fixtures/midi/gm-many-notes.mid");
+    const EIGHT: &[u8] = include_bytes!("../tests/fixtures/midi/eight-bars.mid");
+    const WALTZ: &[u8] = include_bytes!("../tests/fixtures/midi/waltz-3-4.mid");
+
+    fn steps_of(bits: u32) -> Vec<usize> {
+        (0..NUM_STEPS).filter(|s| bits & (1 << s) != 0).collect()
+    }
+
+    /// One imported pattern with the shared rows, for short assertions.
+    struct Rows {
+        notes: [u8; NUM_ROWS],
+        names: [String; NUM_ROWS],
+        steps: [u32; NUM_ROWS],
+        ratchets: [u64; NUM_ROWS],
+        velocities: [[u8; NUM_STEPS]; NUM_ROWS],
+    }
+
+    impl Rows {
+        fn of(imported: &Imported, pattern: usize) -> Self {
+            let slot = &imported.patterns[pattern];
+            Self {
+                notes: imported.notes,
+                names: imported.names.clone(),
+                steps: slot.steps,
+                ratchets: slot.ratchets,
+                velocities: slot.velocities,
+            }
+        }
+    }
+
+    fn ratchet(rows: &Rows, row: usize, step: usize) -> u8 {
+        ((rows.ratchets[row] >> (2 * step)) & 0b11) as u8 + 1
+    }
+
+    #[test]
+    fn gm_file_is_guessed_and_mapped() {
+        let file = read(GM).unwrap();
+        assert_eq!(guess_mode(&file.hits).0, Mode::Gm);
+        let imported = build(&file, Mode::Auto, &[BarRange::default()]);
+        assert_eq!(imported.mode, Mode::Gm);
+        assert_eq!(imported.patterns[0].length, 16);
+        let rows = &Rows::of(&imported, 0);
+        // Kick (35 and 36 both) on 0, 8 and 10; snare on 4 and 12; closed hats every other step.
+        assert_eq!(steps_of(rows.steps[0]), [0, 8, 10]);
+        assert_eq!(steps_of(rows.steps[1]), [4, 12]);
+        assert_eq!(steps_of(rows.steps[2]), [0, 2, 4, 6, 8, 10, 12, 14]);
+        assert_eq!(steps_of(rows.steps[3]), [14]);
+        assert_eq!(&rows.notes[..4], [36, 37, 38, 39]);
+        assert_eq!(&rows.names[..4], ["Kick", "Snare", "HH Closed", "HH Open"]);
+        // Extras in GM note order: Hand Clap (39), Crash 1 (49), Ride (51).
+        assert_eq!(&rows.notes[4..7], [40, 41, 42]);
+        assert_eq!(&rows.names[4..7], ["Hand Clap", "Crash 1", "Ride"]);
+        assert_eq!(steps_of(rows.steps[5]), [0]);
+        assert_eq!(rows.names[7], "Pad 8");
+        assert_eq!(rows.steps[7], 0);
+        // Velocity per step.
+        assert_eq!(rows.velocities[1][4], 110);
+        assert_eq!(rows.velocities[2][2], 70);
+        assert_eq!(rows.velocities[0][0], 120);
+        assert!(imported.dropped.is_empty());
+    }
+
+    #[test]
+    fn bitwig_file_keeps_notes() {
+        let file = read(BITWIG).unwrap();
+        assert_eq!(guess_mode(&file.hits).0, Mode::Bitwig);
+        let imported = build(&file, Mode::Auto, &[BarRange::default()]);
+        assert_eq!(imported.mode, Mode::Bitwig);
+        assert_eq!(imported.patterns[0].length, 32);
+        let rows = &Rows::of(&imported, 0);
+        assert_eq!(rows.notes, DEFAULT_NOTES);
+        assert_eq!(
+            &rows.names[..5],
+            ["Kick", "Snare", "HH Closed", "HH Open", "Pad 5"]
+        );
+        assert_eq!(steps_of(rows.steps[0]), [0, 8, 16, 24, 26]);
+        assert_eq!(steps_of(rows.steps[1]), [4, 12, 20, 28]);
+        assert_eq!(steps_of(rows.steps[4]), [31]);
+        assert_eq!(rows.names[6], "Pad 7");
+        // A slightly late and a slightly early hit land on the nearest sixteenth.
+        assert_eq!(steps_of(rows.steps[2]), [2, 18]);
+    }
+
+    #[test]
+    fn bitwig_mode_puts_other_notes_in_free_rows() {
+        let file = read(GM).unwrap();
+        let imported = build(&file, Mode::Bitwig, &[BarRange::default()]);
+        let rows = &Rows::of(&imported, 0);
+        // 36, 38, 39, 42, 46, 49, 51 keep their rows; 35 goes to the first free row (37 is row 1).
+        assert_eq!(rows.notes[1], 35);
+        assert_eq!(rows.names[1], "B0");
+        assert_eq!(rows.notes[0], 36);
+        assert_eq!(rows.names[13], "Pad 14");
+        assert_eq!(steps_of(rows.steps[13]), [0]);
+    }
+
+    #[test]
+    fn evenly_spaced_hits_become_ratchets() {
+        let file = read(RATCHETS).unwrap();
+        let imported = build(&file, Mode::Bitwig, &[BarRange::default()]);
+        let rows = &Rows::of(&imported, 0);
+        // HH Closed: 2 hits on step 0, 3 on step 4, 4 on step 8, single on 12.
+        assert_eq!(steps_of(rows.steps[2]), [0, 4, 8, 12]);
+        assert_eq!(ratchet(rows, 2, 0), 2);
+        assert_eq!(ratchet(rows, 2, 4), 3);
+        assert_eq!(ratchet(rows, 2, 8), 4);
+        assert_eq!(ratchet(rows, 2, 12), 1);
+        // Snare flam (two hits close together) is one hit, not a ratchet.
+        assert_eq!(steps_of(rows.steps[1]), [4]);
+        assert_eq!(ratchet(rows, 1, 4), 1);
+        // Plain sixteenths on the kick stay separate steps.
+        assert_eq!(steps_of(rows.steps[0]), [0, 1, 2, 3]);
+        assert_eq!(ratchet(rows, 0, 1), 1);
+    }
+
+    #[test]
+    fn longer_than_two_bars_is_cut() {
+        let file = read(LONG).unwrap();
+        let imported = build(&file, Mode::Auto, &[BarRange::default()]);
+        assert_eq!(imported.patterns[0].length, 32);
+        assert_eq!(
+            steps_of(imported.patterns[0].steps[0]),
+            [0, 4, 8, 12, 16, 20, 24, 28]
+        );
+        assert_eq!(file.bars, 4);
+        assert_eq!(imported.hits_in_range, 8);
+    }
+
+    #[test]
+    fn more_than_sixteen_rows_drops_least_used() {
+        let file = read(MANY).unwrap();
+        let imported = build(&file, Mode::Gm, &[BarRange::default()]);
+        // Core 4 + 14 extras (47..=60): the 12 most used extras are kept, 59 and 60 drop.
+        assert_eq!(imported.used_rows, NUM_ROWS);
+        let dropped: Vec<u8> = imported.dropped.iter().map(|d| d.note).collect();
+        assert_eq!(dropped, [59, 60]);
+        assert_eq!(imported.dropped[0].name, "Ride 2");
+        assert_eq!(imported.dropped[0].hits, 1);
+    }
+
+    #[test]
+    fn file_length_and_time_signature() {
+        assert_eq!(read(GM).unwrap().bars, 1);
+        assert_eq!(read(BITWIG).unwrap().bars, 2);
+        let eight = read(EIGHT).unwrap();
+        assert_eq!(eight.bars, 8);
+        assert!(eight.other_time_signatures.is_empty());
+        assert_eq!(read(WALTZ).unwrap().other_time_signatures, [(3, 4)]);
+    }
+
+    #[test]
+    fn bars_three_and_four_of_eight() {
+        let file = read(EIGHT).unwrap();
+        let range = BarRange { from: 3, count: 2 };
+        let imported = build(&file, Mode::Auto, &[range]);
+        assert_eq!(imported.mode, Mode::Bitwig);
+        assert_eq!(imported.ranges, [range]);
+        assert_eq!(range.label(), "bars 3–4");
+        assert_eq!(imported.patterns[0].length, 32);
+        let rows = &Rows::of(&imported, 0);
+        // Kick on step b − 1 of bar b: bar 3 → step 2, bar 4 → 16 + 3.
+        assert_eq!(steps_of(rows.steps[0]), [2, 19]);
+        assert_eq!(rows.velocities[0][2], 63);
+        assert_eq!(rows.velocities[0][19], 64);
+        // Ratchet of 2 on step 12 of bar 4.
+        assert_eq!(steps_of(rows.steps[1]), [28]);
+        assert_eq!(ratchet(rows, 1, 28), 2);
+        // A hit just before bar 3 lands on its first step; bar 5's note 39 isn't included.
+        assert_eq!(steps_of(rows.steps[4]), [0]);
+        assert_eq!(rows.steps[3], 0);
+        assert_eq!(imported.hits_in_range, 5);
+        let sources: Vec<(usize, Vec<u8>, usize)> = imported
+            .row_sources
+            .iter()
+            .map(|r| (r.row, r.notes.clone(), r.hits))
+            .collect();
+        assert_eq!(
+            sources,
+            [(0, vec![36], 2), (1, vec![37], 2), (4, vec![40], 1)]
+        );
+        assert_eq!(imported.row_sources[0].name, "Kick");
+    }
+
+    #[test]
+    fn one_bar_from_bar_five() {
+        let file = read(EIGHT).unwrap();
+        let imported = build(&file, Mode::Bitwig, &[BarRange { from: 5, count: 1 }]);
+        assert_eq!(imported.patterns[0].length, 16);
+        let rows = &Rows::of(&imported, 0);
+        assert_eq!(steps_of(rows.steps[0]), [4]);
+        assert_eq!(steps_of(rows.steps[3]), [15]);
+        assert_eq!(rows.steps[1], 0);
+        assert_eq!(rows.steps[4], 0);
+        assert_eq!(imported.hits_in_range, 2);
+    }
+
+    #[test]
+    fn distribution_over_patterns() {
+        // Eight bars, two per pattern: four patterns; one per pattern from bar 3: six.
+        let two = distribute(BarRange { from: 1, count: 2 }, 8, 8);
+        assert_eq!(two.len(), 4);
+        assert_eq!(two[1], BarRange { from: 3, count: 2 });
+        let one = distribute(BarRange { from: 3, count: 1 }, 8, 8);
+        assert_eq!(one.len(), 6);
+        assert_eq!(one[5], BarRange { from: 8, count: 1 });
+        // Starting at pattern F: only F, G, H are left.
+        assert_eq!(distribute(BarRange { from: 1, count: 1 }, 8, 3).len(), 3);
+        // An odd number of bars: the last pattern gets one bar.
+        let odd = distribute(BarRange { from: 1, count: 2 }, 5, 8);
+        assert_eq!(
+            odd,
+            [
+                BarRange { from: 1, count: 2 },
+                BarRange { from: 3, count: 2 },
+                BarRange { from: 5, count: 1 },
+            ]
+        );
+
+        let file = read(EIGHT).unwrap();
+        let imported = build(&file, Mode::Bitwig, &two);
+        assert_eq!(imported.bars_label(), "bars 1–8");
+        assert_eq!(imported.patterns.len(), 4);
+        // Kick on step b − 1 of bar b, so pattern k (bars 2k+1, 2k+2) has steps 2k and 16 + 2k + 1.
+        for (k, slot) in imported.patterns.iter().enumerate() {
+            assert_eq!(
+                steps_of(slot.steps[0]),
+                [2 * k, 16 + 2 * k + 1],
+                "pattern {k}"
+            );
+            assert_eq!(slot.length, 32);
+        }
+        // Bar 4's ratchet in the second pattern, bar 5's note 39 in the third, the pickup to
+        // bar 3 on the second pattern's first step.
+        assert_eq!(steps_of(imported.patterns[1].steps[1]), [28]);
+        assert_eq!(steps_of(imported.patterns[2].steps[3]), [15]);
+        assert_eq!(steps_of(imported.patterns[1].steps[4]), [0]);
+        assert_eq!(imported.hits_in_range, 8 + 2 + 1 + 1);
+        // Shared rows: one layout for all of them.
+        assert_eq!(imported.notes, DEFAULT_NOTES);
+        assert_eq!(imported.names[3], "HH Open");
+
+        let ones = build(&file, Mode::Bitwig, &one);
+        assert_eq!(ones.patterns.len(), 6);
+        assert!(ones.patterns.iter().all(|slot| slot.length == 16));
+        assert_eq!(steps_of(ones.patterns[2].steps[0]), [4]); // bar 5
+        assert_eq!(ones.bars_label(), "bars 3–8");
+    }
+
+    #[test]
+    fn range_is_clamped_to_the_file() {
+        let range = BarRange { from: 8, count: 2 }.clamped(8);
+        assert_eq!(range, BarRange { from: 8, count: 1 });
+        assert_eq!(range.label(), "bar 8");
+        assert_eq!(
+            BarRange { from: 20, count: 2 }.clamped(4),
+            BarRange { from: 4, count: 1 }
+        );
+        // A one-bar file with the default range imports one bar, Length 16.
+        assert_eq!(
+            BarRange::default().clamped(1),
+            BarRange { from: 1, count: 1 }
+        );
+    }
+
+    #[test]
+    fn broken_files_give_errors() {
+        assert!(read(b"not midi").is_err());
+        assert!(read(&[]).is_err());
+    }
+
+    #[test]
+    fn gm_names_fit_a_row_name() {
+        for note in 0..=127 {
+            assert!(gm_name(note).chars().count() <= crate::pattern::MAX_NAME_CHARS);
+        }
+    }
+}

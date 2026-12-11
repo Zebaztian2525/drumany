@@ -1,0 +1,501 @@
+# Drumany – User Manual
+
+![Drumany](images/overview.png)
+
+## Contents
+
+1. [Introduction](#1-introduction)
+2. [Installation](#2-installation)
+3. [Quick start](#3-quick-start)
+4. [The window](#4-the-window)
+5. [Editing the grid](#5-editing-the-grid)
+6. [Patterns A–H](#6-patterns-ah)
+7. [MIDI control](#7-midi-control)
+8. [Importing MIDI](#8-importing-midi)
+9. [Drumany Helper](#9-drumany-helper)
+10. [Groove](#10-groove)
+11. [Recipes](#11-recipes)
+12. [Tips & troubleshooting](#12-tips--troubleshooting)
+13. [Quick reference](#13-quick-reference)
+
+---
+
+## 1 Introduction
+
+Drumany is a drum step sequencer for Bitwig Studio. It doesn't make any sound of its own: it plays MIDI notes into the drum instrument after it, usually Bitwig's **Drum Machine**.
+
+Why use it instead of drawing notes in a clip?
+
+- **You see the whole beat at once.** 16 rows × 32 steps, with accents, ratchets and velocity
+  right in the grid.
+- **It feels played, not programmed.** Swing, Humanize, Drift and Chaos add the small
+  differences a drummer makes, and the same Seed always gives the same performance.
+- **It knows your kit.** With the small Drumany Helper script, rows take the names and notes
+  of the pads in your Drum Machine.
+- **Eight patterns per instance.** You can chain them, or switch them live from a keyboard or a clip.
+- **Rows can have their own lengths** (polymeter), and patterns can run at their own speed.
+
+Drumany follows Bitwig's transport: it plays while the transport runs and stays quiet when it
+stops.
+
+---
+
+## 2 Installation
+
+### System requirements
+
+- **Bitwig Studio**, a version with CLAP support. Drumany is tested with **Bitwig 6.1 on
+  Linux**.
+- **Windows** (64-bit) and **macOS** (Intel and Apple Silicon) builds are made too, but they are
+  **not tested yet**. Reports are welcome.
+- Drumany is a standard CLAP note effect, so other CLAP hosts may run it, but only Bitwig is
+  tested. **Drumany Helper works only in Bitwig**: without it, everything except Get pad names,
+  Match by name and Match to kit still works.
+
+### The plugin
+
+Download the zip for your system from the
+[Releases page](https://github.com/Zebaztian2525/drumany/releases) and unpack it. Drumany is a
+CLAP plugin: one file (on macOS, a bundle that looks like a file) called `Drumany.clap`. Copy it
+to the CLAP folder for your system:
+
+| System  | Folder |
+|---------|--------|
+| Linux   | `~/.clap/` (a folder named `.clap` in your home folder) |
+| Windows | `C:\Program Files\Common Files\CLAP\` |
+| macOS   | `~/Library/Audio/Plug-Ins/CLAP/` |
+
+Then restart Bitwig, or rescan plugins under *Settings → Locations*. Drumany appears in the
+device browser as a note effect, by the vendor **Janne**.
+
+### macOS: allowing an unsigned plugin
+
+Drumany is not signed with an Apple developer certificate, so macOS blocks it the first time:
+Bitwig doesn't list it, or macOS says that it "can't be opened" or that Apple "could not verify"
+it. Why? macOS marks everything downloaded from the internet and only runs it if Apple knows the
+developer. You can tell macOS that you trust this plugin in one of two ways:
+
+- **System Settings**: after the warning, open *System Settings → Privacy & Security*, scroll
+  down to the message about "Drumany.clap" and click **Open Anyway**. Then restart Bitwig.
+- **Terminal**: remove the download mark from the plugin, then restart Bitwig:
+
+  ```
+  xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/CLAP/Drumany.clap
+  ```
+
+Do the same once for each new version.
+
+### The Drumany Helper script (optional, recommended)
+
+Drumany Helper is a small Bitwig controller script. It lets Drumany ask Bitwig for the pad names of your Drum Machine, which is what **Get pad names**, **Match by name** and **Match to kit** use. Everything else works without it.
+
+1. Copy the folder `DrumanyHelper` (with `DrumanyHelper.control.js` in it) to Bitwig's
+   controller script folder:
+
+   | System          | Folder |
+   |-----------------|--------|
+   | Linux           | `~/Bitwig Studio/Controller Scripts/` |
+   | Windows / macOS | `Documents/Bitwig Studio/Controller Scripts/` |
+
+2. In Bitwig, open *Settings → Controllers*, click **Add controller**, pick the vendor
+   **Drumany** and then **Drumany Helper**.
+
+That's all: the script has no MIDI ports and nothing to set up. It talks to Drumany over your
+own computer only (network port 47823 on 127.0.0.1); nothing leaves the machine.
+
+---
+
+## 3 Quick start
+
+1. Make an instrument track with a **Drum Machine** and load a kit.
+2. Put **Drumany** on the same track, *before* the Drum Machine. It goes on the track itself, not inside a pad.
+3. Press play. You hear Drumany's starter beat: kick, snare and hi-hat.
+4. Click steps in the grid to turn them on and off. Drag over steps to draw or erase several at once.
+5. If you installed Drumany Helper: select the drum track and click **Match by name**. The rows now carry your kit's pad names and notes.
+6. Turn up **Swing** a little and **Humanize** to taste.
+
+Your pattern is saved with the Bitwig project, and with presets you save from the device.
+
+---
+
+## 4 The window
+
+The window has four panels. You can resize it from its bottom-right corner; the smallest size is 800 × 520.
+
+The small **EN / SV** buttons in the top-right corner switch the language between English and
+Swedish. The choice applies to every Drumany on your computer (it is stored in
+`~/.config/drumany/config.json`, not in your project).
+
+### PATTERN
+
+![The PATTERN panel](images/pattern.png)
+
+From left to right:
+
+- **A–H**: the eight patterns. The note under each button is the note that selects it with MIDI
+  control. A pattern with its own Rate shows it in the corner (here "2×" on B). The pattern you see has a frame. The one that plays has a small amber bar at the bottom. A pattern waiting to start blinks softly, and empty patterns are dimmed.
+- **Playing A**: shown when MIDI control is on, so you can tell what plays even when you look at another pattern. "Playing –" means nothing plays (Gate with no note held).
+- **Length**: how many steps the shown pattern has, 1–32.
+- **Rate**: the shown pattern's speed: **Follow** (use the Rate knob in GROOVE) or its own
+  ¼×, ½×, 1×, 1.5×, 2× or 3×.
+- **Bars** and **In chain**: how long the pattern plays in the chain, and whether it is in the
+  chain at all (see [Auto-Advance](#auto-advance-and-the-chain)).
+- **Auto-Advance**: play the chain of patterns automatically.
+- **Follow playback**: when the playing pattern changes, show it.
+- **Copy**, **Paste**, **Clear**: for the shown pattern (see [Copy, Paste and
+  Clear](#copy-paste-and-clear)).
+
+### MIDI
+
+![The MIDI panel](images/midi.png)
+
+- **Import** opens the MIDI file browser (see [Importing MIDI](#8-importing-midi)). After an
+  import, **Undo import** and a short summary appear next to it.
+- On the right: the MIDI control settings (see [MIDI control](#7-midi-control)).
+
+### GRID
+
+![The GRID panel](images/grid.png)
+
+The grid is where the beat lives.
+
+- **Get pad names** and **Match by name** (top left) fetch names from your Drum Machine. A
+  status line appears to the right of the title; hover over it for the details.
+- **Accent**, the top lane: an accented step makes *every* row that plays on it louder.
+- **The rows**: up to 16 sounds. Each row has:
+  - a **colour strip**, chosen from the name (kick, snare, hi-hat, tom, cymbal, percussion), so you can find your way at a glance;
+  - its **name**. Double-click to rename it. A name is shown in **red** when your kit has no pad for it; a row shown as "–" is empty and plays nothing;
+  - **M** (mute) and **S** (solo). They apply to the row in all patterns. When any row is soloed, only soloed rows play;
+  - **V** opens the row's velocity lane;
+  - **Note**: the MIDI note the row plays;
+  - **Acc**: the row's accent note, or "–" for none (see [Accent notes](#accent-notes));
+  - **L**: the row's own length, or "–" when it follows the pattern (see
+    [Polymeter](#polymeter-rows-of-their-own-length));
+  - its 32 steps. Steps past the pattern's (or row's) length are dimmed.
+
+While the transport runs, a discreet playhead marks the current step: an empty step gets a little lighter, a lit step gets a thin grey frame. Rows with their own length have their own playhead.
+
+Row names can be up to 32 characters. A name that doesn't fit ends in "…"; hover over it to see it whole.
+
+### GROOVE
+
+![The GROOVE panel](images/groove.png)
+
+Nine knobs that shape how the pattern is played. They are ordinary Bitwig parameters, so you can automate and modulate them. See [Groove](#10-groove).
+
+---
+
+## 5 Editing the grid
+
+### Steps
+
+- **Click** a step to turn it on or off.
+- **Drag** to draw or erase. The first step decides: start on an empty step and you draw, start on a lit step and you erase. You can drag across several rows. A drag that starts on the Accent lane only changes the Accent lane.
+- **Right-click** a step to set its **ratchets**: 1 → 2 → 3 → 4 → 1 hits within the step. Small
+  vertical lines show the count. Ratchets are great for hi-hat rolls and snare flams.
+
+### Accents: two kinds
+
+Why two? Because sometimes you want the whole band to hit hard on the one, and sometimes you only want one drum to stand out.
+
+- **The Accent lane** (top) accents a *step*: every row that plays on that step is accented.
+  Click or drag in it like in any row.
+- **A row accent** accents *one row on one step*. **Ctrl+click** a step (or Ctrl+drag) to set
+  it. The step turns on if it was off, and gets a light orange frame. Ctrl+dragging from an
+  accented step removes accents but leaves the steps on. A plain click that turns a step off removes its accent too.
+
+An accented step plays at **Velocity Accent** (the Accent knob) instead of **Velocity Normal**.
+If the step has its own velocity, the louder of the two wins.
+
+### Accent notes
+
+Some kits have a separate sample for the hard hit, such as "BD" and "BD Acc" in an 808 kit. Set it in the row's **Acc** box: on accented steps the row then plays that note instead of its
+normal one (every ratchet hit too). Ghost notes from Chaos always use the normal note.
+
+Scroll or drag on the Acc box to choose the note (it starts at the row's own note);
+double-click to remove it. **Match by name** sets accent notes for you (see [Accent
+pads](#accent-pads)).
+
+### Velocity per step
+
+Click **V** on a row to open its velocity lane under it.
+
+![A velocity lane](images/velocity.png)
+
+- **Click or drag** in the lane to set each step's velocity (1–127).
+- **Double-click** a bar to return it to "follow Velocity Normal", shown faded.
+
+Why? Soft hi-hats between loud ones, or a snare roll that builds, without changing the knobs for the whole pattern.
+
+### Notes and names
+
+- **Note**: scroll or drag up/down to change the note; double-click resets it to the row's
+  default (row 1 = C1, row 2 = C#1, and so on).
+- **Name**: double-click, type, then press **Enter** to keep it or **Escape** to cancel.
+- **An empty row** ("–") plays nothing. Double-click and give it a name to use it.
+
+### Polymeter: rows of their own length
+
+A row can loop on its own length while the rest of the pattern keeps going. A 12-step hi-hat
+against a 16-step kick drifts and comes back together, which gives a lot of life from very few
+steps.
+
+- **Shift+click** a step: the row now ends on that step.
+- Or scroll/drag on the **L** box (1–32). Double-click it to go back to "–" (follow the pattern).
+
+The Accent lane always follows the pattern's length, not the row's.
+
+---
+
+## 6 Patterns A–H
+
+Each instance of Drumany has eight patterns. The rows (names, notes, mute and solo) are shared by all of them, while each pattern has its own steps, accents, ratchets, velocities, lengths and Rate.
+
+### Showing and playing
+
+**Click** a pattern to show it. When neither Auto-Advance nor MIDI control is on, the click also
+queues it: it starts at the next bar (right away if the transport is stopped). The queued
+pattern blinks until it starts. So you can switch patterns in time with the music, like on a
+hardware drum machine.
+
+With Auto-Advance or MIDI control on, a click only shows the pattern: they decide what plays.
+
+**Follow playback** keeps the shown pattern on the one that plays. Turn it off when you want to edit one pattern while another plays.
+
+### Copy, Paste and Clear
+
+- **Copy** remembers the shown pattern.
+- **Paste** replaces the shown pattern with it: steps, accents, ratchets, velocities, length, row lengths and Rate (not Bars or In chain).
+- **Clear** empties the shown pattern. Its length, row lengths, Rate, Bars and In chain stay.
+
+Copy A to B and change a few steps: a quick way to make a fill.
+
+### Rate per pattern
+
+The **Rate** in the pattern row sets the pattern's speed. **Follow** uses the Rate knob in
+GROOVE; ¼×, ½×, 1×, 1.5×, 2× and 3× are the pattern's own. A step is then:
+
+| Rate | One step is | Steps per bar |
+|------|-------------|---------------|
+| ¼×   | a quarter note | 4 |
+| ½×   | an eighth note | 8 |
+| 1×   | a 16th note | 16 |
+| 1.5× | a 16th triplet | 24 |
+| 2×   | a 32nd note | 32 |
+| 3×   | a 32nd triplet | 48 |
+
+Why? A double-time fill, a half-time breakdown or a triplet bar, all in one instance, without
+touching the main pattern. A new Rate always starts at a bar start, so the beat stays on the
+grid.
+
+### Auto-Advance and the chain
+
+Turn on **In chain** for the patterns you want, and set **Bars** (1–64) for each: how many bars
+it plays. With **Auto-Advance** on, Drumany plays the chained patterns in order A → H, each for its bars, then starts over.
+
+The chain is counted from the start of the song. Wherever you start playback, or when Bitwig loops, the right pattern plays at the right place, so you can arrange a whole song structure (4 bars verse, 1 bar fill, …) inside one device.
+
+---
+
+## 7 MIDI control
+
+![MIDI control settings](images/midi.png)
+
+With **MIDI control** on, notes into Drumany choose the pattern, as on Groove Agent and many hardware machines. Eight notes in a row select A–H: by default C-2 to G-2 (Bitwig's names for notes 0–7). The notes are shown under the A–H buttons.
+
+Why? Play patterns live from a keyboard or pad controller, or write the song structure as notes in a clip on the drum track.
+
+- **Gate**: a pattern plays while its note is held. With several held, the last one pressed
+  wins. With none held, Drumany is silent.
+- **Latch**: a note switches to its pattern, which keeps playing until another note arrives.
+- **Bar / Step / Immediate**: when a switch takes effect: at the next bar start, at the next
+  step, or right away. The new pattern starts from its first step.
+- **Start note**: the note for pattern A. The others follow it.
+- **Pass through**: other incoming notes go on to the Drum Machine, so you can play along on the pads. Turn it off to let only Drumany's own notes through. The control notes themselves are never passed on.
+
+---
+
+## 8 Importing MIDI
+
+![The import panel](images/import.png)
+
+Click **Import** to open the browser. It starts in the folder you used last.
+
+1. Click a folder to open it ("..", at the top, goes up one level). Click a `.mid` file to see
+   what it contains. Double-click a file to import it right away.
+2. **Mode** says how the file's notes are turned into rows:
+   - **Bitwig**: the notes are already laid out for a Bitwig Drum Machine (36 = kick,
+     37 = snare, …) and are kept as they are.
+   - **General MIDI**: the General MIDI drum layout used by most other programs and MIDI drum loops. Drumany moves the notes to the Bitwig layout.
+   - **Auto** guesses, and says why under **Detected**.
+3. **From bar** and **Bars** pick which bars of the file to take: one or two, from any bar.
+4. **Split across patterns** puts the next bars into the next patterns: with 2 bars from bar 1,
+   bars 1–2 go to the shown pattern, 3–4 to the next one, and so on.
+5. **Match to kit** (on by default): afterwards, match the rows to the Drum Machine on the track selected in Bitwig, as [Match by name](#9-drumany-helper) does. This needs Drumany Helper. If
+   it doesn't answer, the import simply isn't matched.
+6. Check the preview (the rows, and where each one comes from), then click **Import**.
+   **Cancel** or **Escape** closes the panel.
+
+Notes are rounded to the nearest 16th. Two to four even hits of one note within a step become a ratchet. Files are read as 4/4; you get a warning when a file says otherwise. If the file uses more than 16 different notes, the rest are left out, and the summary says which.
+
+The rows are shared by all patterns, so an import renames them for every pattern.
+**Undo import** puts every row and pattern back as it was before the import (and before the
+match to the kit after it).
+
+---
+
+## 9 Drumany Helper
+
+With [Drumany Helper](#the-drumany-helper-script-optional-recommended) installed, Drumany can ask
+Bitwig for the pad names of the Drum Machine on the **selected track** (the first instrument on
+it, pads from C1 up). Select the drum track in Bitwig first.
+
+### Get pad names
+
+Every row whose note has a pad gets that pad's name, and rows stay where they are. As with Match by name (rules 3–5 below), an empty row with no pad is cleared, a row with steps but no pad is kept in red, and free rows get the kit's other pads. Use it when your rows already play the right pads and you only want to see what they are.
+
+### Match by name
+
+Makes the rows mirror the kit, keeping your beat:
+
+1. A row whose name matches a pad keeps its steps and gets the pad's note and name. Similar names match too: "Kick", "BD" and "Bass Drum" are the same drum; so are "HH Closed" and "Closed Hat".
+2. Several rows on the same pad: empty rows are removed, the others are merged into the first (all their steps, the loudest velocity, the most ratchets).
+3. A row with no pad is removed if it is empty. If it has steps it stays, with its name in red,
+   so you never lose a part of your beat. Give it a note or a name the kit has.
+4. Free rows get the kit's other pads.
+5. The remaining rows are empty ("–").
+
+The rows are then sorted by note, the red rows after them and the empty ones last. Steps move with their rows in all patterns.
+
+The status line tells you what happened ("From track: Drums – 9 matched, 3 new from kit");
+hover over it for the full list. **Undo** puts everything back as it was.
+
+### The kit's name is left out
+
+Many kits put their own name in every pad: "Kick Berlin 512 Hard", "Hi-Hat Berlin 512 Closed", "Hi-Hat Berlin 512 Open". Drumany finds words that (nearly) every pad has and leaves them out of the row names, so you get "Kick Hard", "Hi-Hat Closed" and "Hi-Hat Open", which you can tell apart at a glance. Words that name a drum are never left out, and a name that would become empty stays whole. The status tooltip shows the kit name that was left out, and the full pad names.
+
+### Accent pads
+
+A pad named "*name* Acc", "*name* Accent" or "*name* Acc." (as in Bitwig's 808 kits: "BD" and
+"BD Acc") gets no row of its own. It becomes the **accent note** of the row for "*name*": on
+accented steps, that row plays the accent sample. See the [808 recipe](#808-accents-with-acc-pads).
+
+---
+
+## 10 Groove
+
+All knobs: **drag** up/down (hold **Shift** for fine steps), **scroll** the mouse wheel, or
+**double-click** to reset.
+
+| Knob | Range | What it does, and why |
+|------|-------|------------------------|
+| **Length** | 1–32 steps | A *cap* on every pattern's length: each pattern plays its own length or this, whichever is shorter (rows of their own length too). 32 means no cap. Why: shorten all patterns at once, live, or make odd-length loops (see the recipes). |
+| **Rate** | ¼× ½× 1× 1.5× 2× 3× | Speed for the patterns set to Follow: ¼× = quarter notes, ½× = 8ths, 1× = 16ths, 1.5× = 16th triplets, 2× = 32nds, 3× = 32nd triplets. A change starts at the next bar. |
+| **Velocity** | 1–127 | Velocity Normal: the velocity of ordinary steps. |
+| **Accent** | 1–127 | Velocity Accent: the velocity of accented steps. |
+| **Swing** | 50–75 % | Delays every second step. 50 % is straight, 66.7 % a triplet feel, 75 % a dotted feel. It follows the steps at any Rate. |
+| **Humanize** | 0–100 % | Small random differences per hit: velocity up to ±20, and up to 15 ms later. Never early, so the beat doesn't rush. |
+| **Drift** | 0–100 % | A slow, shared wave over about two bars: velocity up to ±25 and up to 15 ms later. Feels like a drummer pushing and relaxing, where Humanize feels like small hand differences. |
+| **Chaos** | 0–100 % | Leaves out up to 30 % of the steps and adds ghost notes (soft hits, velocity 30–50) on up to 15 % of the empty steps of the snare and hi-hat rows. Accented steps are never left out. |
+| **Seed** | 0–999 | The dice for Humanize, Drift and Chaos. The same Seed always plays the same way, so a take you like stays like that. Try another number for another performance. |
+
+**Which rows get ghost notes?** The ones whose name is a snare or a hi-hat, the same families
+as the colour strips: snare, clap, rim and side stick rows are snares; "HH", "Hat" and
+"Hi-Hat" rows are hi-hats. Wherever those rows are, after a Match by name too. Only when no row
+has such a name do rows 2 and 3 get them.
+
+---
+
+## 11 Recipes
+
+### Seven-step shuffle
+
+A loop that is never quite the same twice.
+
+1. Set the **Length** knob to **7**.
+2. Set **Swing** to **66 %**.
+
+Swing delays every second step of the song, but the pattern repeats every seven steps, so each time round the swung steps fall on different hits. The result limps and rolls in a way that grooves against the bar.
+
+### Polymeter: Kick 16, HH 12, Rim 7
+
+1. Program a kick on a 16-step pattern.
+2. On the hi-hat row, **Shift+click** step 12. On the rim row, **Shift+click** step 7.
+3. Fill in a few steps in each.
+
+The three rows go in and out of phase and only line up again after 21 bars. Three short
+patterns, a long evolving groove. Add a little **Drift** to make it breathe.
+
+### 808 accents with Acc pads
+
+1. Load an 808 kit with accent pads ("BD" and "BD Acc", "SD" and "SD Acc", …) in the Drum Machine.
+2. Select the track and click **Match by name**. The accent pads become the **Acc** notes of
+   their rows.
+3. Click steps in the **Accent** lane for accents on the whole kit, or **Ctrl+click** single
+   steps for one drum only.
+
+The accented hits now play the real accent samples, as on the original machine, and louder too.
+
+### Double time in one segment
+
+Let a section of the song run at double speed, without a second device.
+
+1. Copy pattern **A** to **B**, then set B's **Rate** to **2×**.
+2. Turn on **MIDI control**, choose **Latch** and **Bar**.
+3. In a note clip on the drum track, put a C-2 note where the song starts (pattern A), a C#-2 note where the double-time part starts (B), and a C-2 note where it ends.
+
+Drumany switches at the bar starts, and B plays twice as fast for exactly that part. The same
+trick works with ½× for a half-time breakdown.
+
+---
+
+## 12 Tips & troubleshooting
+
+- **After updating Drumany, restart Bitwig.** Bitwig keeps a loaded plugin in memory, so the new version only loads after a restart.
+- **A preset doesn't reload?** Bitwig doesn't load a preset again that the device is already
+  marked with. Load a different preset, then the one you want.
+- **"No reply" from Get pad names or Match by name.** Drumany Helper must be added in Bitwig under *Settings → Controllers* (see [Installation](#the-drumany-helper-script-optional-recommended)). The script file alone is not enough.
+- **"No track selected" or "no Drum Machine".** Select the drum track in Bitwig. The Drum Machine must be the first instrument on that track.
+- **No sound.** Drumany only plays while the transport runs. Check that it sits *before* the Drum Machine, and that no rows are muted or other rows soloed.
+- **The wrong drums play.** The rows' notes don't match the kit: use **Match by name**, or set
+  each row's **Note**.
+- **A row name is red.** Your kit has no pad for that row, but it has steps, so Drumany kept it.
+  Give it a note or a name that is in the kit.
+- **An import changed the other patterns' sounds.** The rows are shared by all patterns. Use
+  **Undo import** right away, or import into a new Drumany.
+- **Pattern clicks don't switch the pattern.** Auto-Advance or MIDI control is on: they decide
+  what plays, and a click only shows the pattern.
+
+---
+
+## 13 Quick reference
+
+| Where | Action | Does |
+|-------|--------|------|
+| Step | Click | Step on/off |
+| Step | Drag | Draw or erase (the first step decides), across rows too |
+| Step | Ctrl+click / Ctrl+drag | The row's own accent (turns the step on) |
+| Step | Shift+click | The row ends on this step (row length) |
+| Step | Right-click | Ratchets 1 → 2 → 3 → 4 → 1 |
+| Accent lane | Click / drag | Accent on/off for the whole step |
+| Row name | Double-click | Rename (Enter keeps, Escape cancels) |
+| Row name | Hover | The whole name, when it ends in "…" |
+| M / S | Click | Mute / solo the row (all patterns) |
+| V | Click | Open/close the row's velocity lane |
+| Velocity lane | Click / drag | Set the step's velocity |
+| Velocity lane | Double-click | Back to Velocity Normal |
+| Note box | Scroll / drag | Change the row's note |
+| Note box | Double-click | Back to the row's default note |
+| Acc box | Scroll / drag | Set the accent note |
+| Acc box | Double-click | No accent note |
+| L box | Scroll / drag | Set the row length |
+| L box | Double-click | Follow the pattern's length ("–") |
+| A–H | Click | Show the pattern (and queue it, without Auto-Advance or MIDI control) |
+| Length / Rate / Bars | − / + or scroll | Change the value |
+| Knob | Drag (Shift: fine) / scroll | Change the value |
+| Knob | Double-click | Reset to default |
+| Import browser | Click / double-click a file | Preview / import right away |
+| Import panel | Escape | Close |
+| Status line | Hover | Details of the last Get/Match |
+| EN / SV | Click | Language (for every Drumany) |
+| Window corner | Drag | Resize |

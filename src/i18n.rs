@@ -1,0 +1,515 @@
+//! Every text the user sees, in English (the default) and Swedish.
+//!
+//! [`t`] gives the table of the language in use. The language is chosen with the "EN / SV" button
+//! in the editor and kept in the shared config file (`~/.config/drumany/config.json`), so every
+//! instance uses the same one; it is not part of the plugin state.
+//!
+//! Not here, on purpose:
+//! - Parameter names and units (Length, Rate, Velocity Normal …, "steps", "%"): what the host
+//!   shows, English in both languages, with unchanged IDs. The knobs use the same names.
+//! - Drum names (Kick, Snare, GM names, the default row names "Pad 5" …): data, not interface
+//!   text, and the same in both languages.
+//! - Note names (C1, F#2), Rate values (½×, 2×), pattern letters, "M", "S", "V", "L", "Gate",
+//!   "Latch", "Auto-Advance" and the MIDI import modes: the same in both languages.
+//!
+//! Texts made at a moment (status lines) stay in the language they were made in until the next
+//! one.
+
+use std::sync::atomic::AtomicU8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lang {
+    En,
+    Sv,
+}
+
+impl Lang {
+    pub const ALL: [Lang; 2] = [Lang::En, Lang::Sv];
+
+    /// The code shown on the language button and saved in the config file.
+    pub fn code(self) -> &'static str {
+        match self {
+            Lang::En => "EN",
+            Lang::Sv => "SV",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Lang> {
+        Lang::ALL
+            .into_iter()
+            .find(|lang| lang.code().eq_ignore_ascii_case(code))
+    }
+
+    pub fn text(self) -> &'static Text {
+        match self {
+            Lang::En => &EN,
+            Lang::Sv => &SV,
+        }
+    }
+}
+
+/// The language in use, for every instance in this process.
+static LANG: AtomicU8 = AtomicU8::new(0);
+
+#[cfg(test)]
+thread_local! {
+    /// Tests run in parallel: each test thread has its own language (English unless the test
+    /// sets one), so no test depends on another.
+    static TEST_LANG: std::cell::Cell<Lang> = const { std::cell::Cell::new(Lang::En) };
+}
+
+pub fn lang() -> Lang {
+    #[cfg(test)]
+    {
+        let _ = &LANG;
+        TEST_LANG.with(|lang| lang.get())
+    }
+    #[cfg(not(test))]
+    {
+        match LANG.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => Lang::Sv,
+            _ => Lang::En,
+        }
+    }
+}
+
+/// Use `lang` from now on. Outside tests it is also saved in the config file.
+pub fn set_lang(lang: Lang) {
+    #[cfg(test)]
+    TEST_LANG.with(|cell| cell.set(lang));
+    #[cfg(not(test))]
+    {
+        LANG.store(lang as u8, std::sync::atomic::Ordering::Relaxed);
+        crate::config::set_language(lang.code());
+    }
+}
+
+/// The language from the config file (English if none). When an editor opens.
+pub fn load() {
+    #[cfg(not(test))]
+    if let Some(lang) = crate::config::language()
+        .as_deref()
+        .and_then(Lang::from_code)
+    {
+        LANG.store(lang as u8, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The texts of the language in use.
+pub fn t() -> &'static Text {
+    lang().text()
+}
+
+/// "1 row" / "2 rows": `one` or `many` after the number.
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// Every text, in one language.
+pub struct Text {
+    // Panels.
+    pub pattern_panel: &'static str,
+    pub midi_panel: &'static str,
+    pub grid_panel: &'static str,
+    pub import_panel: &'static str,
+    pub groove_panel: &'static str,
+
+    // Pattern bar.
+    pub playing_none: &'static str,
+    pub playing: fn(&str) -> String,
+    pub length: &'static str,
+    pub rate: &'static str,
+    pub bars: &'static str,
+    pub follow: &'static str,
+    pub in_chain: &'static str,
+    pub auto_advance: &'static str,
+    pub follow_playback: &'static str,
+    pub copy: &'static str,
+    pub paste: &'static str,
+    pub clear: &'static str,
+
+    // MIDI control.
+    pub midi_control: &'static str,
+    pub quantize_bar: &'static str,
+    pub quantize_step: &'static str,
+    pub quantize_immediate: &'static str,
+    pub base_note: &'static str,
+    pub pass_through: &'static str,
+
+    // Grid.
+    pub accent_lane: &'static str,
+    pub note_heading: &'static str,
+    pub accent_note_heading: &'static str,
+    pub grid_tooltip: &'static str,
+    pub note_tooltip: &'static str,
+    pub accent_note_tooltip: &'static str,
+    pub row_length_tooltip: &'static str,
+    pub blank_row_tooltip: &'static str,
+    pub no_pad_tooltip: &'static str,
+    pub language_tooltip: &'static str,
+
+    // Pad names from Bitwig.
+    pub get_pad_names: &'static str,
+    pub match_by_name: &'static str,
+    pub undo: &'static str,
+    pub asking_bitwig: &'static str,
+    pub undone: &'static str,
+    pub could_not_ask: fn(&str) -> String,
+    pub no_reply: &'static str,
+    pub no_reply_tooltip: &'static str,
+    pub not_matched_after_import: fn(&str) -> String,
+    pub helper_not_answering: &'static str,
+    pub bad_reply: fn(&str) -> String,
+    pub network_error: fn(&str) -> String,
+    pub import_matched: &'static str,
+    pub from_track: fn(&str) -> String,
+    pub no_track: &'static str,
+    pub no_drum_machine: &'static str,
+    pub got_pad_names_count: fn(usize) -> String,
+    pub matched_count: fn(usize) -> String,
+    pub merged_count: fn(usize) -> String,
+    pub added_count: fn(usize) -> String,
+    pub accent_notes_count: fn(usize) -> String,
+    pub no_pad_count: fn(usize) -> String,
+    pub got_pad_names_title: &'static str,
+    pub matched_title: &'static str,
+    pub merged_title: &'static str,
+    pub cleared_title: &'static str,
+    pub added_title: &'static str,
+    pub accent_notes_title: &'static str,
+    pub no_pad_title: &'static str,
+    /// The kit's name, left out of the row names: "Berlin 512".
+    pub kit_name_removed: fn(&str) -> String,
+
+    // MIDI import.
+    pub import: &'static str,
+    pub undo_import: &'static str,
+    pub import_undone: &'static str,
+    pub import_summary: fn(&str, usize) -> String,
+    pub import_length: fn(usize) -> String,
+    pub dropped_note: fn(&str, &str, usize) -> String,
+    pub dropped: fn(&str) -> String,
+    pub no_files: &'static str,
+    pub mode: &'static str,
+    pub choose_file: &'static str,
+    pub file_bars: fn(usize) -> String,
+    pub file_length: fn(&str) -> String,
+    pub time_signature_warning: fn(&str) -> String,
+    pub from_bar: &'static str,
+    pub bar_count: &'static str,
+    pub spread: &'static str,
+    pub match_kit: &'static str,
+    pub match_kit_tooltip: &'static str,
+    pub guess: fn(&str, &str) -> String,
+    pub hits_in: fn(usize, &str) -> String,
+    /// "bar 3" / "bars 3–4".
+    pub bar_range: fn(usize, usize) -> String,
+    pub spread_to: fn(&str, &str) -> String,
+    pub to_pattern: fn(&str) -> String,
+    pub import_button: &'static str,
+    pub cancel: &'static str,
+    pub imported: fn(&str, &str) -> String,
+    pub imported_to: fn(&str) -> String,
+    pub could_not_open_file: fn(&str) -> String,
+    pub file_too_big: &'static str,
+    pub could_not_read_file: fn(&str) -> String,
+    pub could_not_read_folder: fn(&str) -> String,
+    pub could_not_read_midi: fn(&str) -> String,
+    pub midi_no_timing: &'static str,
+    pub midi_smpte: &'static str,
+    pub midi_no_notes: &'static str,
+    pub guess_gm_notes: &'static str,
+    pub guess_bitwig_notes: &'static str,
+    pub guess_bitwig_range: &'static str,
+    pub guess_outside_range: &'static str,
+}
+
+pub static EN: Text = Text {
+    pattern_panel: "PATTERN",
+    midi_panel: "MIDI",
+    grid_panel: "GRID",
+    import_panel: "MIDI IMPORT",
+    groove_panel: "GROOVE",
+
+    playing_none: "Playing –",
+    playing: |p| format!("Playing {p}"),
+    length: "Length",
+    rate: "Rate",
+    bars: "Bars",
+    follow: "Follow",
+    in_chain: "In chain",
+    auto_advance: "Auto-Advance",
+    follow_playback: "Follow playback",
+    copy: "Copy",
+    paste: "Paste",
+    clear: "Clear",
+
+    midi_control: "MIDI control",
+    quantize_bar: "Bar",
+    quantize_step: "Step",
+    quantize_immediate: "Immediate",
+    base_note: "Start note",
+    pass_through: "Pass through",
+
+    accent_lane: "Accent",
+    note_heading: "Note",
+    accent_note_heading: "Acc",
+    grid_tooltip: "Click: step on/off. Drag: draw or erase (the first step decides), across \
+rows too.\nCtrl+click/drag: the row's own accent.\nShift+click: the row ends here (row length).\n\
+Right-click: ratchets 1–4.",
+    note_tooltip: "The row's note. Scroll or drag to change, double-click to reset.",
+    accent_note_tooltip: "Accent note: played instead of the row's note on accent steps. \
+– = none. Scroll or drag to change, double-click to remove.",
+    row_length_tooltip: "Row length. – = follows the pattern. Scroll to change, double-click to \
+reset, Shift+click on a step sets the end.",
+    blank_row_tooltip: "Empty row: plays nothing. Double-click and give it a name to use it.",
+    no_pad_tooltip: "No pad: the kit has no pad for this row. It has steps, so it was kept; \
+give it a note or a name that is in the kit.",
+    language_tooltip: "Language: English / Swedish (for every Drumany)",
+
+    get_pad_names: "Get pad names",
+    match_by_name: "Match by name",
+    undo: "Undo",
+    asking_bitwig: "Asking Bitwig ...",
+    undone: "Undone",
+    could_not_ask: |e| format!("Could not ask Bitwig: {e}"),
+    no_reply: "No reply. Add Drumany Helper in Bitwig: Settings > Controllers > Add controller \
+> Drumany",
+    no_reply_tooltip: "Drumany got no reply from Bitwig within half a second.\n\n\
+Drumany Helper must be added in Bitwig: Settings > Controllers > Add controller > Drumany > \
+Drumany Helper.\nThe script goes in ~/Bitwig Studio/Controller Scripts/DrumanyHelper/.",
+    not_matched_after_import: |why| format!("The import was not matched to the kit: {why}"),
+    helper_not_answering: "Drumany Helper is not responding",
+    bad_reply: |e| format!("Unexpected reply from Drumany Helper: {e}"),
+    network_error: |e| format!("Network error: {e}"),
+    import_matched: "Import matched to the kit. ",
+    from_track: |track| format!("From track: {track}"),
+    no_track: "No track selected in Bitwig",
+    no_drum_machine: "no Drum Machine",
+    got_pad_names_count: |n| format!("Pad names applied to {}", count(n, "row", "rows")),
+    matched_count: |n| format!("{n} matched"),
+    merged_count: |n| format!("{n} merged"),
+    added_count: |n| format!("{n} new from kit"),
+    accent_notes_count: |n| count(n, "accent note", "accent notes"),
+    no_pad_count: |n| format!("{n} with no pad"),
+    got_pad_names_title: "Got pad names",
+    matched_title: "Matched",
+    merged_title: "Merged (steps moved to the first row)",
+    cleared_title: "Empty rows removed",
+    added_title: "New rows from the kit",
+    accent_notes_title: "Accent notes",
+    no_pad_title: "No pad (has steps, kept in red)",
+    kit_name_removed: |kit| format!("Kit name left out of the row names: {kit}"),
+
+    import: "Import",
+    undo_import: "Undo import",
+    import_undone: "Import undone",
+    import_summary: |mode, rows| format!("{mode}, {}", count(rows, "row", "rows")),
+    import_length: |length| format!(", length {length}"),
+    dropped_note: |note, name, hits| format!("{note} {name} ({})", count(hits, "hit", "hits")),
+    dropped: |notes| format!("Dropped (more than 16 rows): {notes}"),
+    no_files: "No folders or .mid files here",
+    mode: "Mode",
+    choose_file: "Choose a .mid file in the list.",
+    file_bars: |bars| count(bars, "bar", "bars"),
+    file_length: |length| format!("Length: {length} (4/4)"),
+    time_signature_warning: |signature| {
+        format!(
+            "Note: the file is in {signature}. It is read as 4/4, so the bars don't match the \
+             file's."
+        )
+    },
+    from_bar: "From bar",
+    bar_count: "Bars",
+    spread: "Split across patterns",
+    match_kit: "Match to kit",
+    match_kit_tooltip: "After the import: match the rows to the Drum Machine on the track \
+selected in Bitwig, as \"Match by name\". Only if Drumany Helper answers. \"Undo import\" undoes \
+both.",
+    guess: |mode, why| format!("Detected: {mode} ({why})"),
+    hits_in: |hits, bars| format!("{} in {bars}", count(hits, "hit", "hits")),
+    bar_range: |from, to| {
+        if from == to {
+            format!("bar {from}")
+        } else {
+            format!("bars {from}–{to}")
+        }
+    },
+    spread_to: |patterns, parts| format!("Split across {patterns}, bars: {parts}"),
+    to_pattern: |p| format!("To pattern {p}"),
+    import_button: "Import",
+    cancel: "Cancel",
+    imported: |file, bars| format!("Imported {file} {bars}"),
+    imported_to: |patterns| format!(" to {patterns}"),
+    could_not_open_file: |e| format!("Could not open the file: {e}"),
+    file_too_big: "The file is too big to be a drum pattern",
+    could_not_read_file: |e| format!("Could not read the file: {e}"),
+    could_not_read_folder: |e| format!("Could not read the folder: {e}"),
+    could_not_read_midi: |e| format!("Could not read the MIDI file: {e}"),
+    midi_no_timing: "The MIDI file has no time resolution",
+    midi_smpte: "The MIDI file uses SMPTE time, not bars and beats",
+    midi_no_notes: "The MIDI file has no notes",
+    guess_gm_notes: "36 + 38 + 42 present",
+    guess_bitwig_notes: "36 + 37 + 38 present",
+    guess_bitwig_range: "all notes within 36–51",
+    guess_outside_range: "notes outside 36–51",
+};
+
+pub static SV: Text = Text {
+    pattern_panel: "MÖNSTER",
+    midi_panel: "MIDI",
+    grid_panel: "RUTNÄT",
+    import_panel: "MIDI-IMPORT",
+    groove_panel: "GROOVE",
+
+    playing_none: "Spelar –",
+    playing: |p| format!("Spelar {p}"),
+    length: "Längd",
+    rate: "Rate",
+    bars: "Takter",
+    follow: "Följ",
+    in_chain: "Med i kedjan",
+    auto_advance: "Auto-Advance",
+    follow_playback: "Följ uppspelning",
+    copy: "Kopiera",
+    paste: "Klistra in",
+    clear: "Rensa",
+
+    midi_control: "MIDI-styrning",
+    quantize_bar: "Takt",
+    quantize_step: "Steg",
+    quantize_immediate: "Direkt",
+    base_note: "Startnot",
+    pass_through: "Släpp igenom",
+
+    accent_lane: "Accent",
+    note_heading: "Not",
+    accent_note_heading: "Acc",
+    grid_tooltip: "Klick: steg på/av. Dra: rita eller sudda (det första steget avgör), över \
+flera rader också.\nCtrl+klick/dra: radens egen accent.\nShift+klick: raden slutar här \
+(radlängd).\nHögerklick: upprepningar 1–4.",
+    note_tooltip: "Radens not. Mushjul eller dra ändrar, dubbelklick återställer.",
+    accent_note_tooltip: "Accent-not: spelas i stället för radens not på accentsteg. – = ingen. \
+Mushjul eller dra ändrar, dubbelklick tar bort.",
+    row_length_tooltip: "Radlängd. – = följer mönstret. Mushjul ändrar, dubbelklick återställer, \
+Shift+klick på ett steg sätter slutet.",
+    blank_row_tooltip: "Tom rad: spelar inget. Dubbelklicka och ge den ett namn för att använda \
+den.",
+    no_pad_tooltip: "Ingen pad: kitet har ingen pad för den här raden. Den har steg och fick \
+därför stå kvar; ge den en not eller ett namn som finns i kitet.",
+    language_tooltip: "Språk: engelska / svenska (för alla Drumany)",
+
+    get_pad_names: "Hämta padnamn",
+    match_by_name: "Matcha efter namn",
+    undo: "Ångra",
+    asking_bitwig: "Frågar Bitwig ...",
+    undone: "Ångrat",
+    could_not_ask: |e| format!("Kunde inte fråga Bitwig: {e}"),
+    no_reply: "Inget svar. Lägg till Drumany Helper i Bitwig: Settings > Controllers > Add \
+controller > Drumany",
+    no_reply_tooltip: "Drumany fick inget svar från Bitwig inom en halv sekund.\n\n\
+Drumany Helper måste vara tillagd i Bitwig: Settings > Controllers > Add controller > Drumany > \
+Drumany Helper.\nSkriptet ska ligga i ~/Bitwig Studio/Controller Scripts/DrumanyHelper/.",
+    not_matched_after_import: |why| format!("Importen matchades inte mot kitet: {why}"),
+    helper_not_answering: "Drumany Helper svarar inte",
+    bad_reply: |e| format!("Obegripligt svar från Bitwig: {e}"),
+    network_error: |e| format!("Nätverksfel: {e}"),
+    import_matched: "Import matchad mot kitet. ",
+    from_track: |track| format!("Från spår: {track}"),
+    no_track: "Inget spår markerat i Bitwig",
+    no_drum_machine: "ingen Drum Machine",
+    got_pad_names_count: |n| count(n, "rad fick padnamn", "rader fick padnamn"),
+    matched_count: |n| count(n, "matchad", "matchade"),
+    merged_count: |n| count(n, "ihopslagen", "ihopslagna"),
+    added_count: |n| count(n, "ny från kitet", "nya från kitet"),
+    accent_notes_count: |n| count(n, "accent-not", "accent-noter"),
+    no_pad_count: |n| format!("{n} utan pad"),
+    got_pad_names_title: "Fick padnamn",
+    matched_title: "Matchade",
+    merged_title: "Ihopslagna (stegen till den första)",
+    cleared_title: "Tomma rader borttagna",
+    added_title: "Nya rader från kitet",
+    accent_notes_title: "Accent-noter",
+    no_pad_title: "Ingen pad (har steg, står kvar i rött)",
+    kit_name_removed: |kit| format!("Kitnamnet utelämnat i radnamnen: {kit}"),
+
+    import: "Import",
+    undo_import: "Ångra import",
+    import_undone: "Importen ångrad",
+    import_summary: |mode, rows| format!("{mode}, {}", count(rows, "rad", "rader")),
+    import_length: |length| format!(", längd {length}"),
+    dropped_note: |note, name, hits| format!("{note} {name} ({hits} slag)"),
+    dropped: |notes| format!("Föll bort (fler än 16 rader): {notes}"),
+    no_files: "Inga mappar eller .mid-filer här",
+    mode: "Läge",
+    choose_file: "Välj en .mid-fil i listan.",
+    file_bars: |bars| count(bars, "takt", "takter"),
+    file_length: |length| format!("Längd: {length} (4/4)"),
+    time_signature_warning: |signature| {
+        format!(
+            "Obs: filen har taktart {signature}. Den läses som 4/4, så takterna stämmer inte \
+             med filens."
+        )
+    },
+    from_bar: "Från takt",
+    bar_count: "Antal takter",
+    spread: "Fördela över mönster",
+    match_kit: "Matcha mot kitet",
+    match_kit_tooltip: "Efter importen: matcha raderna mot Drum Machine på spåret som är markerat \
+i Bitwig, som \"Matcha efter namn\". Bara om Drumany Helper svarar. \"Ångra import\" ångrar båda.",
+    guess: |mode, why| format!("Gissning: {mode} ({why})"),
+    hits_in: |hits, bars| format!("{hits} slag i {bars}"),
+    bar_range: |from, to| {
+        if from == to {
+            format!("takt {from}")
+        } else {
+            format!("takt {from}–{to}")
+        }
+    },
+    spread_to: |patterns, parts| format!("Fördelas på {patterns}, takt: {parts}"),
+    to_pattern: |p| format!("Till mönster {p}"),
+    import_button: "Importera",
+    cancel: "Avbryt",
+    imported: |file, bars| format!("Importerat {file} {bars}"),
+    imported_to: |patterns| format!(" till {patterns}"),
+    could_not_open_file: |e| format!("Kunde inte öppna filen: {e}"),
+    file_too_big: "Filen är för stor för att vara ett trummönster",
+    could_not_read_file: |e| format!("Kunde inte läsa filen: {e}"),
+    could_not_read_folder: |e| format!("Kunde inte läsa mappen: {e}"),
+    could_not_read_midi: |e| format!("Kunde inte läsa MIDI-filen: {e}"),
+    midi_no_timing: "MIDI-filen saknar tidsupplösning",
+    midi_smpte: "MIDI-filen använder SMPTE-tid, inte takt och slag",
+    midi_no_notes: "MIDI-filen innehåller inga noter",
+    guess_gm_notes: "36 + 38 + 42 finns",
+    guess_bitwig_notes: "36 + 37 + 38 finns",
+    guess_bitwig_range: "alla noter ligger på 36–51",
+    guess_outside_range: "noter utanför 36–51",
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_round_trip_and_english_is_the_default() {
+        for lang in Lang::ALL {
+            assert_eq!(Lang::from_code(lang.code()), Some(lang));
+        }
+        assert_eq!(Lang::from_code("sv"), Some(Lang::Sv));
+        assert_eq!(Lang::from_code("fi"), None);
+        assert_eq!(lang(), Lang::En);
+        assert_eq!(t().grid_panel, "GRID");
+    }
+
+    #[test]
+    fn plurals_and_bar_ranges() {
+        assert_eq!((EN.file_bars)(1), "1 bar");
+        assert_eq!((EN.file_bars)(4), "4 bars");
+        assert_eq!((SV.file_bars)(4), "4 takter");
+        assert_eq!((EN.bar_range)(3, 3), "bar 3");
+        assert_eq!((EN.bar_range)(3, 4), "bars 3–4");
+        assert_eq!((SV.bar_range)(3, 4), "takt 3–4");
+        assert_eq!((EN.hits_in)(1, "bar 2"), "1 hit in bar 2");
+        assert_eq!((SV.matched_count)(1), "1 matchad");
+    }
+}

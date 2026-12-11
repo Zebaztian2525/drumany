@@ -1,0 +1,73 @@
+# Drumany
+
+A drum step sequencer for Bitwig Studio, as a CLAP plugin. Drumany makes no sound of its own: it
+plays MIDI notes into the drum instrument after it, usually Bitwig's Drum Machine, and follows
+Bitwig's transport.
+
+![Drumany](docs/images/overview.png)
+
+## Features
+
+- 16 rows × 32 steps with accents, ratchets and velocity per step, all in the grid
+- Two kinds of accent: a whole step, or one row on one step, plus accent notes for kits with
+  accent samples (such as 808 "BD Acc" pads)
+- Eight patterns A–H, each with its own length and Rate (¼× to 3×, including 16th and 32nd
+  triplets)
+- Polymeter: any row can loop on its own length
+- Auto-Advance: chain patterns into a song structure, counted from the song start
+- MIDI control: switch patterns from a keyboard or a clip (Gate or Latch, on the bar, the step
+  or at once)
+- Groove: Swing, Humanize, Drift and Chaos, with a Seed so the same settings always play the
+  same way
+- MIDI import with a file browser, General MIDI or Bitwig note layouts, and splitting long
+  files across patterns
+- With the small Drumany Helper script: rows take the names and notes of the pads in your Drum
+  Machine, and kit names are left out of the row names
+- English and Swedish
+
+## Download
+
+Get the latest version from the [Releases page](https://github.com/Zebaztian2525/drumany/releases).
+There is a zip for Linux, Windows and macOS (universal: Intel and Apple Silicon), each with
+`Drumany.clap` and the Drumany Helper script.
+
+Drumany is tested with Bitwig Studio 6.1 on Linux. The Windows and macOS builds are not tested
+yet.
+
+## Installation in short
+
+1. Copy `Drumany.clap` to your CLAP folder:
+   - Linux: `~/.clap/`
+   - Windows: `C:\Program Files\Common Files\CLAP\`
+   - macOS: `~/Library/Audio/Plug-Ins/CLAP/` (the plugin is unsigned: see the manual for how to
+     allow it)
+2. Optional: copy the `DrumanyHelper` folder to Bitwig's `Controller Scripts` folder and add it
+   under *Settings → Controllers* (vendor Drumany).
+3. Restart Bitwig and put Drumany before the Drum Machine on a drum track.
+
+## Manual
+
+Everything else, with recipes and a quick reference: [docs/MANUAL.md](docs/MANUAL.md).
+
+## Building from source
+
+With a recent stable Rust:
+
+```
+cargo xtask bundle drumany --release
+```
+
+The plugin ends up in `target/bundled/Drumany.clap`. `cargo test` runs the tests.
+
+## License
+
+Drumany is released under the [MIT License](LICENSE). The licenses of the libraries and fonts in
+the plugin are in [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).
+
+## Thanks
+
+- [nih-plug](https://github.com/robbert-vdh/nih-plug) by Robbert van der Helm, the plugin
+  framework
+- [egui](https://github.com/emilk/egui), the user interface
+- [midly](https://github.com/negamartin/midly), for reading MIDI files
+- [Open Sans](https://fonts.google.com/specimen/Open+Sans), the font

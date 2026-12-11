@@ -1,0 +1,1016 @@
+//! Lock-free drum pattern model: eight patterns A–H ([`Slot`]) of 16 rows × 32 steps, each with
+//! an accent lane, per-step ratchets (1–4 hits), per-step velocity, its own length and its
+//! Auto-Advance settings. Shared by all patterns: each row's MIDI note and name, and mute/solo.
+//!
+//! Everything the audio thread reads is stored in atomics so it can read the pattern while a GUI
+//! (or the host restoring state) writes to it, without ever taking a lock. Row names are only
+//! used by the GUI and live behind a lock the audio thread never touches.
+
+use crate::midi_control::{Quantize, MAX_BASE_NOTE};
+use crate::state::{PatternState, SlotState};
+use crate::theme::Family;
+use nih_plug::params::persist::PersistentField;
+use std::sync::atomic::{
+    AtomicBool, AtomicI8, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering,
+};
+use std::sync::RwLock;
+
+pub const NUM_ROWS: usize = 16;
+pub const NUM_STEPS: usize = 32;
+pub const MAX_RATCHET: u8 = 4;
+pub const NUM_PATTERNS: usize = 8;
+pub const PATTERN_NAMES: [&str; NUM_PATTERNS] = ["A", "B", "C", "D", "E", "F", "G", "H"];
+pub const STEPS_PER_BAR: usize = 16;
+/// A new or empty pattern's own length.
+pub const DEFAULT_PATTERN_LENGTH: u8 = 16;
+/// Auto-Advance bars per pattern.
+pub const DEFAULT_BARS: u8 = 4;
+pub const MAX_BARS: u8 = 64;
+/// Longest row name, in characters.
+pub const MAX_NAME_CHARS: usize = 32;
+/// Stored for "no accent note".
+const NO_ACCENT_NOTE: u8 = 255;
+
+/// Bitwig Drum Machine pads, starting at C1 (36).
+pub const DEFAULT_NOTES: [u8; NUM_ROWS] = [
+    36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
+];
+
+/// Default row names.
+pub const DEFAULT_NAMES: [&str; NUM_ROWS] = [
+    "Kick",
+    "Snare",
+    "HH Closed",
+    "HH Open",
+    "Pad 5",
+    "Pad 6",
+    "Pad 7",
+    "Pad 8",
+    "Pad 9",
+    "Pad 10",
+    "Pad 11",
+    "Pad 12",
+    "Pad 13",
+    "Pad 14",
+    "Pad 15",
+    "Pad 16",
+];
+
+/// Pattern A of a new instance. Bit `n` = step `n`. One bar (steps 0–15); with A's default
+/// length of 16 it repeats every bar.
+pub const DEFAULT_STEPS: [u32; NUM_ROWS] = [
+    0x1111, // Kick: 0, 4, 8, 12
+    0x1010, // Snare: 4, 12
+    0x5555, // HH Closed: every even step
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // HH Open, Pad 5–16
+];
+
+/// Set or clear bit `index` of an atomic bit mask, lock-free.
+macro_rules! set_bit {
+    ($bits:expr, $index:expr, $on:expr) => {{
+        let mask = 1 << $index;
+        if $on {
+            $bits.fetch_or(mask, Ordering::Relaxed);
+        } else {
+            $bits.fetch_and(!mask, Ordering::Relaxed);
+        }
+    }};
+}
+
+/// One of the patterns A–H.
+pub struct Slot {
+    steps: [AtomicU32; NUM_ROWS],
+    /// 2 bits per step (bits `2n..2n+2` = step `n`): stored 0–3 = 1–4 hits.
+    ratchets: [AtomicU64; NUM_ROWS],
+    /// Bit `n` = step `n` is accented (applies to every row playing on that step).
+    accent: AtomicU32,
+    /// Per row: bit `n` = step `n` is accented on this row only. Only where the step is on.
+    row_accents: [AtomicU32; NUM_ROWS],
+    /// Velocity per step, 1–127, or 0 = follow the global Velocity Normal.
+    velocities: [[AtomicU8; NUM_STEPS]; NUM_ROWS],
+    /// Own length in steps, 1–32.
+    length: AtomicU8,
+    /// Per row: own length in steps, 1–32, or 0 = follow the pattern's length.
+    row_lengths: [AtomicU8; NUM_ROWS],
+    /// Own Rate: 0 = follow the Rate parameter, 1–6 = Rate value 0–5.
+    rate: AtomicU8,
+    /// Auto-Advance: bars before the next pattern in the chain, 1–64.
+    bars: AtomicU8,
+    in_chain: AtomicBool,
+}
+
+impl Slot {
+    fn new(state: &SlotState) -> Self {
+        let slot = Self {
+            steps: Default::default(),
+            ratchets: Default::default(),
+            accent: AtomicU32::new(0),
+            row_accents: Default::default(),
+            velocities: Default::default(),
+            length: AtomicU8::new(DEFAULT_PATTERN_LENGTH),
+            row_lengths: Default::default(),
+            rate: AtomicU8::new(0),
+            bars: AtomicU8::new(DEFAULT_BARS),
+            in_chain: AtomicBool::new(false),
+        };
+        slot.set(state);
+        slot
+    }
+
+    /// Is `step` (0..32) on in `row`?
+    pub fn is_on(&self, row: usize, step: usize) -> bool {
+        self.steps[row].load(Ordering::Relaxed) & (1 << step) != 0
+    }
+
+    pub fn row_steps(&self, row: usize) -> u32 {
+        self.steps[row].load(Ordering::Relaxed)
+    }
+
+    /// The row's steps; a step that goes off loses its row accent.
+    pub fn set_row_steps(&self, row: usize, bits: u32) {
+        self.steps[row].store(bits, Ordering::Relaxed);
+        self.row_accents[row].fetch_and(bits, Ordering::Relaxed);
+    }
+
+    /// A step that goes off loses its row accent.
+    pub fn set_step(&self, row: usize, step: usize, on: bool) {
+        set_bit!(self.steps[row], step, on);
+        if !on {
+            set_bit!(self.row_accents[row], step, false);
+        }
+    }
+
+    /// Is `step` accented on `row` alone (its row accent)?
+    pub fn is_row_accent(&self, row: usize, step: usize) -> bool {
+        self.row_accents[row].load(Ordering::Relaxed) & (1 << step) != 0
+    }
+
+    /// Row accent on (the step goes on with it) or off (the step stays as it is).
+    pub fn set_row_accent(&self, row: usize, step: usize, on: bool) {
+        if on {
+            set_bit!(self.steps[row], step, true);
+        }
+        set_bit!(self.row_accents[row], step, on);
+    }
+
+    pub fn row_accents(&self, row: usize) -> u32 {
+        self.row_accents[row].load(Ordering::Relaxed)
+    }
+
+    /// No step on in any row (accents alone play nothing).
+    pub fn is_empty(&self) -> bool {
+        (0..NUM_ROWS).all(|row| self.row_steps(row) == 0)
+    }
+
+    /// Number of hits (1–4) on `step` in `row`.
+    pub fn ratchet(&self, row: usize, step: usize) -> u8 {
+        ((self.ratchets[row].load(Ordering::Relaxed) >> (2 * step)) & 0b11) as u8 + 1
+    }
+
+    pub fn set_ratchet(&self, row: usize, step: usize, hits: u8) {
+        let stored = (hits.clamp(1, MAX_RATCHET) - 1) as u64;
+        let shift = 2 * step;
+        // Lock-free read-modify-write of just this step's two bits.
+        let _ = self.ratchets[row].try_update(Ordering::Relaxed, Ordering::Relaxed, |bits| {
+            Some((bits & !(0b11 << shift)) | (stored << shift))
+        });
+    }
+
+    /// 1 → 2 → 3 → 4 → 1.
+    pub fn cycle_ratchet(&self, row: usize, step: usize) {
+        let hits = self.ratchet(row, step);
+        self.set_ratchet(row, step, hits % MAX_RATCHET + 1);
+    }
+
+    pub fn is_accent(&self, step: usize) -> bool {
+        self.accent.load(Ordering::Relaxed) & (1 << step) != 0
+    }
+
+    pub fn set_accent(&self, step: usize, on: bool) {
+        set_bit!(self.accent, step, on);
+    }
+
+    /// Velocity of `step` in `row`: 1–127, or 0 = follow the global Velocity Normal.
+    pub fn step_velocity(&self, row: usize, step: usize) -> u8 {
+        self.velocities[row][step].load(Ordering::Relaxed)
+    }
+
+    pub fn set_step_velocity(&self, row: usize, step: usize, velocity: u8) {
+        self.velocities[row][step].store(velocity.min(127), Ordering::Relaxed);
+    }
+
+    /// Own length in steps, 1–32 (before the Length cap).
+    pub fn length(&self) -> usize {
+        (self.length.load(Ordering::Relaxed) as usize).clamp(1, NUM_STEPS)
+    }
+
+    pub fn set_length(&self, length: usize) {
+        self.length
+            .store(length.clamp(1, NUM_STEPS) as u8, Ordering::Relaxed);
+    }
+
+    /// `row`'s own length setting: 1–32, or 0 = follow the pattern's length.
+    pub fn row_length(&self, row: usize) -> usize {
+        (self.row_lengths[row].load(Ordering::Relaxed) as usize).min(NUM_STEPS)
+    }
+
+    /// 1–32, or 0 = follow the pattern's length.
+    pub fn set_row_length(&self, row: usize, length: usize) {
+        self.row_lengths[row].store(length.min(NUM_STEPS) as u8, Ordering::Relaxed);
+    }
+
+    /// The length `row` plays: its own length (or the pattern's), capped by `cap` (the Length
+    /// parameter), 1–32.
+    pub fn played_row_length(&self, row: usize, cap: usize) -> usize {
+        let own = match self.row_length(row) {
+            0 => self.length(),
+            length => length,
+        };
+        own.min(cap).clamp(1, NUM_STEPS)
+    }
+
+    /// The length the pattern plays (and the accent lane with it): its own, capped by `cap`.
+    pub fn played_length(&self, cap: usize) -> usize {
+        self.length().min(cap).clamp(1, NUM_STEPS)
+    }
+
+    /// The pattern's own Rate (an index into [`crate::rate`]'s values), or None to follow the
+    /// Rate parameter.
+    pub fn rate(&self) -> Option<i32> {
+        match self.rate.load(Ordering::Relaxed) {
+            0 => None,
+            r => Some((r as i32 - 1).min(crate::rate::RATES as i32 - 1)),
+        }
+    }
+
+    pub fn set_rate(&self, rate: Option<i32>) {
+        let stored = rate.map_or(0, |r| r.clamp(0, crate::rate::RATES as i32 - 1) as u8 + 1);
+        self.rate.store(stored, Ordering::Relaxed);
+    }
+
+    /// The Rate this pattern plays at, given the Rate parameter's value.
+    pub fn effective_rate(&self, parameter: i32) -> i32 {
+        self.rate().unwrap_or(parameter)
+    }
+
+    /// Auto-Advance bars, 1–64.
+    pub fn bars(&self) -> usize {
+        (self.bars.load(Ordering::Relaxed) as usize).clamp(1, MAX_BARS as usize)
+    }
+
+    pub fn set_bars(&self, bars: usize) {
+        self.bars
+            .store(bars.clamp(1, MAX_BARS as usize) as u8, Ordering::Relaxed);
+    }
+
+    pub fn in_chain(&self) -> bool {
+        self.in_chain.load(Ordering::Relaxed)
+    }
+
+    pub fn set_in_chain(&self, on: bool) {
+        self.in_chain.store(on, Ordering::Relaxed);
+    }
+
+    /// Everything, for saving and copying.
+    pub fn snapshot(&self) -> SlotState {
+        SlotState {
+            steps: std::array::from_fn(|row| self.row_steps(row)),
+            accent: self.accent.load(Ordering::Relaxed),
+            row_accents: std::array::from_fn(|row| self.row_accents(row)),
+            ratchets: std::array::from_fn(|row| self.ratchets[row].load(Ordering::Relaxed)),
+            velocities: std::array::from_fn(|row| {
+                std::array::from_fn(|step| self.step_velocity(row, step))
+            }),
+            length: self.length() as u8,
+            row_lengths: std::array::from_fn(|row| self.row_length(row) as u8),
+            rate: self.rate.load(Ordering::Relaxed),
+            bars: self.bars() as u8,
+            in_chain: self.in_chain(),
+        }
+    }
+
+    /// Everything, for loading.
+    pub fn set(&self, state: &SlotState) {
+        self.set_content(state);
+        self.set_bars(state.bars as usize);
+        self.set_in_chain(state.in_chain);
+    }
+
+    /// Steps, accent, ratchets, velocities, length, row lengths and Rate; not the Auto-Advance
+    /// settings. Paste.
+    pub fn set_content(&self, state: &SlotState) {
+        self.set_hits(state);
+        self.accent.store(state.accent, Ordering::Relaxed);
+        self.rate
+            .store(state.rate.min(crate::rate::RATES as u8), Ordering::Relaxed);
+    }
+
+    /// Steps, row accents, ratchets, velocities, length and row lengths; not the accent lane,
+    /// Rate or Auto-Advance.
+    /// MIDI import (which sets every row length to 0) and its undo.
+    pub fn set_hits(&self, state: &SlotState) {
+        for row in 0..NUM_ROWS {
+            self.steps[row].store(state.steps[row], Ordering::Relaxed);
+            self.row_accents[row]
+                .store(state.row_accents[row] & state.steps[row], Ordering::Relaxed);
+            self.ratchets[row].store(state.ratchets[row], Ordering::Relaxed);
+            for (step, &velocity) in state.velocities[row].iter().enumerate() {
+                self.set_step_velocity(row, step, velocity);
+            }
+            self.set_row_length(row, state.row_lengths[row] as usize);
+        }
+        self.set_length(state.length as usize);
+    }
+
+    /// Empty: no steps, accents, ratchets or velocities. Length, row lengths, Rate and
+    /// Auto-Advance stay.
+    pub fn clear(&self) {
+        self.set_content(&SlotState {
+            length: self.length() as u8,
+            row_lengths: std::array::from_fn(|row| self.row_length(row) as u8),
+            rate: self.rate.load(Ordering::Relaxed),
+            ..SlotState::empty()
+        });
+    }
+}
+
+pub struct Pattern {
+    slots: [Slot; NUM_PATTERNS],
+    notes: [AtomicU8; NUM_ROWS],
+    /// Bit `n` = row `n` is muted.
+    mute: AtomicU16,
+    /// Bit `n` = row `n` is soloed.
+    solo: AtomicU16,
+    /// Row names, GUI only. Never touched by the audio thread.
+    names: RwLock<[String; NUM_ROWS]>,
+    /// Per row: the note played on accent steps, or [`NO_ACCENT_NOTE`].
+    accent_notes: [AtomicU8; NUM_ROWS],
+    /// Bit `n`: row `n` has no name, so it is a blank row and plays nothing. Kept in step with
+    /// `names` (which the audio thread can't read).
+    blank: AtomicU16,
+    /// Bit `n`: Chaos may add ghost notes on row `n`. Rows whose name is a snare or hi-hat
+    /// (by [`Family`], like the colour strips), or rows 2–3 if no name is. Kept in step with
+    /// `names`.
+    ghost_rows: AtomicU16,
+    /// The pattern playing. Written by the audio thread at a bar start (or by the GUI while the
+    /// transport is stopped), read by the GUI.
+    playing: AtomicU8,
+    /// A pattern the GUI wants next, or -1. The audio thread takes it at the next bar start.
+    queued: AtomicI8,
+    auto_advance: AtomicBool,
+    /// GUI only: the shown pattern follows the playing one.
+    follow: AtomicBool,
+    /// MIDI pattern control settings (see [`crate::midi_control`]).
+    midi_control: AtomicBool,
+    midi_latch: AtomicBool,
+    midi_quantize: AtomicU8,
+    midi_base_note: AtomicU8,
+    midi_thru: AtomicBool,
+    /// Set by the audio thread: MIDI control in Gate mode with no note held, nothing plays.
+    /// Not saved.
+    silent: AtomicBool,
+}
+
+/// Note name with Bitwig's octave numbering: 36 = "C1", 60 = "C3", 0 = "C-2", 127 = "G8".
+pub fn note_name(note: u8) -> String {
+    const NAMES: [&str; 12] = [
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+    ];
+    let octave = (note / 12) as i32 - 2;
+    format!("{}{}", NAMES[(note % 12) as usize], octave)
+}
+
+/// Ghost-note rows when no row is named as a snare or hi-hat: rows 2 and 3 (Snare and HH Closed
+/// by default).
+const FALLBACK_GHOST_ROWS: u16 = 0b110;
+
+/// Default names as owned strings.
+pub fn default_names() -> [String; NUM_ROWS] {
+    DEFAULT_NAMES.map(String::from)
+}
+
+/// Trim to [`MAX_NAME_CHARS`] characters (not bytes, so multi-byte letters like å stay whole).
+pub fn clamp_name(name: &str) -> String {
+    name.chars().take(MAX_NAME_CHARS).collect()
+}
+
+impl Default for Pattern {
+    fn default() -> Self {
+        let state = PatternState::default();
+        let pattern = Self {
+            slots: std::array::from_fn(|p| Slot::new(&state.patterns[p])),
+            notes: DEFAULT_NOTES.map(AtomicU8::new),
+            mute: AtomicU16::new(0),
+            solo: AtomicU16::new(0),
+            names: RwLock::new(default_names()),
+            blank: AtomicU16::new(0),
+            ghost_rows: AtomicU16::new(FALLBACK_GHOST_ROWS),
+            accent_notes: std::array::from_fn(|_| AtomicU8::new(NO_ACCENT_NOTE)),
+            playing: AtomicU8::new(0),
+            queued: AtomicI8::new(-1),
+            auto_advance: AtomicBool::new(false),
+            follow: AtomicBool::new(false),
+            midi_control: AtomicBool::new(false),
+            midi_latch: AtomicBool::new(false),
+            midi_quantize: AtomicU8::new(Quantize::Bar.to_u8()),
+            midi_base_note: AtomicU8::new(0),
+            midi_thru: AtomicBool::new(true),
+            silent: AtomicBool::new(false),
+        };
+        pattern.set(state);
+        pattern
+    }
+}
+
+impl Pattern {
+    /// Pattern `p` (0–7 = A–H).
+    pub fn slot(&self, p: usize) -> &Slot {
+        &self.slots[p]
+    }
+
+    /// Row name. GUI thread only (takes a lock).
+    pub fn name(&self, row: usize) -> String {
+        self.names
+            .read()
+            .map_or_else(|_| DEFAULT_NAMES[row].to_owned(), |n| n[row].clone())
+    }
+
+    /// Set a row name, trimmed to [`MAX_NAME_CHARS`]. GUI thread only (takes a lock).
+    pub fn set_name(&self, row: usize, name: &str) {
+        if let Ok(mut names) = self.names.write() {
+            names[row] = clamp_name(name);
+            self.update_name_masks(&names);
+        }
+    }
+
+    /// Recompute what the audio thread knows from the names: blank rows and ghost-note rows.
+    fn update_name_masks(&self, names: &[String; NUM_ROWS]) {
+        let mask = |keep: &dyn Fn(&str) -> bool| {
+            (0..NUM_ROWS)
+                .filter(|&row| keep(&names[row]))
+                .fold(0u16, |mask, row| mask | 1 << row)
+        };
+        self.blank
+            .store(mask(&|name| name.trim().is_empty()), Ordering::Relaxed);
+        let ghosts = mask(&|name| matches!(Family::of(name), Family::Snare | Family::HiHat));
+        let ghosts = if ghosts == 0 {
+            FALLBACK_GHOST_ROWS
+        } else {
+            ghosts
+        };
+        self.ghost_rows.store(ghosts, Ordering::Relaxed);
+    }
+
+    /// Chaos may add ghost notes on this row: a snare or hi-hat by name (see `ghost_rows`).
+    pub fn is_ghost_row(&self, row: usize) -> bool {
+        self.ghost_rows.load(Ordering::Relaxed) & (1 << row) != 0
+    }
+
+    /// A row without a name: blank, plays nothing, shown as "–".
+    pub fn is_blank(&self, row: usize) -> bool {
+        self.blank.load(Ordering::Relaxed) & (1 << row) != 0
+    }
+
+    pub fn mute_mask(&self) -> u16 {
+        self.mute.load(Ordering::Relaxed)
+    }
+
+    pub fn solo_mask(&self) -> u16 {
+        self.solo.load(Ordering::Relaxed)
+    }
+
+    pub fn set_masks(&self, mute: u16, solo: u16) {
+        self.mute.store(mute, Ordering::Relaxed);
+        self.solo.store(solo, Ordering::Relaxed);
+    }
+
+    /// All row names. GUI thread only.
+    pub fn names(&self) -> [String; NUM_ROWS] {
+        self.names
+            .read()
+            .map_or_else(|_| default_names(), |n| n.clone())
+    }
+
+    /// Replace every row's note and name (MIDI import and its undo). GUI thread only.
+    pub fn set_rows(&self, notes: &[u8; NUM_ROWS], names: &[String; NUM_ROWS]) {
+        for (row, &note) in notes.iter().enumerate() {
+            self.set_note(row, note);
+        }
+        if let Ok(mut current) = self.names.write() {
+            *current = names.clone().map(|name| clamp_name(&name));
+            self.update_name_masks(&current);
+        }
+    }
+
+    pub fn note(&self, row: usize) -> u8 {
+        self.notes[row].load(Ordering::Relaxed)
+    }
+
+    pub fn set_note(&self, row: usize, note: u8) {
+        self.notes[row].store(note.min(127), Ordering::Relaxed);
+    }
+
+    pub fn notes(&self) -> [u8; NUM_ROWS] {
+        std::array::from_fn(|row| self.note(row))
+    }
+
+    /// The note `row` plays on accent steps instead of its own, if any.
+    pub fn accent_note(&self, row: usize) -> Option<u8> {
+        let note = self.accent_notes[row].load(Ordering::Relaxed);
+        (note <= 127).then_some(note)
+    }
+
+    pub fn set_accent_note(&self, row: usize, note: Option<u8>) {
+        self.accent_notes[row].store(
+            note.map_or(NO_ACCENT_NOTE, |n| n.min(127)),
+            Ordering::Relaxed,
+        );
+    }
+
+    pub fn accent_notes(&self) -> [Option<u8>; NUM_ROWS] {
+        std::array::from_fn(|row| self.accent_note(row))
+    }
+
+    pub fn set_accent_notes(&self, notes: &[Option<u8>; NUM_ROWS]) {
+        for (row, &note) in notes.iter().enumerate() {
+            self.set_accent_note(row, note);
+        }
+    }
+
+    pub fn is_muted(&self, row: usize) -> bool {
+        self.mute.load(Ordering::Relaxed) & (1 << row) != 0
+    }
+
+    pub fn set_muted(&self, row: usize, on: bool) {
+        set_bit!(self.mute, row, on);
+    }
+
+    pub fn is_soloed(&self, row: usize) -> bool {
+        self.solo.load(Ordering::Relaxed) & (1 << row) != 0
+    }
+
+    pub fn set_soloed(&self, row: usize, on: bool) {
+        set_bit!(self.solo, row, on);
+    }
+
+    /// Should `row` play? Never a blank row. If any row is soloed only soloed rows play,
+    /// otherwise unmuted rows do.
+    pub fn is_audible(&self, row: usize) -> bool {
+        if self.is_blank(row) {
+            return false;
+        }
+        let solo = self.solo.load(Ordering::Relaxed);
+        if solo != 0 {
+            solo & (1 << row) != 0
+        } else {
+            !self.is_muted(row)
+        }
+    }
+
+    /// The pattern playing (or that will play when the transport starts).
+    pub fn playing(&self) -> usize {
+        (self.playing.load(Ordering::Relaxed) as usize).min(NUM_PATTERNS - 1)
+    }
+
+    pub fn set_playing(&self, p: usize) {
+        self.playing
+            .store(p.min(NUM_PATTERNS - 1) as u8, Ordering::Relaxed);
+    }
+
+    /// The pattern waiting for the next bar start, if any.
+    pub fn queued(&self) -> Option<usize> {
+        let q = self.queued.load(Ordering::Relaxed);
+        (0..NUM_PATTERNS as i8).contains(&q).then_some(q as usize)
+    }
+
+    /// Ask for `p` at the next bar start (None: cancel).
+    pub fn queue(&self, p: Option<usize>) {
+        self.queued
+            .store(p.map_or(-1, |p| p as i8), Ordering::Relaxed);
+    }
+
+    /// Audio thread: take the queued pattern, if any.
+    pub fn take_queued(&self) -> Option<usize> {
+        let q = self.queued.swap(-1, Ordering::Relaxed);
+        (0..NUM_PATTERNS as i8).contains(&q).then_some(q as usize)
+    }
+
+    pub fn auto_advance(&self) -> bool {
+        self.auto_advance.load(Ordering::Relaxed)
+    }
+
+    pub fn set_auto_advance(&self, on: bool) {
+        self.auto_advance.store(on, Ordering::Relaxed);
+    }
+
+    pub fn follow(&self) -> bool {
+        self.follow.load(Ordering::Relaxed)
+    }
+
+    pub fn set_follow(&self, on: bool) {
+        self.follow.store(on, Ordering::Relaxed);
+    }
+
+    pub fn midi_control(&self) -> bool {
+        self.midi_control.load(Ordering::Relaxed)
+    }
+
+    pub fn set_midi_control(&self, on: bool) {
+        self.midi_control.store(on, Ordering::Relaxed);
+    }
+
+    /// Latch (true) or Gate (false).
+    pub fn midi_latch(&self) -> bool {
+        self.midi_latch.load(Ordering::Relaxed)
+    }
+
+    pub fn set_midi_latch(&self, on: bool) {
+        self.midi_latch.store(on, Ordering::Relaxed);
+    }
+
+    pub fn midi_quantize(&self) -> Quantize {
+        Quantize::from_u8(self.midi_quantize.load(Ordering::Relaxed))
+    }
+
+    pub fn set_midi_quantize(&self, quantize: Quantize) {
+        self.midi_quantize
+            .store(quantize.to_u8(), Ordering::Relaxed);
+    }
+
+    /// The control note for pattern A; B–H follow.
+    pub fn midi_base_note(&self) -> u8 {
+        self.midi_base_note
+            .load(Ordering::Relaxed)
+            .min(MAX_BASE_NOTE)
+    }
+
+    pub fn set_midi_base_note(&self, note: u8) {
+        self.midi_base_note
+            .store(note.min(MAX_BASE_NOTE), Ordering::Relaxed);
+    }
+
+    pub fn midi_thru(&self) -> bool {
+        self.midi_thru.load(Ordering::Relaxed)
+    }
+
+    pub fn set_midi_thru(&self, on: bool) {
+        self.midi_thru.store(on, Ordering::Relaxed);
+    }
+
+    /// MIDI control is silencing the pattern (Gate, no note held).
+    pub fn is_silent(&self) -> bool {
+        self.silent.load(Ordering::Relaxed)
+    }
+
+    pub fn set_silent(&self, silent: bool) {
+        self.silent.store(silent, Ordering::Relaxed);
+    }
+
+    /// Auto-Advance: the pattern playing in `bar` (counted from the song start, 0-based) and
+    /// the bar it started in. The chain is the patterns marked "In chain" in order A → H,
+    /// each for its number of bars, repeated from the song start. None if no pattern is in the
+    /// chain. Allocation-free, so the audio thread can call it.
+    pub fn chain_at(&self, bar: i64) -> Option<(usize, i64)> {
+        let total: i64 = self
+            .slots
+            .iter()
+            .filter(|slot| slot.in_chain())
+            .map(|slot| slot.bars() as i64)
+            .sum();
+        if total == 0 {
+            return None;
+        }
+        let mut pos = bar.rem_euclid(total);
+        for (p, slot) in self.slots.iter().enumerate() {
+            if !slot.in_chain() {
+                continue;
+            }
+            let bars = slot.bars() as i64;
+            if pos < bars {
+                return Some((p, bar - pos));
+            }
+            pos -= bars;
+        }
+        None
+    }
+
+    pub fn snapshot(&self) -> PatternState {
+        PatternState {
+            version: crate::state::STATE_VERSION,
+            notes: self.notes(),
+            accent_notes: self.accent_notes(),
+            mute: self.mute.load(Ordering::Relaxed),
+            solo: self.solo.load(Ordering::Relaxed),
+            names: self.names(),
+            patterns: std::array::from_fn(|p| self.slots[p].snapshot()),
+            playing: self.playing() as u8,
+            auto_advance: self.auto_advance(),
+            follow: self.follow(),
+            midi_control: self.midi_control(),
+            midi_latch: self.midi_latch(),
+            midi_quantize: self.midi_quantize(),
+            midi_base_note: self.midi_base_note(),
+            midi_thru: self.midi_thru(),
+        }
+    }
+}
+
+impl<'a> PersistentField<'a, PatternState> for Pattern {
+    fn set(&self, new_value: PatternState) {
+        for (slot, state) in self.slots.iter().zip(&new_value.patterns) {
+            slot.set(state);
+        }
+        self.set_rows(&new_value.notes, &new_value.names);
+        self.set_accent_notes(&new_value.accent_notes);
+        self.mute.store(new_value.mute, Ordering::Relaxed);
+        self.solo.store(new_value.solo, Ordering::Relaxed);
+        self.set_playing(new_value.playing as usize);
+        self.queue(None);
+        self.set_auto_advance(new_value.auto_advance);
+        self.set_follow(new_value.follow);
+        self.set_midi_control(new_value.midi_control);
+        self.set_midi_latch(new_value.midi_latch);
+        self.set_midi_quantize(new_value.midi_quantize);
+        self.set_midi_base_note(new_value.midi_base_note);
+        self.set_midi_thru(new_value.midi_thru);
+    }
+
+    fn map<F, R>(&self, f: F) -> R
+    where
+        F: Fn(&PatternState) -> R,
+    {
+        f(&self.snapshot())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load_into(pattern: &Pattern, json: &str) {
+        pattern.set(serde_json::from_str(json).expect("old state should deserialize"));
+    }
+
+    fn load(json: &str) -> Pattern {
+        let pattern = Pattern::default();
+        load_into(&pattern, json);
+        pattern
+    }
+
+    #[test]
+    fn state_without_ratchets_loads_with_one_hit_everywhere() {
+        // Loading over a pattern that already has ratchets must reset them to one hit.
+        let pattern = Pattern::default();
+        pattern.slot(0).set_ratchet(0, 3, 4);
+        pattern.slot(2).set_ratchet(0, 3, 4);
+        load_into(
+            &pattern,
+            r#"{"steps":[4369,4112,21845,0,0,0,0,0],"notes":[36,37,38,39,40,41,42,43],
+                "accent":1,"mute":0,"solo":0}"#,
+        );
+        for p in 0..NUM_PATTERNS {
+            for row in 0..NUM_ROWS {
+                for step in 0..NUM_STEPS {
+                    assert_eq!(pattern.slot(p).ratchet(row, step), 1);
+                }
+            }
+        }
+        assert!(pattern.slot(0).is_on(0, 4));
+        assert!(pattern.slot(0).is_accent(0));
+        assert!(pattern.slot(2).is_empty());
+    }
+
+    #[test]
+    fn oldest_state_without_accent_mute_solo_loads() {
+        let pattern = load(r#"{"steps":[4369,0,0,0,0,0,0,0],"notes":[36,38,37,39,42,46,45,50]}"#);
+        assert_eq!(pattern.note(1), 38);
+        assert_eq!(pattern.slot(0).ratchet(0, 0), 1);
+        assert!(!pattern.slot(0).is_accent(0));
+    }
+
+    #[test]
+    fn row_accents_go_with_their_steps_and_copy_paste() {
+        let pattern = Pattern::default();
+        let a = pattern.slot(0);
+        a.clear();
+        a.set_row_accent(3, 7, true);
+        assert!(a.is_on(3, 7) && a.is_row_accent(3, 7));
+        let b = pattern.slot(1);
+        b.set_content(&a.snapshot());
+        assert!(b.is_row_accent(3, 7));
+        a.set_step(3, 7, false);
+        assert!(!a.is_row_accent(3, 7));
+        b.set_row_steps(3, 0);
+        assert!(!b.is_row_accent(3, 7));
+        b.set_content(&a.snapshot());
+        assert_eq!(b.row_accents(3), 0);
+    }
+
+    #[test]
+    fn a_patterns_rate_follows_copy_paste_and_clear_but_not_import() {
+        let pattern = Pattern::default();
+        let a = pattern.slot(0);
+        assert_eq!(a.rate(), None);
+        assert_eq!(a.effective_rate(1), 1);
+        a.set_rate(Some(3));
+        assert_eq!((a.rate(), a.effective_rate(1)), (Some(3), 3));
+        a.set_rate(Some(9));
+        assert_eq!(a.rate(), Some(5)); // clamped to 3×
+        a.set_rate(Some(0));
+
+        // Copy / Paste.
+        let b = pattern.slot(1);
+        b.set_content(&a.snapshot());
+        assert_eq!(b.rate(), Some(0));
+        // Clear keeps it.
+        a.clear();
+        assert_eq!(a.rate(), Some(0));
+        // Import (and its undo) leaves it alone.
+        a.set_hits(&SlotState::empty());
+        assert_eq!(a.rate(), Some(0));
+        // Follow again.
+        a.set_rate(None);
+        assert_eq!(a.snapshot().rate, 0);
+    }
+
+    #[test]
+    fn row_lengths_follow_copy_paste_import_and_clear() {
+        let pattern = Pattern::default();
+        let a = pattern.slot(0);
+        a.set_length(12);
+        a.set_row_length(2, 5);
+        a.set_row_length(3, 40); // clamped
+        assert_eq!(
+            (a.row_length(0), a.row_length(2), a.row_length(3)),
+            (0, 5, 32)
+        );
+        // Played: own length (or the pattern's), capped by Length.
+        assert_eq!(a.played_row_length(0, 32), 12);
+        assert_eq!(a.played_row_length(2, 32), 5);
+        assert_eq!(a.played_row_length(3, 32), 32);
+        assert_eq!(a.played_row_length(3, 16), 16);
+        assert_eq!(a.played_row_length(2, 4), 4);
+        assert_eq!(a.played_length(32), 12);
+
+        // Copy / Paste.
+        let b = pattern.slot(1);
+        b.set_content(&a.snapshot());
+        assert_eq!((b.row_length(2), b.row_length(3)), (5, 32));
+        // Clear keeps them, like the length.
+        a.clear();
+        assert_eq!(a.row_length(2), 5);
+        // Import writes 0 (follow) everywhere.
+        a.set_hits(&SlotState::empty());
+        assert!((0..NUM_ROWS).all(|row| a.row_length(row) == 0));
+    }
+
+    #[test]
+    fn set_hits_and_rows_leave_accent_mute_solo_and_undo_restores() {
+        let pattern = Pattern::default();
+        let slot = pattern.slot(1);
+        slot.set_accent(3, true);
+        pattern.set_muted(1, true);
+        pattern.set_soloed(2, true);
+        slot.set_ratchet(0, 4, 3);
+        slot.set_step_velocity(0, 4, 90);
+        slot.set_bars(7);
+        let before = pattern.snapshot();
+
+        let mut hits = SlotState::empty();
+        hits.steps[5] = 0b101;
+        hits.velocities[5][2] = 77;
+        hits.ratchets[5] = 0b11 << 4;
+        hits.length = 32;
+        let mut notes = DEFAULT_NOTES;
+        notes[5] = 60;
+        let mut names = default_names();
+        names[5] = "Ride".into();
+        slot.set_hits(&hits);
+        pattern.set_rows(&notes, &names);
+
+        assert!(slot.is_accent(3));
+        assert!(pattern.is_muted(1));
+        assert!(pattern.is_soloed(2));
+        assert_eq!(slot.bars(), 7);
+        assert_eq!(slot.row_steps(0), 0);
+        assert_eq!(slot.ratchet(0, 4), 1);
+        assert_eq!(slot.row_steps(5), 0b101);
+        assert_eq!(slot.length(), 32);
+        assert_eq!(pattern.note(5), 60);
+        assert_eq!(pattern.name(5), "Ride");
+        assert_eq!(slot.step_velocity(5, 2), 77);
+        assert_eq!(slot.ratchet(5, 2), 4);
+        // Other patterns untouched.
+        assert_eq!(pattern.slot(0).row_steps(0), DEFAULT_STEPS[0]);
+
+        slot.set_hits(&before.patterns[1]);
+        pattern.set_rows(&before.notes, &before.names);
+        assert_eq!(pattern.snapshot(), before);
+    }
+
+    #[test]
+    fn copy_paste_and_clear() {
+        let pattern = Pattern::default();
+        let a = pattern.slot(0);
+        a.set_accent(2, true);
+        a.set_length(12);
+        let copied = a.snapshot();
+        let c = pattern.slot(2);
+        c.set_bars(9);
+        c.set_content(&copied);
+        assert_eq!(c.row_steps(0), DEFAULT_STEPS[0]);
+        assert!(c.is_accent(2));
+        assert_eq!(c.length(), 12);
+        assert_eq!(c.bars(), 9); // Auto-Advance settings aren't pasted
+        assert!(!c.in_chain());
+        c.clear();
+        assert!(c.is_empty() && !c.is_accent(2));
+        assert_eq!(c.length(), 12);
+    }
+
+    #[test]
+    fn chain_follows_bars_and_skips_patterns_not_in_it() {
+        let pattern = Pattern::default();
+        // A (in chain by default) 2 bars, B not in chain, C 1 bar, E 3 bars: cycle of 6 bars.
+        pattern.slot(0).set_bars(2);
+        pattern.slot(2).set_in_chain(true);
+        pattern.slot(2).set_bars(1);
+        pattern.slot(4).set_in_chain(true);
+        pattern.slot(4).set_bars(3);
+        let at = |bar| pattern.chain_at(bar);
+        assert_eq!(at(0), Some((0, 0)));
+        assert_eq!(at(1), Some((0, 0)));
+        assert_eq!(at(2), Some((2, 2)));
+        assert_eq!(at(3), Some((4, 3)));
+        assert_eq!(at(5), Some((4, 3)));
+        assert_eq!(at(6), Some((0, 6)));
+        // Far into the song, and before it (count-in): same answer as counting from 0.
+        assert_eq!(at(6 * 100 + 4), Some((4, 603)));
+        assert_eq!(at(-1), Some((4, -3)));
+        for p in 0..NUM_PATTERNS {
+            pattern.slot(p).set_in_chain(false);
+        }
+        assert_eq!(at(3), None);
+    }
+
+    #[test]
+    fn queue_is_taken_once() {
+        let pattern = Pattern::default();
+        assert_eq!(pattern.take_queued(), None);
+        pattern.queue(Some(3));
+        assert_eq!(pattern.queued(), Some(3));
+        assert_eq!(pattern.take_queued(), Some(3));
+        assert_eq!(pattern.take_queued(), None);
+    }
+
+    #[test]
+    fn note_names_follow_bitwig() {
+        assert_eq!(note_name(36), "C1");
+        assert_eq!(note_name(39), "D#1");
+        assert_eq!(note_name(60), "C3");
+        assert_eq!(note_name(0), "C-2");
+        assert_eq!(note_name(11), "B-2");
+        assert_eq!(note_name(127), "G8");
+    }
+
+    #[test]
+    fn notes_clamp_and_round_trip() {
+        let pattern = Pattern::default();
+        pattern.set_note(3, 200);
+        assert_eq!(pattern.note(3), 127);
+        pattern.set_note(5, 0);
+        let json = pattern.map(|state| serde_json::to_string(state).unwrap());
+        let restored = load(&json);
+        assert_eq!(restored.note(3), 127);
+        assert_eq!(restored.note(5), 0);
+        assert_eq!(restored.note(0), DEFAULT_NOTES[0]);
+    }
+
+    #[test]
+    fn everything_round_trips() {
+        let pattern = Pattern::default();
+        for _ in 0..5 {
+            pattern.slot(6).cycle_ratchet(2, 15);
+        }
+        pattern.slot(6).set_length(5);
+        pattern.slot(6).set_bars(64);
+        pattern.slot(6).set_in_chain(true);
+        pattern.set_playing(6);
+        pattern.set_auto_advance(true);
+        pattern.set_follow(true);
+        pattern.set_midi_control(true);
+        pattern.set_midi_latch(true);
+        pattern.set_midi_quantize(Quantize::Step);
+        pattern.set_midi_base_note(60);
+        pattern.set_midi_thru(false);
+        let json = pattern.map(|state| serde_json::to_string(state).unwrap());
+        let restored = load(&json);
+        assert_eq!(restored.snapshot(), pattern.snapshot());
+        assert_eq!(restored.slot(6).ratchet(2, 15), 2);
+        assert_eq!(restored.playing(), 6);
+        assert!(restored.auto_advance() && restored.follow());
+        assert!(restored.midi_control() && restored.midi_latch() && !restored.midi_thru());
+        assert_eq!(restored.midi_quantize(), Quantize::Step);
+        assert_eq!(restored.midi_base_note(), 60);
+    }
+}
