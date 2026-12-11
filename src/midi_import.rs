@@ -11,6 +11,7 @@
 //! - 2–4 evenly spaced hits of one note within one step become a ratchet on that step.
 //! - Several hits on the same row and step merge: the loudest velocity and most hits win.
 
+use crate::export_tag::Tag;
 use crate::pattern::{note_name, DEFAULT_NAMES, DEFAULT_NOTES, MAX_RATCHET, NUM_ROWS, NUM_STEPS};
 use crate::state::SlotState;
 use midly::{MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
@@ -64,6 +65,8 @@ pub struct MidiFile {
     pub bars: usize,
     /// Time signatures in the file other than 4/4, as (numerator, denominator), in order.
     pub other_time_signatures: Vec<(u8, u16)>,
+    /// The label of a file exported by Drumany (see [`crate::export_tag`]).
+    pub tag: Option<Tag>,
 }
 
 /// Read every note-on in a standard MIDI file.
@@ -79,6 +82,7 @@ pub fn read(bytes: &[u8]) -> Result<MidiFile, String> {
 
     let mut hits = Vec::new();
     let mut other_time_signatures = Vec::new();
+    let mut texts = Vec::new();
     let mut end_tick: u64 = 0;
     for track in &smf.tracks {
         let mut tick: u64 = 0;
@@ -102,6 +106,9 @@ pub fn read(bytes: &[u8]) -> Result<MidiFile, String> {
                         other_time_signatures.push(signature);
                     }
                 }
+                TrackEventKind::Meta(MetaMessage::Text(text)) => {
+                    texts.push(String::from_utf8_lossy(text).into_owned());
+                }
                 _ => {}
             }
         }
@@ -114,9 +121,17 @@ pub fn read(bytes: &[u8]) -> Result<MidiFile, String> {
 
     // The bar of the last (quantized) hit, or the bar the tracks end in, whichever is later.
     // An end exactly on a bar line doesn't start a new bar.
-    let last_step = hits
-        .iter()
-        .map(|h| h.pos.round() as usize)
+    // (Quantized as the import does: a ratchet on the last step is on that step, not the next.)
+    let mut notes: Vec<u8> = hits.iter().map(|h| h.note).collect();
+    notes.sort_unstable();
+    notes.dedup();
+    let last_step = notes
+        .into_iter()
+        .flat_map(|note| {
+            let of_note: Vec<Hit> = hits.iter().copied().filter(|h| h.note == note).collect();
+            quantize(&of_note)
+        })
+        .map(|(step, ..)| step.max(0) as usize)
         .max()
         .unwrap_or(0);
     let end_step = (end_tick as f64 / ticks_per_step).round() as usize;
@@ -127,21 +142,139 @@ pub fn read(bytes: &[u8]) -> Result<MidiFile, String> {
         hits,
         bars,
         other_time_signatures,
+        tag: Tag::parse(&texts),
     })
 }
 
-/// The mode Auto picks, and why.
-pub fn guess_mode(hits: &[Hit]) -> (Mode, &'static str) {
-    let has = |note: u8| hits.iter().any(|hit| hit.note == note);
-    if has(36) && has(38) && has(42) {
-        (Mode::Gm, crate::i18n::t().guess_gm_notes)
-    } else if has(36) && has(37) && has(38) {
-        (Mode::Bitwig, crate::i18n::t().guess_bitwig_notes)
-    } else if hits.iter().all(|hit| (36..=51).contains(&hit.note)) {
-        (Mode::Bitwig, crate::i18n::t().guess_bitwig_range)
-    } else {
-        (Mode::Gm, crate::i18n::t().guess_outside_range)
+/// What Auto makes of a file: a mode, or none when the two layouts score about the same, and
+/// why.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Guess {
+    pub mode: Option<Mode>,
+    pub why: String,
+}
+
+/// How many points ahead a layout must be for Auto to choose it.
+const SURE: u32 = 2;
+
+/// Auto's guess, from how the notes are played: points for each layout, the reasons for the
+/// winner. Kick is 36 in both; what tells them apart is which notes are the snare and the
+/// hi-hat (Bitwig: 37 and 38, GM: 38 and 42), and notes only GM uses.
+pub fn guess_mode(hits: &[Hit]) -> Guess {
+    let t = crate::i18n::t();
+    let mut steps: BTreeMap<u8, Vec<i64>> = BTreeMap::new();
+    for hit in hits {
+        steps
+            .entry(hit.note)
+            .or_default()
+            .push(hit.pos.round() as i64);
     }
+    for list in steps.values_mut() {
+        list.sort_unstable();
+        list.dedup();
+    }
+    let counts: BTreeMap<u8, usize> = steps.iter().map(|(&n, s)| (n, s.len())).collect();
+    let count = |note: u8| counts.get(&note).copied().unwrap_or(0);
+    let empty = Vec::new();
+    let steps_of = |note: u8| steps.get(&note).unwrap_or(&empty);
+
+    // Nothing to choose: both layouts give the same rows (a kick alone, say).
+    let (bitwig, gm) = (bitwig_layout(&counts), gm_layout(&counts));
+    if bitwig.row_of == gm.row_of && bitwig.rows == gm.rows {
+        return Guess {
+            mode: Some(Mode::Bitwig),
+            why: t.why_same_rows.into(),
+        };
+    }
+
+    // (points, for GM, why)
+    let mut evidence: Vec<(u32, bool, String)> = Vec::new();
+    if on_backbeat(steps_of(37)) {
+        evidence.push((3, false, t.why_main_snare_37.into()));
+    } else if count(37) >= 4 {
+        evidence.push((1, false, t.why_often_37.into()));
+    }
+    if count(37) > 0 && count(39) > 0 {
+        evidence.push((1, false, t.why_37_39.into()));
+    }
+    if steady(steps_of(38)) {
+        evidence.push((2, false, (t.why_steady)(38)));
+    }
+    if on_backbeat(steps_of(38)) {
+        evidence.push((3, true, (t.why_backbeat)(38)));
+    }
+    if steady(steps_of(42)) {
+        evidence.push((2, true, (t.why_steady)(42)));
+    }
+    let list = |notes: Vec<u8>| {
+        notes
+            .iter()
+            .map(u8::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let outside: Vec<u8> = counts
+        .keys()
+        .copied()
+        .filter(|n| !(36..=51).contains(n))
+        .collect();
+    if !outside.is_empty() {
+        evidence.push((3, true, (t.why_outside)(&list(outside))));
+    }
+    let typical: Vec<u8> = [40, 49, 51].into_iter().filter(|&n| count(n) > 0).collect();
+    if !typical.is_empty() {
+        evidence.push((1, true, (t.why_typical_gm)(&list(typical))));
+    }
+
+    let points = |for_gm: bool| -> u32 {
+        evidence
+            .iter()
+            .filter(|(_, gm, _)| *gm == for_gm)
+            .map(|(points, ..)| points)
+            .sum()
+    };
+    let (for_bitwig, for_gm) = (points(false), points(true));
+    if for_bitwig.abs_diff(for_gm) < SURE {
+        return Guess {
+            mode: None,
+            why: t.guess_uncertain.into(),
+        };
+    }
+    let gm_wins = for_gm > for_bitwig;
+    let mut reasons: Vec<&(u32, bool, String)> = evidence
+        .iter()
+        .filter(|(_, gm, _)| *gm == gm_wins)
+        .collect();
+    reasons.sort_by_key(|(points, ..)| std::cmp::Reverse(*points));
+    Guess {
+        mode: Some(if gm_wins { Mode::Gm } else { Mode::Bitwig }),
+        why: reasons
+            .iter()
+            .take(2)
+            .map(|(.., why)| why.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}
+
+/// A snare's place: at least two hits, and at least half of them on beats 2 and 4.
+fn on_backbeat(steps: &[i64]) -> bool {
+    let on = steps
+        .iter()
+        .filter(|&&step| matches!(step.rem_euclid(STEPS_PER_BAR as i64), 4 | 12))
+        .count();
+    on >= 2 && on * 2 >= steps.len()
+}
+
+/// A hi-hat's way: at least 6 hits, three in four of them a 16th, an 8th or a quarter apart.
+fn steady(steps: &[i64]) -> bool {
+    if steps.len() < 6 {
+        return false;
+    }
+    let gaps: Vec<i64> = steps.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    [1, 2, 4]
+        .into_iter()
+        .any(|gap| gaps.iter().filter(|&&g| g == gap).count() * 4 >= gaps.len() * 3)
 }
 
 /// Which bars of the file to import.
@@ -225,6 +358,8 @@ pub struct Imported {
     pub hits_in_range: usize,
     /// Notes left out because there were more than 16 rows' worth.
     pub dropped: Vec<Dropped>,
+    /// From a Drumany export's label: every row's accent note.
+    pub accent_notes: Option<[Option<u8>; NUM_ROWS]>,
 }
 
 impl Imported {
@@ -268,9 +403,14 @@ type StepHit = (usize, u8, u8);
 /// [`guess_mode`] over the whole file, so the guess doesn't change with the range). The rows
 /// (notes and names) are shared, so they are laid out once over all the ranges together.
 pub fn build(file: &MidiFile, mode: Mode, ranges: &[BarRange]) -> Imported {
-    let mode = match mode {
-        Mode::Auto => guess_mode(&file.hits).0,
-        mode => mode,
+    // A Drumany export (with Auto): its own rows, no guessing.
+    let tag = file.tag.as_ref().filter(|_| mode == Mode::Auto);
+    let mode = match (mode, tag) {
+        (Mode::Auto, Some(tag)) if tag.gm => Mode::Gm,
+        (Mode::Auto, Some(_)) => Mode::Bitwig,
+        // (An uncertain guess: the panel waits for a choice; Bitwig keeps the notes as they are.)
+        (Mode::Auto, None) => guess_mode(&file.hits).mode.unwrap_or(Mode::Bitwig),
+        (mode, _) => mode,
     };
     let ranges: Vec<BarRange> = ranges.iter().map(|r| r.clamped(file.bars)).collect();
 
@@ -314,10 +454,13 @@ pub fn build(file: &MidiFile, mode: Mode, ranges: &[BarRange]) -> Imported {
         .collect();
 
     // Which row each file note goes to, and that row's note and name.
-    let layout = match mode {
-        Mode::Gm => gm_layout(&counts),
-        _ => bitwig_layout(&counts),
+    let mut layout = match (tag, mode) {
+        (Some(tag), _) => tag_layout(tag),
+        (None, Mode::Gm) => gm_layout(&counts),
+        (None, _) => bitwig_layout(&counts),
     };
+    // (The label names every row's note, played or not.)
+    layout.row_of.retain(|note, _| counts.contains_key(note));
 
     let mut row_notes = DEFAULT_NOTES;
     let mut names = DEFAULT_NAMES.map(String::from);
@@ -377,6 +520,7 @@ pub fn build(file: &MidiFile, mode: Mode, ranges: &[BarRange]) -> Imported {
 
     Imported {
         mode,
+        accent_notes: tag.map(|tag| std::array::from_fn(|row| tag.rows[row].accent)),
         ranges,
         notes: row_notes,
         names,
@@ -419,6 +563,34 @@ fn evenly_spaced(group: &[Hit]) -> bool {
     group
         .windows(2)
         .all(|pair| ((pair[1].pos - pair[0].pos) - spacing).abs() <= spacing * RATCHET_TOLERANCE)
+}
+
+/// A Drumany export's rows, as its label says: each row's note in the file (and, with the rows'
+/// own notes, its accent note) goes to that row. Every row gets its note and name back.
+fn tag_layout(tag: &Tag) -> Layout {
+    let mut row_of = BTreeMap::new();
+    // Blank rows (no name) play nothing, so they never take a note from a row that plays.
+    let playing = || {
+        tag.rows
+            .iter()
+            .enumerate()
+            .filter(|(_, tagged)| !tagged.name.trim().is_empty())
+    };
+    for (row, tagged) in playing() {
+        row_of.entry(tagged.file_note).or_insert(row);
+    }
+    if !tag.gm {
+        for (row, tagged) in playing() {
+            if let Some(accent) = tagged.accent {
+                row_of.entry(accent).or_insert(row);
+            }
+        }
+    }
+    Layout {
+        row_of,
+        rows: std::array::from_fn(|row| Some((tag.rows[row].note, tag.rows[row].name.clone()))),
+        dropped: Vec::new(),
+    }
 }
 
 struct Layout {
@@ -620,10 +792,131 @@ mod tests {
         ((rows.ratchets[row] >> (2 * step)) & 0b11) as u8 + 1
     }
 
+    /// Hits on these (note, steps) for `bars` bars.
+    fn beat(notes: &[(u8, &[usize])], bars: usize) -> Vec<Hit> {
+        let mut hits = Vec::new();
+        for bar in 0..bars {
+            for &(note, steps) in notes {
+                for &step in steps {
+                    hits.push(Hit {
+                        pos: (bar * STEPS_PER_BAR + step) as f64,
+                        note,
+                        velocity: 100,
+                    });
+                }
+            }
+        }
+        hits
+    }
+
+    const EIGHTHS: &[usize] = &[0, 2, 4, 6, 8, 10, 12, 14];
+
+    #[test]
+    fn a_ratchet_on_the_last_step_is_no_extra_bar() {
+        let mut bytes = Vec::new();
+        let ratchet = [(15.0, 36), (15.5, 36)];
+        test_file(&ratchet, 16.0).write_std(&mut bytes).unwrap();
+        assert_eq!(read(&bytes).unwrap().bars, 1);
+        // A single hit there is the next bar's downbeat, played early.
+        let mut bytes = Vec::new();
+        test_file(&[(15.6, 36)], 16.0)
+            .write_std(&mut bytes)
+            .unwrap();
+        assert_eq!(read(&bytes).unwrap().bars, 2);
+    }
+
+    /// A one-track file with these (step, note) hits, ending at step `end`.
+    fn test_file(hits: &[(f64, u8)], end: f64) -> Smf<'static> {
+        use midly::num::{u15, u28, u4, u7};
+        use midly::{Format, Header, TrackEvent};
+        let tick = |step: f64| (step * 24.0).round() as u32;
+        let mut now = 0;
+        let mut track = Vec::new();
+        for &(step, note) in hits {
+            track.push(TrackEvent {
+                delta: u28::new(tick(step) - now),
+                kind: TrackEventKind::Midi {
+                    channel: u4::new(9),
+                    message: MidiMessage::NoteOn {
+                        key: u7::new(note),
+                        vel: u7::new(100),
+                    },
+                },
+            });
+            now = tick(step);
+        }
+        track.push(TrackEvent {
+            delta: u28::new(tick(end) - now),
+            kind: TrackEventKind::Meta(MetaMessage::EndOfTrack),
+        });
+        Smf {
+            header: Header::new(Format::SingleTrack, Timing::Metrical(u15::new(96))),
+            tracks: vec![track],
+        }
+    }
+
+    #[test]
+    fn auto_hears_a_general_midi_beat() {
+        let hits = beat(
+            &[(36, &[0, 8, 10]), (38, &[4, 12]), (42, EIGHTHS), (49, &[0])],
+            2,
+        );
+        let guess = guess_mode(&hits);
+        assert_eq!(guess.mode, Some(Mode::Gm));
+        assert_eq!(
+            guess.why,
+            "38 on beats 2 and 4, as a snare, 42 played steadily, as a hi-hat"
+        );
+        // Notes only General MIDI uses are enough on their own.
+        let guess = guess_mode(&beat(&[(35, &[0, 8]), (37, &[4]), (57, &[0])], 1));
+        assert_eq!(guess.mode, Some(Mode::Gm));
+        assert_eq!(guess.why, "notes outside 36–51 (35, 57)");
+    }
+
+    #[test]
+    fn auto_hears_a_bitwig_beat() {
+        let hits = beat(
+            &[(36, &[0, 8]), (37, &[4, 12]), (38, EIGHTHS), (39, &[14])],
+            2,
+        );
+        let guess = guess_mode(&hits);
+        assert_eq!(guess.mode, Some(Mode::Bitwig));
+        assert_eq!(
+            guess.why,
+            "37 used as main snare, 38 played steadily, as a hi-hat"
+        );
+    }
+
+    #[test]
+    fn auto_says_when_it_cant_tell() {
+        // A few loose hits: nothing to go on.
+        let guess = guess_mode(&beat(&[(36, &[0]), (38, &[3]), (42, &[7, 10])], 1));
+        assert_eq!(guess.mode, None);
+        assert_eq!(guess.why, "Uncertain – choose Bitwig or General MIDI");
+        // Evidence both ways, about as strong: 37 played often (Bitwig), 49 (General MIDI).
+        let guess = guess_mode(&beat(&[(36, &[0]), (37, &[1, 5, 9, 13]), (49, &[0])], 1));
+        assert_eq!(guess.mode, None);
+        // A kick alone is the same either way.
+        let guess = guess_mode(&beat(&[(36, &[0, 8])], 1));
+        assert_eq!(guess.mode, Some(Mode::Bitwig));
+        assert_eq!(guess.why, "both layouts give the same rows");
+        // Building with Auto then keeps the notes as they are.
+        let file = MidiFile {
+            hits: beat(&[(36, &[0]), (38, &[3])], 1),
+            bars: 1,
+            other_time_signatures: Vec::new(),
+            tag: None,
+        };
+        assert_eq!(
+            build(&file, Mode::Auto, &[BarRange::default()]).mode,
+            Mode::Bitwig
+        );
+    }
+
     #[test]
     fn gm_file_is_guessed_and_mapped() {
         let file = read(GM).unwrap();
-        assert_eq!(guess_mode(&file.hits).0, Mode::Gm);
+        assert_eq!(guess_mode(&file.hits).mode, Some(Mode::Gm));
         let imported = build(&file, Mode::Auto, &[BarRange::default()]);
         assert_eq!(imported.mode, Mode::Gm);
         assert_eq!(imported.patterns[0].length, 16);
@@ -651,7 +944,7 @@ mod tests {
     #[test]
     fn bitwig_file_keeps_notes() {
         let file = read(BITWIG).unwrap();
-        assert_eq!(guess_mode(&file.hits).0, Mode::Bitwig);
+        assert_eq!(guess_mode(&file.hits).mode, Some(Mode::Bitwig));
         let imported = build(&file, Mode::Auto, &[BarRange::default()]);
         assert_eq!(imported.mode, Mode::Bitwig);
         assert_eq!(imported.patterns[0].length, 32);

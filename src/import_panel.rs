@@ -11,7 +11,7 @@ use crate::editor::{corner_radius, BACKGROUND, BUTTON_FONT_SIZE, FONT_SIZE, STEP
 use crate::export_panel::{ExportDialog, Outcome};
 use crate::i18n::t;
 use crate::kit::Rows;
-use crate::midi_import::{self, guess_mode, BarRange, Imported, MidiFile, Mode};
+use crate::midi_import::{self, guess_mode, BarRange, Guess, Imported, MidiFile, Mode};
 use crate::pattern::{NUM_PATTERNS, PATTERN_NAMES};
 use crate::widgets::{star_toggle, text_button, text_width, DIM_TEXT};
 use crate::DrumanyParams;
@@ -107,6 +107,7 @@ impl ImportUi {
                 .collect(),
             bars: 16,
             other_time_signatures: vec![(3, 4), (7, 8)],
+            tag: None,
         };
         self.distribute = distribute;
         self.undo = Some(Rows::of(pattern));
@@ -139,7 +140,7 @@ impl ImportUi {
         use crate::midi_import::Hit;
         let mut hits = Vec::new();
         for bar in 0..4 {
-            let at = |sixteenth: f64| (bar * 16) as f64 / 4.0 + sixteenth / 4.0;
+            let at = |sixteenth: f64| (bar * 16) as f64 + sixteenth;
             for (sixteenths, note, velocity) in [
                 (&[0.0, 6.0, 10.0][..], 36, 110),
                 (&[4.0, 12.0][..], 38, 115),
@@ -161,6 +162,7 @@ impl ImportUi {
             hits,
             bars: 4,
             other_time_signatures: Vec::new(),
+            tag: None,
         };
         self.browser = Some(Browser {
             dir: PathBuf::new(),
@@ -187,6 +189,43 @@ impl ImportUi {
                 preview: None,
             }),
         });
+    }
+
+    /// Tests: the open file as one Auto can't place (`tagged`: false) or a Drumany export.
+    #[cfg(test)]
+    pub fn open_file_for_test(&mut self, tagged: bool) {
+        use crate::midi_import::Hit;
+        let browser = self.browser.as_mut().expect("opened");
+        let selected = browser.selected.as_mut().expect("a file");
+        let hits = [(0.0, 36), (3.0, 38), (7.0, 42)]
+            .map(|(pos, note)| Hit {
+                pos,
+                note,
+                velocity: 100,
+            })
+            .to_vec();
+        let tag = tagged.then(|| crate::export_tag::Tag {
+            version: "0.1.0".into(),
+            gm: false,
+            rows: (0..crate::pattern::NUM_ROWS)
+                .map(|row| crate::export_tag::TagRow {
+                    note: 36 + row as u8,
+                    accent: None,
+                    file_note: 36 + row as u8,
+                    name: crate::pattern::DEFAULT_NAMES[row].into(),
+                })
+                .collect(),
+        });
+        selected.file = Ok(MidiFile {
+            hits,
+            bars: 1,
+            other_time_signatures: Vec::new(),
+            tag,
+        });
+        selected.range = BarRange::default();
+        selected.preview_for = None;
+        selected.preview = None;
+        self.mode = Mode::Auto;
     }
 
     /// Tests: the browser showing the favorites: one file that exists, one that is gone.
@@ -839,7 +878,12 @@ pub fn draw_panel(
                     text_at(ui, y, error.clone(), DIM_TEXT);
                 }
                 Ok(file) => {
-                    can_import = true;
+                    // Auto on a file without Drumany's label: the guess, which may be "can't
+                    // tell" (then nothing is imported until Bitwig or General MIDI is chosen).
+                    let guess =
+                        (mode == Mode::Auto && file.tag.is_none()).then(|| guess_mode(&file.hits));
+                    let uncertain = guess.as_ref().is_some_and(|guess| guess.mode.is_none());
+                    can_import = !uncertain;
                     let bars = file.bars;
                     let length = (t().file_bars)(bars);
                     y = text_at(ui, y, (t().file_length)(&length), TEXT) + 4.0 * s;
@@ -960,11 +1004,23 @@ pub fn draw_panel(
                         selected.preview = Some(midi_import::build(file, mode, &ranges));
                     }
 
-                    if let Some(preview) = &selected.preview {
-                        if mode == Mode::Auto {
-                            let (guess, why) = guess_mode(&file.hits);
-                            y = text_at(ui, y, (t().guess)(guess.label(), why), TEXT) + 4.0 * s;
+                    if mode == Mode::Auto && file.tag.is_some() {
+                        y = text_at(ui, y, t().drumany_export.into(), TEXT) + 4.0 * s;
+                    }
+                    match &guess {
+                        Some(Guess {
+                            mode: Some(guessed),
+                            why,
+                        }) => {
+                            let text = (t().guess)(guessed.label(), why);
+                            y = text_at(ui, y, text, TEXT) + 4.0 * s;
                         }
+                        Some(Guess { mode: None, why }) => {
+                            text_at(ui, y, why.clone(), WARNING_TEXT);
+                        }
+                        None => {}
+                    }
+                    if let Some(preview) = selected.preview.as_ref().filter(|_| !uncertain) {
                         y = text_at(ui, y, summary(preview), TEXT) + 4.0 * s;
                         y = text_at(
                             ui,
@@ -1067,6 +1123,9 @@ fn apply(params: &DrumanyParams, shown: usize, import: &mut ImportUi) {
     import.undo = Some(Rows::of(pattern));
     import.imported = true;
     pattern.set_rows(&imported.notes, &imported.names);
+    if let Some(accent_notes) = &imported.accent_notes {
+        pattern.set_accent_notes(accent_notes);
+    }
     for (p, slot) in targets.clone().zip(&imported.patterns) {
         pattern.slot(p).set_hits(slot);
     }
@@ -1107,6 +1166,7 @@ mod tests {
                 .to_vec(),
             bars: 1,
             other_time_signatures: Vec::new(),
+            tag: None,
         };
         let path = PathBuf::from("beat.mid");
         let mut import = ImportUi {

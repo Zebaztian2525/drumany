@@ -587,6 +587,7 @@ mod tests {
             ],
             bars: 1,
             other_time_signatures: Vec::new(),
+            tag: None,
         };
         let imported = midi_import::build(&file, Mode::Gm, &[BarRange::default()]);
         let pattern = Pattern::default();

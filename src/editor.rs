@@ -1338,15 +1338,19 @@ mod tests {
         Favorites,
         /// The export dialog, with a file that exists or not.
         Export(bool),
+        /// The import browser on a file Auto can't place (false) or a Drumany export (true).
+        ImportFile(bool),
     }
 
-    const EVERY_PANEL: [Shown; 6] = [
+    const EVERY_PANEL: [Shown; 8] = [
         Shown::Grid,
         Shown::Import(false),
         Shown::Import(true),
         Shown::Favorites,
         Shown::Export(false),
         Shown::Export(true),
+        Shown::ImportFile(false),
+        Shown::ImportFile(true),
     ];
 
     fn texts_at_smallest_size(lang: Lang, shown: Shown) -> Vec<crate::widgets::layout::Drawn> {
@@ -1358,6 +1362,7 @@ mod tests {
         import_ui.open_for_test(&params.pattern, matches!(shown, Shown::Import(true)));
         match shown {
             Shown::Import(_) => {}
+            Shown::ImportFile(tagged) => import_ui.open_file_for_test(tagged),
             Shown::Grid => import_ui.close_for_test(),
             Shown::Favorites => import_ui.open_favorites_for_test(),
             Shown::Export(exists) => {

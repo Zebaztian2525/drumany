@@ -339,7 +339,14 @@ Click **Import** to open the browser. It starts in the folder you used last.
    - **Bitwig**: the notes are already laid out for a Bitwig Drum Machine (36 = kick,
      37 = snare, …) and are kept as they are.
    - **General MIDI**: the General MIDI drum layout used by most other programs and MIDI drum loops. Drumany moves the notes to the Bitwig layout.
-   - **Auto** guesses, and says why under **Detected**.
+   - **Auto** looks at how the notes are played and says what it found, and why, under
+     **Detected**: "Detected: Bitwig – 37 used as main snare". A snare on beats 2 and 4 and a
+     steady hi-hat tell the layouts apart (Bitwig: snare 37, hi-hat 38; General MIDI: snare 38,
+     hi-hat 42), and notes outside 36–51 (35, 57 …) mean General MIDI. When it can't tell, it
+     says **Uncertain – choose Bitwig or General MIDI**, and **Import** stays off until you
+     choose one.
+   - A file exported by Drumany says so itself: Auto shows **Drumany export detected** and gives
+     you back the rows as they were: their names, notes and accent notes, nothing guessed.
 3. **From bar** and **Bars** pick which bars of the file to take: one or two, from any bar.
 4. **Split across patterns** puts the next bars into the next patterns: with 2 bars from bar 1,
    bars 1–2 go to the shown pattern, 3–4 to the next one, and so on.
@@ -398,11 +405,17 @@ muted rows (or rows that aren't soloed) are left out. The shown pattern is expor
 whole bars as it takes to play once. The file is 4/4 at 120 BPM on MIDI channel 10; programs
 that import it at another tempo keep the same bars.
 
-An exported pattern can be imported again: at Rate 1× with Swing straight, **Import** with
-**Bitwig** (or **Auto**) gives back the same steps, ratchets and velocities on the same rows, as
-long as the rows have no accent notes (those come back as rows of their own). The pattern comes
-back in whole bars, with rows of their own length written out. Import an A–H file with **Split
-across patterns** and 2 bars from bar 1.
+The file also says it is a Drumany export: which version wrote it, which notes it uses, and
+every row's note, accent note and name (in text events, which other programs ignore). So it can
+be imported again: at Rate 1× with Swing straight, **Import** with **Auto** gives back the same
+rows (names, notes and accent notes) and the same steps, ratchets and velocities, whether the
+file uses the rows' notes or General MIDI. The pattern comes back in whole bars, with rows of their
+own length written out; a row accent comes back as the loud velocity it played. Import an A–H
+file with **Split across patterns** and 2 bars from bar 1.
+
+In General MIDI, two rows of the same drum keep apart where General MIDI has two notes for it:
+a second snare plays Electric Snare (40), a second kick Bass Drum 2 (35), a second crash
+Crash 2, a second ride Ride 2.
 
 ---
 
@@ -420,7 +433,7 @@ Every row whose note has a pad gets that pad's name, and rows stay where they ar
 
 Makes the rows mirror the kit, keeping your beat:
 
-1. A row whose name matches a pad keeps its steps and gets the pad's note and name. Similar names match too: "Kick", "BD" and "Bass Drum" are the same drum; so are "HH Closed" and "Closed Hat".
+1. A row whose name matches a pad keeps its steps and gets the pad's note and name. Similar names match too: "Kick", "BD" and "Bass Drum" are the same drum; so are "HH Closed" and "Closed Hat". Rim, rimshot, side stick and cross stick are one drum, and clap another: a "Side Stick" row never takes a clap pad.
 2. Several rows on the same pad: empty rows are removed, the others are merged into the first (all their steps, the loudest velocity, the most ratchets).
 3. A row with no pad is removed if it is empty. If it has steps it stays, with its name in red,
    so you never lose a part of your beat. Give it a note or a name the kit has.

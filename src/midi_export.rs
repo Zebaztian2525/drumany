@@ -18,6 +18,7 @@
 //! back the same steps, ratchets and velocities on the same rows; A–H come back with "Split across
 //! patterns" from bar 1, two bars each.
 
+use crate::export_tag::{Tag, TagRow};
 use crate::groove::Groove;
 use crate::midi_import::gm_name;
 use crate::pattern::{Pattern, NUM_PATTERNS, NUM_ROWS, STEPS_PER_BAR};
@@ -141,8 +142,7 @@ pub fn notes(pattern: &Pattern, settings: &Settings, options: Options) -> Vec<No
         0.0
     };
     let trigger = |step: usize| step as f64 + if step % 2 == 1 { delay } else { 0.0 };
-    let gm: [u8; NUM_ROWS] =
-        std::array::from_fn(|row| gm_note(&pattern.name(row), pattern.note(row)));
+    let gm: [u8; NUM_ROWS] = gm_notes(pattern);
 
     let mut notes = Vec::new();
     let mut bar = 0;
@@ -213,12 +213,19 @@ pub fn write(pattern: &Pattern, settings: &Settings, options: Options) -> Vec<u8
     }
     timed.sort_by_key(|&(tick, is_on, _)| (tick, is_on));
 
-    let mut track = vec![
-        meta(0, MetaMessage::TrackName(b"Drumany")),
+    let texts = tag(pattern, options.layout).texts();
+    let mut track = vec![meta(0, MetaMessage::TrackName(b"Drumany"))];
+    // The label that tells Drumany's import how to read the file back (see `export_tag`).
+    track.extend(
+        texts
+            .iter()
+            .map(|text| meta(0, MetaMessage::Text(text.as_bytes()))),
+    );
+    track.extend([
         meta(0, MetaMessage::Tempo(u24::new(MICROSECONDS_PER_QUARTER))),
         // 4/4, a click every quarter, 8 thirty-seconds to a quarter.
         meta(0, MetaMessage::TimeSignature(4, 2, 24, 8)),
-    ];
+    ]);
     let mut now = 0;
     for (tick, _, message) in timed {
         track.push(TrackEvent {
@@ -249,11 +256,61 @@ pub fn write(pattern: &Pattern, settings: &Settings, options: Options) -> Vec<u8
     bytes
 }
 
-fn meta(delta: u32, message: MetaMessage<'static>) -> TrackEvent<'static> {
+/// The export's label: this version, the layout, and every row.
+fn tag(pattern: &Pattern, layout: Layout) -> Tag {
+    let gm = gm_notes(pattern);
+    Tag {
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        gm: layout == Layout::Gm,
+        rows: (0..NUM_ROWS)
+            .map(|row| {
+                let (note, name) = (pattern.note(row), pattern.name(row));
+                TagRow {
+                    note,
+                    accent: pattern.accent_note(row),
+                    file_note: match layout {
+                        Layout::Rows => note,
+                        Layout::Gm => gm[row],
+                    },
+                    name,
+                }
+            })
+            .collect(),
+    }
+}
+
+fn meta(delta: u32, message: MetaMessage<'_>) -> TrackEvent<'_> {
     TrackEvent {
         delta: u28::new(delta),
         kind: TrackEventKind::Meta(message),
     }
+}
+
+/// Every row's General MIDI note (see [`gm_note`]). When two rows that play would share one, the
+/// second gets General MIDI's other one if there is one: a second snare Electric Snare (40), a
+/// second kick Bass Drum 2 (35), a second crash Crash 2, a second ride Ride 2.
+fn gm_notes(pattern: &Pattern) -> [u8; NUM_ROWS] {
+    let mut taken: Vec<u8> = Vec::new();
+    std::array::from_fn(|row| {
+        let mut note = gm_note(&pattern.name(row), pattern.note(row));
+        if pattern.is_blank(row) {
+            return note;
+        }
+        if taken.contains(&note) {
+            let other = match note {
+                38 => 40,
+                36 => 35,
+                49 => 57,
+                51 => 59,
+                _ => note,
+            };
+            if !taken.contains(&other) {
+                note = other;
+            }
+        }
+        taken.push(note);
+        note
+    })
 }
 
 /// The General MIDI drum note for a row: by its name (a GM name such as "Low Tom" or "Ride Bell",
@@ -440,6 +497,118 @@ mod tests {
         assert_eq!(slot.velocities[1][12], 127);
         // The muted row is left out.
         assert_eq!(imported.patterns[0].steps[3], 0);
+    }
+
+    /// Rows like a Bitwig kit's, with Snare 2 on F#1 (42) and toms on 44–46: notes that look
+    /// like General MIDI's kick, snare and hi-hat (36, 38, 42) but aren't.
+    fn bitwig_kit(pattern: &Pattern) {
+        let notes = [
+            36, 37, 38, 42, 44, 45, 46, 39, 40, 41, 43, 47, 48, 49, 50, 51,
+        ];
+        let names = std::array::from_fn(|row| {
+            [
+                "Kick",
+                "Snare",
+                "HH Closed",
+                "Snare 2",
+                "Tom Hi",
+                "Tom Mid",
+                "Tom Low",
+            ]
+            .get(row)
+            .map_or_else(String::new, |name| name.to_string())
+        });
+        pattern.set_rows(&notes, &names);
+        pattern.set_accent_note(1, Some(50));
+        let slot = pattern.slot(0);
+        slot.clear();
+        for (row, steps) in [
+            (0, &[0, 8, 10][..]),
+            (1, &[4, 12]),
+            (2, &[0, 2, 4, 6, 8, 10, 12, 14]),
+            (3, &[14]),
+            (4, &[13]),
+            (5, &[14]),
+            (6, &[15]),
+        ] {
+            for &step in steps {
+                slot.set_step(row, step, true);
+            }
+        }
+        slot.set_row_accent(1, 12, true);
+        slot.set_ratchet(6, 15, 2);
+    }
+
+    #[test]
+    fn a_drumany_export_imports_back_with_its_own_rows() {
+        let pattern = Pattern::default();
+        bitwig_kit(&pattern);
+        let file = midi_import::read(&write(&pattern, &settings(), STRAIGHT)).unwrap();
+        assert!(file.tag.is_some());
+        let imported = midi_import::build(&file, Mode::Auto, &[BarRange::default()]);
+        assert_eq!(imported.mode, Mode::Bitwig);
+        assert_eq!(imported.notes, pattern.notes());
+        assert_eq!(imported.names, pattern.names());
+        assert_eq!(imported.accent_notes, Some(pattern.accent_notes()));
+        // The accented snare (on its accent note, 50) is back on the snare row.
+        assert_same(&pattern, 0, &imported.patterns[0], 16);
+        assert_eq!(imported.patterns[0].velocities[1][12], 127);
+
+        // Without the label, Auto still sees Bitwig: 37 is the snare, 38 the hi-hat.
+        let unlabelled = midi_import::MidiFile {
+            hits: file.hits.clone(),
+            other_time_signatures: Vec::new(),
+            tag: None,
+            ..file
+        };
+        let guess = midi_import::guess_mode(&unlabelled.hits);
+        assert_eq!(guess.mode, Some(Mode::Bitwig));
+        // (The accented snare is on its accent note, so 37 has one hit: the hi-hat tells.)
+        assert_eq!(guess.why, "38 played steadily, as a hi-hat");
+        let guessed = midi_import::build(&unlabelled, Mode::Auto, &[BarRange::default()]);
+        // The snare on its row (but the accented one on 50's: only the label knows it's the
+        // snare's accent note).
+        assert_eq!(guessed.patterns[0].steps[1], 1 << 4);
+        assert_eq!(guessed.patterns[0].steps[2], pattern.slot(0).row_steps(2));
+        assert_eq!(guessed.patterns[0].steps[14], 1 << 12);
+        assert_eq!(guessed.patterns[0].steps[3], 0, "row 4 is 39 in Bitwig");
+
+        // A label is only used with Auto: Bitwig and General MIDI do as they say.
+        let as_gm = midi_import::build(&file, Mode::Gm, &[BarRange::default()]);
+        assert_eq!(as_gm.accent_notes, None);
+        assert_ne!(as_gm.names, pattern.names());
+    }
+
+    #[test]
+    fn a_general_midi_export_gets_its_rows_back_too() {
+        let pattern = Pattern::default();
+        bitwig_kit(&pattern);
+        let options = Options {
+            layout: Layout::Gm,
+            ..STRAIGHT
+        };
+        let file = midi_import::read(&write(&pattern, &settings(), options)).unwrap();
+        // In the file: General MIDI (the snare on 38, the hi-hat on 42).
+        let notes = |at: f64| {
+            let mut notes: Vec<u8> = file
+                .hits
+                .iter()
+                .filter(|h| h.pos == at)
+                .map(|h| h.note)
+                .collect();
+            notes.sort_unstable();
+            notes
+        };
+        assert_eq!(notes(4.0), [38, 42]);
+        // Snare 2 on Electric Snare, the toms on General MIDI's toms.
+        assert_eq!(notes(14.0), [40, 42, 47]);
+        assert_eq!(notes(13.0), [50]);
+        // Imported: the rows as they were.
+        let imported = midi_import::build(&file, Mode::Auto, &[BarRange::default()]);
+        assert_eq!(imported.mode, Mode::Gm);
+        assert_eq!(imported.names, pattern.names());
+        assert_eq!(imported.notes, pattern.notes());
+        assert_same(&pattern, 0, &imported.patterns[0], 16);
     }
 
     #[test]

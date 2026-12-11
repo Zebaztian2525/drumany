@@ -272,11 +272,26 @@ const SYNONYMS: &[(Kind, &[&str])] = &[
             "side stick",
             "sidestick",
             "cross stick",
+            "crossstick",
+            "x stick",
+            "xstick",
+            "stick",
+            "rim click",
+            "rimclick",
+            "snare rim",
         ],
     ),
     (
         Kind::Clap,
-        &["clap", "hand clap", "handclap", "cp", "clp", "handklapp"],
+        &[
+            "clap",
+            "claps",
+            "hand clap",
+            "handclap",
+            "cp",
+            "clp",
+            "handklapp",
+        ],
     ),
     (Kind::Snap, &["snap", "finger snap", "fingersnap"]),
     (
@@ -589,6 +604,45 @@ mod tests {
         assert_eq!(kind("Cowbell"), Some(Kind::Cowbell));
         assert_eq!(kind("Pad 5"), None);
         assert_eq!(kind("Zap"), None);
+    }
+
+    #[test]
+    fn side_stick_is_a_rim_and_never_a_clap() {
+        let kind = |name: &str| kind_of(&words(name));
+        for name in [
+            "Side Stick",
+            "SideStick",
+            "Side-Stick",
+            "side stick 2",
+            "Cross Stick",
+            "X-Stick",
+            "XStick",
+            "Rim",
+            "Rimshot",
+            "Rim Shot",
+            "Rim Click",
+            "RS",
+            "Snare Side Stick",
+            "Snare Rim",
+        ] {
+            assert_eq!(kind(name), Some(Kind::Rim), "{name}");
+        }
+        for name in ["Clap", "Hand Clap", "HandClap", "CP", "Clap 808", "Claps"] {
+            assert_eq!(kind(name), Some(Kind::Clap), "{name}");
+        }
+        // A kit with both: each row its own pad.
+        let rows = names(&["Side Stick", "Hand Clap"]);
+        let both = pads(&[(37, "Rimshot"), (39, "Clap")]);
+        assert_eq!(match_rows(&rows, &both), [Some(37), Some(39)]);
+        let both = pads(&[(37, "Clap 909"), (39, "Rim 909"), (40, "Kick 909")]);
+        assert_eq!(match_rows(&rows, &both), [Some(39), Some(37)]);
+        // Without a rim pad, Side Stick has no pad: it doesn't take (or share) the clap.
+        let clap_only = pads(&[(36, "Kick"), (38, "Snare"), (39, "Clap")]);
+        assert_eq!(match_rows(&rows, &clap_only), [None, Some(39)]);
+        assert_eq!(match_rows(&names(&["Side Stick"]), &clap_only), [None]);
+        // And a clap row doesn't take a side stick pad.
+        let rim_only = pads(&[(36, "Kick"), (37, "Side Stick"), (38, "Snare")]);
+        assert_eq!(match_rows(&names(&["Clap"]), &rim_only), [None]);
     }
 
     #[test]
