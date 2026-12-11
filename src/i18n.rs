@@ -151,8 +151,6 @@ pub struct Text {
     // Pad names from Bitwig.
     pub get_pad_names: &'static str,
     pub match_by_name: &'static str,
-    pub undo: &'static str,
-    pub redo: &'static str,
     /// "Undo: Import Groove 09.mid".
     pub undo_tooltip: fn(&str) -> String,
     pub redo_tooltip: fn(&str) -> String,
@@ -331,8 +329,6 @@ note no pad uses; give it a note or a name that is in the kit.",
 
     get_pad_names: "Get pad names",
     match_by_name: "Match by name",
-    undo: "Undo",
-    redo: "Redo",
     undo_tooltip: |what| format!("Undo: {what}"),
     redo_tooltip: |what| format!("Redo: {what}"),
     nothing_to_undo: "Nothing to undo",
@@ -521,8 +517,6 @@ kitet.",
 
     get_pad_names: "Hämta padnamn",
     match_by_name: "Matcha efter namn",
-    undo: "Ångra",
-    redo: "Gör om",
     undo_tooltip: |what| format!("Ångra: {what}"),
     redo_tooltip: |what| format!("Gör om: {what}"),
     nothing_to_undo: "Inget att ångra",

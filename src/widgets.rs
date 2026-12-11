@@ -4,7 +4,7 @@
 use crate::editor::{corner_radius, BUTTON_FONT_SIZE};
 pub use crate::theme::DIM_TEXT;
 use crate::theme::{BACKGROUND, BLUE, BUTTON_HOVER, BUTTON_OFF, TEXT};
-use nih_plug_egui::egui::{self, Align2, FontId, Id, Pos2, Rect, Sense, Stroke, Vec2};
+use nih_plug_egui::egui::{self, Align2, Color32, FontId, Id, Pos2, Rect, Sense, Stroke, Vec2};
 
 /// An active text button: Bitwig's blue, as the V button.
 const ACTIVE_FILL: nih_plug_egui::egui::Color32 = BLUE;
@@ -48,6 +48,77 @@ pub fn text_button(
     );
     log_text(text, rect, drawn, true);
     enabled && response.clicked()
+}
+
+/// A button with a curved arrow instead of text: Undo (`redo` false: the arrow turns
+/// anticlockwise and ends pointing down at the left, like ↶) or Redo (mirrored, ↷). The same
+/// background, rounding and hover as [`text_button`]; the arrow in the text colour, dimmed when
+/// not `enabled`. The response is for its tooltip; check `enabled` before acting on a click.
+pub fn arrow_button(
+    ui: &egui::Ui,
+    s: f32,
+    id: impl std::hash::Hash,
+    rect: Rect,
+    redo: bool,
+    enabled: bool,
+) -> egui::Response {
+    let response = ui.interact(
+        rect,
+        Id::new(id),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let (fill, color) = if enabled && response.hovered() {
+        (BUTTON_HOVER, TEXT)
+    } else {
+        (BUTTON_OFF, if enabled { TEXT } else { DIM_TEXT })
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, corner_radius(s), fill);
+    for shape in arrow_shapes(rect, s, redo, color) {
+        painter.add(shape);
+    }
+    response
+}
+
+/// The curved arrow of [`arrow_button`]: two thirds of a circle over the top, and a filled head.
+fn arrow_shapes(rect: Rect, s: f32, redo: bool, color: Color32) -> Vec<egui::Shape> {
+    use std::f32::consts::PI;
+    let radius = 0.3 * rect.height().min(rect.width());
+    // The arc reaches higher than the head goes low: a little lower keeps it in the middle.
+    let center = rect.center() + Vec2::new(0.0, 0.08 * rect.height());
+    // Screen angles (y down): from the lower right, anticlockwise over the top, to just past the
+    // left. Redo is the mirror image.
+    let (from, to) = (0.25 * PI, -1.08 * PI);
+    let mirror = |v: Vec2| if redo { Vec2::new(-v.x, v.y) } else { v };
+    let at = |angle: f32| center + mirror(radius * Vec2::new(angle.cos(), angle.sin()));
+    const POINTS: usize = 24;
+    let arc: Vec<Pos2> = (0..=POINTS)
+        .map(|i| at(from + (to - from) * i as f32 / POINTS as f32))
+        .collect();
+    // The head: along the direction the arc runs at its end.
+    let tangent = mirror(Vec2::new(to.sin(), -to.cos())).normalized();
+    let across = Vec2::new(-tangent.y, tangent.x);
+    let head = 0.75 * radius;
+    let end = at(to);
+    let tip = end + tangent * (0.65 * head);
+    let base = end - tangent * (0.35 * head);
+    let stroke = Stroke::new(1.3 * s, color);
+    vec![
+        egui::Shape::line(arc, stroke),
+        egui::Shape::convex_polygon(
+            vec![
+                tip,
+                base + across * (0.5 * head),
+                base - across * (0.5 * head),
+            ],
+            color,
+            Stroke::NONE,
+        ),
+    ]
 }
 
 /// A star that toggles (favorites): filled amber when `on`, an outline otherwise, brighter on

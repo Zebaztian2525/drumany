@@ -67,8 +67,7 @@ const PANEL_RADIUS: u8 = 6;
 const PANEL_TITLE_FONT_SIZE: f32 = 12.0;
 /// The EN / SV buttons in the top right corner.
 const LANGUAGE_BUTTON_WIDTH: f32 = 24.0;
-/// Room on each side of "Undo" / "Redo", and between them and the language buttons.
-const HISTORY_BUTTON_PADDING: f32 = 8.0;
+/// Between the Undo / Redo buttons and the language buttons.
 const HISTORY_BUTTONS_GAP: f32 = 12.0;
 const LANGUAGE_BUTTON_HEIGHT: f32 = 15.0;
 /// The bold font family of the panel titles (Open Sans Bold, see `assets/fonts`).
@@ -355,8 +354,9 @@ fn language_buttons(ui: &egui::Ui, panel: Rect, s: f32) -> f32 {
     left
 }
 
-/// "Undo" and "Redo" in the PATTERN panel's title strip, left of the language buttons (whose
-/// left edge is `right`): dimmed when there is nothing to undo or redo, the tooltip says what.
+/// Undo and Redo, as curved arrows, in the PATTERN panel's title strip left of the language
+/// buttons (whose left edge is `right`): dimmed when there is nothing to undo or redo, the
+/// tooltip says what.
 fn history_buttons(
     ui: &egui::Ui,
     panel: Rect,
@@ -365,41 +365,40 @@ fn history_buttons(
     pattern: &crate::pattern::Pattern,
     history: &mut History,
 ) {
-    let height = LANGUAGE_BUTTON_HEIGHT * s;
-    let y = panel.top() + (PANEL_HEADER * s - height) / 2.0;
-    let mut x = right - HISTORY_BUTTONS_GAP * s;
+    let size = Vec2::new(LANGUAGE_BUTTON_WIDTH, LANGUAGE_BUTTON_HEIGHT) * s;
+    let y = panel.top() + (PANEL_HEADER * s - size.y) / 2.0;
+    let redo_rect =
+        Rect::from_min_size(Pos2::new(right - HISTORY_BUTTONS_GAP * s - size.x, y), size);
+    let undo_rect = redo_rect.translate(Vec2::new(-(size.x + BUTTON_GAP * s), 0.0));
     let undo_label = history.undo_label().map(str::to_owned);
     let redo_label = history.redo_label().map(str::to_owned);
     let buttons = [
         (
             false,
-            t().redo,
-            redo_label,
-            t().redo_tooltip,
-            t().nothing_to_redo,
-        ),
-        (
-            true,
-            t().undo,
+            undo_rect,
             undo_label,
             t().undo_tooltip,
             t().nothing_to_undo,
         ),
+        (
+            true,
+            redo_rect,
+            redo_label,
+            t().redo_tooltip,
+            t().nothing_to_redo,
+        ),
     ];
-    for (undo, text, label, tooltip, nothing) in buttons {
-        let width = crate::widgets::text_width(ui, s, text) + 2.0 * HISTORY_BUTTON_PADDING * s;
-        let rect = Rect::from_min_size(Pos2::new(x - width, y), Vec2::new(width, height));
-        x = rect.left() - BUTTON_GAP * s;
-        let id = if undo { "history-undo" } else { "history-redo" };
-        let clicked = crate::widgets::text_button(ui, s, id, rect, text, false, label.is_some());
+    for (redo, rect, label, tooltip, nothing) in buttons {
+        let id = if redo { "history-redo" } else { "history-undo" };
+        let enabled = label.is_some();
         let tip = label.as_deref().map_or_else(|| nothing.to_owned(), tooltip);
-        ui.interact(rect, Id::new((id, "tip")), Sense::hover())
-            .on_hover_text(tip);
-        if clicked {
-            if undo {
-                history.undo(pattern);
-            } else {
+        let response =
+            crate::widgets::arrow_button(ui, s, id, rect, redo, enabled).on_hover_text(tip);
+        if enabled && response.clicked() {
+            if redo {
                 history.redo(pattern);
+            } else {
+                history.undo(pattern);
             }
             history.rebase(pattern);
         }
@@ -1372,6 +1371,70 @@ mod tests {
     /// open, the smallest size, and the smallest size with the import panel open; in English,
     /// and the first and last two in Swedish (`-sv`). For looking at, not checking: run with
     /// `--ignored`.
+    /// The Undo and Redo arrows, 8 times their size at the start size: usable (top) and dimmed
+    /// (bottom), beside EN / SV at the same scale; then the title strip at 1:1. In
+    /// `target/preview/history-icons.ppm`. Run with `--ignored`.
+    #[test]
+    #[ignore]
+    fn render_history_icons() {
+        let scale = 8.0;
+        let size = Vec2::new(LANGUAGE_BUTTON_WIDTH, LANGUAGE_BUTTON_HEIGHT) * scale;
+        let gap = 4.0 * scale;
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/preview");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (width, height) = (
+            (4.0 * size.x + 5.0 * gap) as u32,
+            (2.0 * size.y + 3.0 * gap + 60.0) as u32,
+        );
+        let params = Arc::new(DrumanyParams::default());
+        let mut history = History::default();
+        crate::preview::render(
+            width,
+            height,
+            visuals(),
+            fonts(),
+            &dir.join("history-icons.ppm"),
+            |ui| {
+                ui.painter().rect_filled(ui.max_rect(), 0.0, PANEL);
+                for (line, enabled) in [(0.0, true), (1.0, false)] {
+                    let y = gap + line * (size.y + gap);
+                    for (i, redo) in [(0.0, false), (1.0, true)] {
+                        let rect =
+                            Rect::from_min_size(Pos2::new(gap + i * (size.x + gap), y), size);
+                        crate::widgets::arrow_button(
+                            ui,
+                            scale,
+                            ("big", i as u8, line as u8),
+                            rect,
+                            redo,
+                            enabled,
+                        );
+                    }
+                    for (i, code) in [(2.0, "EN"), (3.0, "SV")] {
+                        let rect =
+                            Rect::from_min_size(Pos2::new(gap + i * (size.x + gap), y), size);
+                        crate::widgets::text_button(
+                            ui,
+                            scale,
+                            ("big-lang", code, line as u8),
+                            rect,
+                            code,
+                            code == "EN",
+                            true,
+                        );
+                    }
+                }
+                // At 1:1, in a title strip as in the window.
+                let strip = Rect::from_min_size(
+                    Pos2::new(0.0, height as f32 - 50.0),
+                    Vec2::new(width as f32, PANEL_HEADER),
+                );
+                let right = language_buttons(ui, strip, 1.0);
+                history_buttons(ui, strip, 1.0, right, &params.pattern, &mut history);
+            },
+        );
+    }
+
     #[test]
     #[ignore]
     fn render_editor_preview() {
@@ -1674,8 +1737,6 @@ mod tests {
             "GRID",
             "Copy",
             "Get pad names",
-            "Undo",
-            "Redo",
             "Cancel",
             "Favorites",
             "Favorites from every folder",
@@ -1693,8 +1754,6 @@ mod tests {
             "RUTNÄT",
             "Kopiera",
             "Hämta padnamn",
-            "Ångra",
-            "Gör om",
             "Avbryt",
             "Favoriter",
             "Favoriter från alla mappar",

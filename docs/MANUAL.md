@@ -135,7 +135,7 @@ files:
 - Windows: `%APPDATA%\drumany\config.json`
 - macOS: `~/Library/Application Support/drumany/config.json`
 
-Next to them, **Undo** and **Redo** step back and forth through your changes (see [Undo and
+Next to them, the curved arrows **Undo** (↶) and **Redo** (↷) step back and forth through your changes (see [Undo and
 Redo](#undo-and-redo)).
 
 ### PATTERN
@@ -200,7 +200,7 @@ Nine knobs that shape how the pattern is played. They are ordinary Bitwig parame
 
 ### Undo and Redo
 
-**Undo** and **Redo**, at the top right of the PATTERN panel, take back and bring back what you
+**Undo** and **Redo**, the two curved arrows (↶ ↷) at the top right of the PATTERN panel, take back and bring back what you
 changed in the window, one step at a time, up to 100 steps:
 
 - steps, accents (in a row and in the Accent lane), ratchets and velocities;
@@ -608,7 +608,7 @@ trick works with ½× for a half-time breakdown.
 | Export panel | Click a file | Use its name |
 | Export panel | Enter | Export |
 | Status line | Hover | Details of the last Get/Match |
-| Undo / Redo | Click | Take back / bring back the last change (hover: which) |
+| Undo / Redo arrows (↶ ↷) | Click | Take back / bring back the last change (hover: which) |
 | Window | Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y (⌘ on macOS) | Undo / Redo, if the window gets the keys |
 | EN / SV | Click | Language (for every Drumany) |
 | Window corner | Drag | Resize |
