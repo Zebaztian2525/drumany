@@ -108,3 +108,6 @@ jobs:
         with:
           files: release/*.zip
           generate_release_notes: true
+          # A pre-release while the version is 0.x (or the tag has a suffix such as -beta.1):
+          # Windows and macOS are not tested on real machines yet.
+          prerelease: ${{ startsWith(github.ref_name, 'v0.') || contains(github.ref_name, '-') }}

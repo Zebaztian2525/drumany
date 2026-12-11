@@ -127,7 +127,8 @@ pub(crate) struct EditorUi {
     /// Modifier keys as they were when the left button last went down. Clicks read these, not
     /// the live state: on X11, baseview reports the left button itself as Alt in every release
     /// and drag event (it maps `KeyButMask::BUTTON1` to Alt), so the live state can't be trusted
-    /// for Alt, and a press is the moment a click's modifiers mean something anyway.
+    /// for Alt, and a press is the moment a click's modifiers mean something anyway. Nothing in
+    /// Drumany uses Alt, and this is the same on every platform: only X11 needs it.
     press_modifiers: egui::Modifiers,
 }
 
@@ -765,8 +766,9 @@ fn paint_by_drag(
                 };
                 let mut new = Paint {
                     accent_lane: lane == Lane::Accent,
-                    // On X11, baseview reports Ctrl in a press as `command`, and `ctrl` only
-                    // follows key events (which may not reach the plugin window): use `command`.
+                    // `command`: Ctrl on Linux and Windows, Cmd on macOS, where Ctrl+click is a
+                    // right-click. (Taken from the press itself, which carries the modifiers;
+                    // see vendor/egui-baseview for Cmd.)
                     row_accent: modifiers.command,
                     on: false,
                     done: Vec::new(),
@@ -1522,14 +1524,25 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.set_fonts(fonts());
         let _ = ctx.run(egui::RawInput::default(), |_| {});
-        let wanted = "–…×½¼åäöÅÄÖ";
+        // Every character of the texts (both languages) and the symbols drawn elsewhere.
+        let mut wanted: Vec<char> = include_str!("i18n.rs")
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .flat_map(str::chars)
+            .chain("–…×½¼åäöÅÄÖ".chars())
+            .filter(|c| !c.is_ascii())
+            .collect();
+        wanted.sort();
+        wanted.dedup();
+        assert!(wanted.contains(&'ä'), "the texts were read");
         for font in [
             FontId::proportional(FONT_SIZE),
             FontId::new(FONT_SIZE, egui::FontFamily::Name(BOLD.into())),
         ] {
             let missing: Vec<char> = ctx.fonts(|fonts| {
                 wanted
-                    .chars()
+                    .iter()
+                    .copied()
                     .filter(|c| !fonts.has_glyphs(&font, &c.to_string()))
                     .collect()
             });

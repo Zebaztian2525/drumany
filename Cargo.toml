@@ -26,6 +26,10 @@ serde_json = "1.0.157"
 [patch."https://github.com/robbert-vdh/nih-plug.git"]
 nih_plug_egui = { path = "vendor/nih_plug_egui" }
 
+# egui-baseview with Cmd+click as `command` on macOS (see vendor/egui-baseview/Cargo.toml).
+[patch."https://github.com/BillyDM/egui-baseview.git"]
+egui-baseview = { path = "vendor/egui-baseview" }
+
 [profile.release]
 lto = "thin"
 strip = "symbols"

@@ -33,8 +33,9 @@ Get the latest version from the [Releases page](https://github.com/Zebaztian2525
 There is a zip for Linux, Windows and macOS (universal: Intel and Apple Silicon), each with
 `Drumany.clap` and the Drumany Helper script.
 
-Drumany is tested with Bitwig Studio 6.1 on Linux. The Windows and macOS builds are not tested
-yet.
+Linux: tested with Bitwig Studio 6.1. Windows and macOS: beta – built automatically but not
+yet tested on real machines. Feedback is very welcome via
+[GitHub Issues](https://github.com/Zebaztian2525/drumany/issues).
 
 ## Installation in short
 

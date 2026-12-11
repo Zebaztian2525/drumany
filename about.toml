@@ -29,3 +29,12 @@ targets = [
 ]
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
+
+# Drumany's own license is its LICENSE file (not the ones of the copies in vendor/).
+[drumany.clarify]
+license = "MIT"
+
+[[drumany.clarify.files]]
+path = "LICENSE"
+license = "MIT"
+checksum = "2d1ec83828652ffd56b207a84f60de5c54d6678669b1874135accdfffb146b28"

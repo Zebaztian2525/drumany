@@ -286,7 +286,8 @@ pub static EN: Text = Text {
     note_heading: "Note",
     accent_note_heading: "Acc",
     grid_tooltip: "Click: step on/off. Drag: draw or erase (the first step decides), across \
-rows too.\nCtrl+click/drag: the row's own accent.\nShift+click: the row ends here (row length).\n\
+rows too.\nCtrl+click/drag (Cmd+click/drag on macOS): the row's own \
+accent.\nShift+click: the row ends here (row length).\n\
 Right-click: ratchets 1–4.",
     note_tooltip: "The row's note. Scroll or drag to change, double-click to reset.",
     accent_note_tooltip: "Accent note: played instead of the row's note on accent steps. \
@@ -445,7 +446,8 @@ pub static SV: Text = Text {
     note_heading: "Not",
     accent_note_heading: "Acc",
     grid_tooltip: "Klick: steg på/av. Dra: rita eller sudda (det första steget avgör), över \
-flera rader också.\nCtrl+klick/dra: radens egen accent.\nShift+klick: raden slutar här \
+flera rader också.\nCtrl+klick/dra (Cmd+klick/dra på macOS): radens egen \
+accent.\nShift+klick: raden slutar här \
 (radlängd).\nHögerklick: upprepningar 1–4.",
     note_tooltip: "Radens not. Mushjul eller dra ändrar, dubbelklick återställer.",
     accent_note_tooltip: "Accent-not: spelas i stället för radens not på accentsteg. – = ingen. \

@@ -45,10 +45,8 @@ stops.
 
 ### System requirements
 
-- **Bitwig Studio**, a version with CLAP support. Drumany is tested with **Bitwig 6.1 on
-  Linux**.
-- **Windows** (64-bit) and **macOS** (Intel and Apple Silicon) builds are made too, but they are
-  **not tested yet**. Reports are welcome.
+- **Bitwig Studio**, a version with CLAP support.
+- **Linux**, **Windows** (64-bit) or **macOS** (Intel and Apple Silicon).
 - Drumany is a standard CLAP note effect, so other CLAP hosts may run it, but only Bitwig is
   tested. **Drumany Helper works only in Bitwig**: without it, everything except Get pad names,
   Match by name and Match to kit still works.
@@ -56,8 +54,13 @@ stops.
 ### The plugin
 
 Download the zip for your system from the
-[Releases page](https://github.com/Zebaztian2525/drumany/releases) and unpack it. Drumany is a
-CLAP plugin: one file (on macOS, a bundle that looks like a file) called `Drumany.clap`. Copy it
+[Releases page](https://github.com/Zebaztian2525/drumany/releases) and unpack it.
+
+> Linux: tested with Bitwig Studio 6.1. Windows and macOS: beta – built automatically but not
+> yet tested on real machines. Feedback is very welcome via
+> [GitHub Issues](https://github.com/Zebaztian2525/drumany/issues).
+
+Drumany is a CLAP plugin: one file (on macOS, a bundle that looks like a file) called `Drumany.clap`. Copy it
 to the CLAP folder for your system:
 
 | System  | Folder |
@@ -209,9 +212,9 @@ Why two? Because sometimes you want the whole band to hit hard on the one, and s
 
 - **The Accent lane** (top) accents a *step*: every row that plays on that step is accented.
   Click or drag in it like in any row.
-- **A row accent** accents *one row on one step*. **Ctrl+click** a step (or Ctrl+drag) to set
-  it. The step turns on if it was off, and gets a light orange frame. Ctrl+dragging from an
-  accented step removes accents but leaves the steps on. A plain click that turns a step off removes its accent too.
+- **A row accent** accents *one row on one step*. **Ctrl+click** a step (**⌘+click** on macOS),
+  or Ctrl+drag (⌘+drag), to set it. The step turns on if it was off, and gets a light orange
+  frame. Dragging like that from an accented step removes accents but leaves the steps on. A plain click that turns a step off removes its accent too.
 
 An accented step plays at **Velocity Accent** (the Accent knob) instead of **Velocity Normal**.
 If the step has its own velocity, the louder of the two wins.
@@ -490,8 +493,8 @@ patterns, a long evolving groove. Add a little **Drift** to make it breathe.
 1. Load an 808 kit with accent pads ("BD" and "BD Acc", "SD" and "SD Acc", …) in the Drum Machine.
 2. Select the track and click **Match by name**. The accent pads become the **Acc** notes of
    their rows.
-3. Click steps in the **Accent** lane for accents on the whole kit, or **Ctrl+click** single
-   steps for one drum only.
+3. Click steps in the **Accent** lane for accents on the whole kit, or **Ctrl+click** (**⌘+click** on
+   macOS) single steps for one drum only.
 
 The accented hits now play the real accent samples, as on the original machine, and louder too.
 
@@ -533,7 +536,7 @@ trick works with ½× for a half-time breakdown.
 |-------|--------|------|
 | Step | Click | Step on/off |
 | Step | Drag | Draw or erase (the first step decides), across rows too |
-| Step | Ctrl+click / Ctrl+drag | The row's own accent (turns the step on) |
+| Step | Ctrl+click / Ctrl+drag (⌘+click / ⌘+drag on macOS) | The row's own accent (turns the step on) |
 | Step | Shift+click | The row ends on this step (row length) |
 | Step | Right-click | Ratchets 1 → 2 → 3 → 4 → 1 |
 | Accent lane | Click / drag | Accent on/off for the whole step |
