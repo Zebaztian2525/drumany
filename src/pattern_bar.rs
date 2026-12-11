@@ -17,10 +17,12 @@ use crate::help;
 use crate::history::History;
 use crate::i18n::t;
 use crate::midi_control::{Quantize, MAX_BASE_NOTE};
-use crate::pattern::{note_name, Pattern, MAX_BARS, NUM_PATTERNS, NUM_STEPS, PATTERN_NAMES};
+use crate::pattern::{
+    note_name, parse_note, Pattern, MAX_BARS, NUM_PATTERNS, NUM_STEPS, PATTERN_NAMES,
+};
 use crate::state::SlotState;
 use crate::theme::{BLUE, BUTTON_HOVER, BUTTON_OFF, ORANGE, TEXT};
-use crate::widgets::{stepper, stepper_width, text_button, text_width, DIM_TEXT};
+use crate::widgets::{parse_number, stepper, stepper_width, text_button, text_width, DIM_TEXT};
 use nih_plug_egui::egui::{self, Align2, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
 const PATTERN_BUTTON_WIDTH: f32 = 26.0;
@@ -255,8 +257,9 @@ pub fn draw(
         1,
         NUM_STEPS,
         &length.to_string(),
+        &parse_number,
     );
-    tip_span(
+    tip_stepper(
         ui,
         rect,
         x,
@@ -282,8 +285,9 @@ pub fn draw(
         0,
         crate::rate::RATES,
         &rate_text(slot.rate()),
+        &parse_rate,
     );
-    tip_span(ui, rect, x, next_x, "pattern-rate", t().pattern_rate_tip);
+    tip_stepper(ui, rect, x, next_x, "pattern-rate", t().pattern_rate_tip);
     if let Some(rate) = new {
         slot.set_rate(rate.checked_sub(1).map(|r| r as i32));
     }
@@ -301,8 +305,9 @@ pub fn draw(
         1,
         MAX_BARS as usize,
         &bars.to_string(),
+        &parse_number,
     );
-    tip_span(ui, rect, x, next_x, "pattern-bars", t().bars_tip);
+    tip_stepper(ui, rect, x, next_x, "pattern-bars", t().bars_tip);
     if let Some(bars) = new {
         slot.set_bars(bars);
     }
@@ -420,6 +425,18 @@ fn letter_center_x(ui: &egui::Ui, s: f32, button: Rect, letter: &str, label: Opt
         .max(button.left() + LETTER_MIN_INSET * s + width / 2.0)
 }
 
+/// A pattern's Rate typed in, as the stepper counts it (0 = Follow, then ¼× … 3×): "Follow" (in
+/// either language), or a Rate as [`crate::rate::parse`] reads it.
+fn parse_rate(text: &str) -> Option<i64> {
+    let follow = crate::i18n::Lang::ALL
+        .iter()
+        .any(|lang| lang.text().follow.eq_ignore_ascii_case(text) || lang.text().follow == text);
+    if follow {
+        return Some(0);
+    }
+    crate::rate::parse(text).map(|i| i as i64 + 1)
+}
+
 fn rate_text(rate: Option<i32>) -> String {
     rate.map_or_else(
         || t().follow.to_owned(),
@@ -504,8 +521,9 @@ pub fn draw_midi_settings(ui: &egui::Ui, rect: Rect, s: f32, pattern: &Pattern) 
         0,
         MAX_BASE_NOTE as usize,
         &note_name(base as u8),
+        &parse_note,
     );
-    tip_span(ui, rect, x, next, "midi-base-note", t().base_note_tip);
+    tip_stepper(ui, rect, x, next, "midi-base-note", t().base_note_tip);
     if let Some(note) = new {
         pattern.set_midi_base_note(note as u8);
     }
@@ -524,6 +542,12 @@ pub fn draw_midi_settings(ui: &egui::Ui, rect: Rect, s: f32, pattern: &Pattern) 
 fn tip_span(ui: &egui::Ui, rect: Rect, x: f32, right: f32, id: &str, text: &str) {
     let span = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(right, rect.bottom()));
     help::tip_at(ui, span, id, text);
+}
+
+/// [`tip_span`] for a number box: `text`, then how the box is used.
+fn tip_stepper(ui: &egui::Ui, rect: Rect, x: f32, right: f32, id: &str, text: &str) {
+    let text = format!("{text}\n\n{}", t().stepper_use);
+    tip_span(ui, rect, x, right, id, &text);
 }
 
 /// Undo and Redo as curved arrows: dimmed when there is nothing to undo or redo, the tooltip says

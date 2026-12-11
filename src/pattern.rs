@@ -380,6 +380,37 @@ pub fn note_name(note: u8) -> String {
     format!("{}{}", NAMES[(note % 12) as usize], octave)
 }
 
+/// A note from its name ("C1", "D#-2", "Eb3", any case) or its number ("36"). Out-of-range
+/// numbers are returned as they are, for the caller to clamp.
+pub fn parse_note(text: &str) -> Option<i64> {
+    let text = text.trim();
+    if let Ok(number) = text.parse::<i64>() {
+        return Some(number);
+    }
+    let mut chars = text.chars();
+    let letter = chars.next()?.to_ascii_uppercase();
+    let base = match letter {
+        'C' => 0,
+        'D' => 2,
+        'E' => 4,
+        'F' => 5,
+        'G' => 7,
+        'A' => 9,
+        'B' => 11,
+        _ => return None,
+    };
+    let rest = chars.as_str();
+    let (shift, octave) = if let Some(rest) = rest.strip_prefix('#') {
+        (1, rest)
+    } else if let Some(rest) = rest.strip_prefix(['b', '♭']) {
+        (-1, rest)
+    } else {
+        (0, rest)
+    };
+    let octave: i64 = octave.trim().parse().ok()?;
+    Some((octave + 2) * 12 + base + shift)
+}
+
 /// Ghost-note rows when no row is named as a snare or hi-hat: rows 2 and 3 (Snare and HH Closed
 /// by default).
 const FALLBACK_GHOST_ROWS: u16 = 0b110;
@@ -1012,5 +1043,26 @@ mod tests {
         assert!(restored.midi_control() && restored.midi_latch() && !restored.midi_thru());
         assert_eq!(restored.midi_quantize(), Quantize::Step);
         assert_eq!(restored.midi_base_note(), 60);
+    }
+
+    #[test]
+    fn a_typed_note_is_read_by_name_or_number() {
+        for (text, note) in [
+            ("C-2", 0),
+            ("c1", 36),
+            ("D#1", 39),
+            ("Eb1", 39),
+            ("G8", 127),
+            ("A#-1", 22),
+            (" 60 ", 60),
+            ("200", 200),
+        ] {
+            assert_eq!(parse_note(text), Some(note), "{text}");
+            if (0..=127).contains(&note) {
+                assert_eq!(parse_note(&note_name(note as u8)), Some(note));
+            }
+        }
+        assert_eq!(parse_note("H2"), None);
+        assert_eq!(parse_note("C"), None);
     }
 }

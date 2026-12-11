@@ -154,6 +154,12 @@ From left to right:
   the button to see "Rate 2×"). The pattern you see has a frame. The one that plays has a small amber bar at the bottom. A pattern waiting to start blinks softly, and empty patterns are dimmed.
 - **Playing A**: shown when MIDI control is on, so you can tell what plays even when you look at another pattern. "Playing –" means nothing plays (Gate with no note held).
 - **Length**: how many steps the shown pattern has, 1–32.
+
+  Every number box with − / + (Length, Rate, Bars, and Start note in the MIDI panel) works
+  the same way: click − or +, scroll the mouse wheel over the value, or drag up/down on it
+  (hold **Shift** to go slower). Double-click the value to type one: Enter keeps it, Esc cancels,
+  and a value out of range is brought into it. Rate takes "Follow" or a Rate such as 2, 1/2 or
+  1.5; Start note takes a note name such as C1 or D#-2, or a note number.
 - **Rate**: the shown pattern's speed: **Follow** (use the Rate knob in GROOVE) or its own
   ¼×, ½×, 1×, 1.5×, 2× or 3×.
 - **Bars** and **In chain**: how long the pattern plays in the chain, and whether it is in the
@@ -604,7 +610,8 @@ trick works with ½× for a half-time breakdown.
 | L box | Scroll / drag | Set the row length |
 | L box | Double-click | Follow the pattern's length ("–") |
 | A–H | Click | Show the pattern (and queue it, without Auto-Advance or MIDI control) |
-| Length / Rate / Bars | − / + or scroll | Change the value |
+| Length / Rate / Bars / Start note | − / +, scroll, or drag up/down on the value (Shift: slower) | Change the value |
+| Length / Rate / Bars / Start note | Double-click the value | Type a value (Enter keeps it, Esc cancels) |
 | Knob | Drag (Shift: fine) / scroll | Change the value |
 | Knob | Double-click | Reset to default |
 | Import browser | Click / double-click a file | Preview / import right away |

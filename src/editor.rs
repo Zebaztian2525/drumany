@@ -1986,6 +1986,97 @@ mod tests {
     }
 
     #[test]
+    fn number_boxes_drag_scroll_and_take_a_typed_value() {
+        i18n::set_lang(Lang::En);
+        let (ctx, params, mut ui) = empty_editor();
+        let slot = params.pattern.slot(0);
+        let none = egui::Modifiers::NONE;
+        let shift = egui::Modifiers::SHIFT;
+        let value = |id: &str| {
+            ctx.read_response(Id::new((id, "value")))
+                .unwrap()
+                .rect
+                .center()
+        };
+        let length = value("pattern-length");
+        slot.set_length(16);
+        frame(&ctx, &params, &mut ui, vec![], none);
+        let steps = ui.history.len().0;
+
+        // Drag up 21 px in 3 px moves: about 3 steps, one step in the history.
+        let up: Vec<Pos2> = (0..=7)
+            .map(|i| length - Vec2::new(0.0, 3.0 * i as f32))
+            .collect();
+        drag(&ctx, &params, &mut ui, &up, none, 1);
+        assert_eq!(slot.length(), 19);
+        assert_eq!(ui.history.len().0, steps + 1);
+        assert_eq!(ui.history.undo_label(), Some("Length A"));
+        // With Shift the same drag goes down only one step.
+        let down: Vec<Pos2> = (0..=7)
+            .map(|i| length + Vec2::new(0.0, 3.0 * i as f32))
+            .collect();
+        drag(&ctx, &params, &mut ui, &down, shift, 1);
+        assert_eq!(slot.length(), 18);
+
+        // The wheel, as before.
+        let wheel = |delta: f32| {
+            vec![
+                egui::Event::PointerMoved(length),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: Vec2::new(0.0, delta),
+                    modifiers: none,
+                },
+            ]
+        };
+        frame(&ctx, &params, &mut ui, wheel(1.0), none);
+        assert_eq!(slot.length(), 19);
+
+        // Double-click and type: Enter keeps it, clamped to the range.
+        let type_in = |ui: &mut EditorUi, id: &str, text: &str, key: egui::Key| {
+            let id = Id::new((id, "value"));
+            // Clear of the last double-click (frames are 1/60 s apart).
+            for _ in 0..30 {
+                frame(&ctx, &params, ui, vec![], none);
+            }
+            click(&ctx, &params, ui, id, none, none);
+            click(&ctx, &params, ui, id, none, none);
+            let events = vec![
+                egui::Event::Text(text.into()),
+                egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: none,
+                },
+            ];
+            frame(&ctx, &params, ui, events, none);
+            frame(&ctx, &params, ui, vec![], none);
+        };
+        type_in(&mut ui, "pattern-length", "12", egui::Key::Enter);
+        assert_eq!(slot.length(), 12);
+        type_in(&mut ui, "pattern-length", "99", egui::Key::Enter);
+        assert_eq!(slot.length(), NUM_STEPS);
+        // Esc drops it.
+        type_in(&mut ui, "pattern-length", "5", egui::Key::Escape);
+        assert_eq!(slot.length(), NUM_STEPS);
+        // Something it can't read changes nothing.
+        type_in(&mut ui, "pattern-bars", "lots", egui::Key::Enter);
+        assert_eq!(slot.bars(), 4);
+        type_in(&mut ui, "pattern-bars", "8", egui::Key::Enter);
+        assert_eq!(slot.bars(), 8);
+        type_in(&mut ui, "pattern-rate", "2", egui::Key::Enter);
+        assert_eq!(slot.rate(), Some(4));
+        type_in(&mut ui, "pattern-rate", "follow", egui::Key::Enter);
+        assert_eq!(slot.rate(), None);
+        type_in(&mut ui, "midi-base-note", "C1", egui::Key::Enter);
+        assert_eq!(params.pattern.midi_base_note(), 36);
+        // A typed value is one step in the history too.
+        assert_eq!(ui.history.undo_label(), Some("Rate A"));
+    }
+
+    #[test]
     fn a_click_toggles_a_step_and_shift_click_ends_the_row_there() {
         let params = Arc::new(DrumanyParams::default());
         let ctx = egui::Context::default();
