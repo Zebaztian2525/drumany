@@ -161,7 +161,12 @@ pub fn match_rows(names: &[String], pads: &[Pad]) -> Vec<Option<u8>> {
         }
         let Some(kind) = kind_of(words) else { continue };
         let number = number_of(words);
+        // Only a plain name ("Kick", "BD", "Bass Drum") shares a pad another row has: those are
+        // the same drum written twice. "Snare 2" or "Electric Snare" is a drum of its own, so it
+        // takes a free pad of its kind or none.
+        let plain = is_plain(words, kind);
         let best = (0..pads.len())
+            .filter(|&i| plain || !taken[i])
             .filter_map(|i| {
                 let score = pad_kinds[i].and_then(|k| kind.closeness(k))?;
                 // Lower is better: kind, then free, then the same number, then note order.
@@ -423,6 +428,15 @@ const SYNONYMS: &[(Kind, &[&str])] = &[
     (Kind::Guiro, &["guiro"]),
     (Kind::Perc, &["perc", "percussion"]),
 ];
+
+/// Is the whole name one of `kind`'s synonyms (nothing else in it)?
+fn is_plain(name: &[String], kind: Kind) -> bool {
+    SYNONYMS
+        .iter()
+        .filter(|(k, _)| *k == kind)
+        .flat_map(|(_, names)| names.iter())
+        .any(|synonym| synonym.split(' ').eq(name.iter().map(String::as_str)))
+}
 
 /// The kind of drum a name means, from the longest synonym in it (in words; on a tie, the one
 /// with more letters, so "tom 1" beats "tom").
@@ -706,11 +720,22 @@ mod tests {
             (38, "Snare Drum"),
         ]);
         // "Snare Drum" by name, so "Snare" gets the plain snare even though it comes later.
+        // "Kick 3" is a kick of its own: with both kick pads taken, it gets none (it doesn't
+        // join another row's pad).
         let rows = names(&["Kick 2", "Kick", "Snare Drum", "Snare", "Kick 3"]);
         assert_eq!(
             match_rows(&rows, &pads),
-            [Some(35), Some(36), Some(38), Some(40), Some(36)]
+            [Some(35), Some(36), Some(38), Some(40), None]
         );
+        // A plain name is the same drum written another way: it shares the pad.
+        let rows = names(&["Kick", "BD", "Bass Drum", "Snare 2"]);
+        let one_each = super::tests::pads(&[(36, "Kick"), (38, "Snare")]);
+        assert_eq!(
+            match_rows(&rows, &one_each),
+            [Some(36), Some(36), Some(36), Some(38)]
+        );
+        let rows = names(&["Snare", "Electric Snare", "Snare 2"]);
+        assert_eq!(match_rows(&rows, &one_each), [Some(38), None, None]);
         // Two rows of the same kind take different pads while there are any.
         let pads = super::tests::pads(&[(42, "CH"), (44, "Closed Hat 2")]);
         let rows = names(&["HH Closed", "HH Closed"]);

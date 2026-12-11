@@ -338,7 +338,7 @@ Click **Import** to open the browser. It starts in the folder you used last.
 2. **Mode** says how the file's notes are turned into rows:
    - **Bitwig**: the notes are already laid out for a Bitwig Drum Machine (36 = kick,
      37 = snare, …) and are kept as they are.
-   - **General MIDI**: the General MIDI drum layout used by most other programs and MIDI drum loops. Drumany moves the notes to the Bitwig layout.
+   - **General MIDI**: the General MIDI drum layout used by most other programs and MIDI drum loops. Drumany moves the notes to the Bitwig layout: kick, snare and hi-hats to rows 1–4 (C1–D#1), every other drum to a row of its own after them, on notes E1, F1 … in order. A second kick or snare (Bass Drum 2, Electric Snare) and the pedal hi-hat get rows of their own too, so they never become one row with the first. With **Match to kit** on, rows the kit has no pad for move to a note no pad uses (see rule 3 under [Match by name](#match-by-name)).
    - **Auto** looks at how the notes are played and says what it found, and why, under
      **Detected**: "Detected: Bitwig – 37 used as main snare". A snare on beats 2 and 4 and a
      steady hi-hat tell the layouts apart (Bitwig: snare 37, hi-hat 38; General MIDI: snare 38,
@@ -434,9 +434,11 @@ Every row whose note has a pad gets that pad's name, and rows stay where they ar
 Makes the rows mirror the kit, keeping your beat:
 
 1. A row whose name matches a pad keeps its steps and gets the pad's note and name. Similar names match too: "Kick", "BD" and "Bass Drum" are the same drum; so are "HH Closed" and "Closed Hat". Rim, rimshot, side stick and cross stick are one drum, and clap another: a "Side Stick" row never takes a clap pad.
-2. Several rows on the same pad: empty rows are removed, the others are merged into the first (all their steps, the loudest velocity, the most ratchets).
+2. Several rows on the same pad: empty rows are removed, the others are merged into the first (all their steps, the loudest velocity, the most ratchets). Only rows whose names mean the same drum share a pad: the same name, or another plain name for it ("Kick", "BD", "Bass Drum"). "Snare 2" or "Electric Snare" is a snare of its own: it takes another snare pad, or none. A row is never merged because of its note.
 3. A row with no pad is removed if it is empty. If it has steps it stays, with its name in red,
-   so you never lose a part of your beat. Give it a note or a name the kit has.
+   so you never lose a part of your beat. If its note is one of the kit's pads (a GM import's
+   Side Stick on E1, where your kit has its clap), it moves to a note no pad uses, so it doesn't
+   play another drum; the status tooltip shows where. Give it a note or a name the kit has.
 4. Free rows get the kit's other pads.
 5. The remaining rows are empty ("–").
 

@@ -650,13 +650,18 @@ fn bitwig_layout(counts: &BTreeMap<u8, usize>) -> Layout {
 }
 
 /// GM onto the Bitwig layout: kick, snare and hi-hats on rows 1–4 (notes 36–39), every other GM
-/// note on its own row after them, in note order, with notes 40, 41, 42 … and its GM name.
+/// note (pedal hi-hat, a second kick or snare too) on its own row after them, in note order, with
+/// notes 40, 41, 42 … and its GM name.
 fn gm_layout(counts: &BTreeMap<u8, usize>) -> Layout {
     const CORE: usize = 4;
+    // Bass Drum 2 and Electric Snare share the kick's and snare's rows only when the file has no
+    // 36 or 38: two different kicks or snares get rows of their own.
     let core_row = |note: u8| match note {
-        35 | 36 => Some(0),
-        38 | 40 => Some(1),
-        42 | 44 => Some(2),
+        36 => Some(0),
+        35 if !counts.contains_key(&36) => Some(0),
+        38 => Some(1),
+        40 if !counts.contains_key(&38) => Some(1),
+        42 => Some(2),
         46 => Some(3),
         _ => None,
     };
@@ -921,22 +926,36 @@ mod tests {
         assert_eq!(imported.mode, Mode::Gm);
         assert_eq!(imported.patterns[0].length, 16);
         let rows = &Rows::of(&imported, 0);
-        // Kick (35 and 36 both) on 0, 8 and 10; snare on 4 and 12; closed hats every other step.
-        assert_eq!(steps_of(rows.steps[0]), [0, 8, 10]);
-        assert_eq!(steps_of(rows.steps[1]), [4, 12]);
-        assert_eq!(steps_of(rows.steps[2]), [0, 2, 4, 6, 8, 10, 12, 14]);
+        // Kick (36), snare (38), closed (42) and open (46) hi-hat on rows 1–4. Bass Drum 2 (35),
+        // Electric Snare (40) and the pedal hi-hat (44) are other drums: rows of their own.
+        assert_eq!(steps_of(rows.steps[0]), [0, 10]);
+        assert_eq!(steps_of(rows.steps[1]), [4]);
+        assert_eq!(steps_of(rows.steps[2]), [0, 4, 8, 12]);
         assert_eq!(steps_of(rows.steps[3]), [14]);
         assert_eq!(&rows.notes[..4], [36, 37, 38, 39]);
         assert_eq!(&rows.names[..4], ["Kick", "Snare", "HH Closed", "HH Open"]);
-        // Extras in GM note order: Hand Clap (39), Crash 1 (49), Ride (51).
-        assert_eq!(&rows.notes[4..7], [40, 41, 42]);
-        assert_eq!(&rows.names[4..7], ["Hand Clap", "Crash 1", "Ride"]);
-        assert_eq!(steps_of(rows.steps[5]), [0]);
-        assert_eq!(rows.names[7], "Pad 8");
-        assert_eq!(rows.steps[7], 0);
+        // The others in GM note order, on notes 40, 41 …
+        assert_eq!(&rows.notes[4..10], [40, 41, 42, 43, 44, 45]);
+        assert_eq!(
+            &rows.names[4..10],
+            [
+                "Bass Drum 2",
+                "Hand Clap",
+                "Electric Snare",
+                "HH Pedal",
+                "Crash 1",
+                "Ride"
+            ]
+        );
+        assert_eq!(steps_of(rows.steps[4]), [8]);
+        assert_eq!(steps_of(rows.steps[6]), [12]);
+        assert_eq!(steps_of(rows.steps[7]), [2, 6, 10, 14]);
+        assert_eq!(steps_of(rows.steps[8]), [0]);
+        assert_eq!(rows.names[10], "Pad 11");
+        assert_eq!(rows.steps[10], 0);
         // Velocity per step.
         assert_eq!(rows.velocities[1][4], 110);
-        assert_eq!(rows.velocities[2][2], 70);
+        assert_eq!(rows.velocities[7][2], 70);
         assert_eq!(rows.velocities[0][0], 120);
         assert!(imported.dropped.is_empty());
     }

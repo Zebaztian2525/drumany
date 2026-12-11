@@ -301,8 +301,8 @@ Right-click: ratchets 1–4.",
     row_length_tooltip: "Row length. – = follows the pattern. Scroll to change, double-click to \
 reset, Shift+click on a step sets the end.",
     blank_row_tooltip: "Empty row: plays nothing. Double-click and give it a name to use it.",
-    no_pad_tooltip: "No pad: the kit has no pad for this row. It has steps, so it was kept; \
-give it a note or a name that is in the kit.",
+    no_pad_tooltip: "No pad: the kit has no pad for this row. It has steps, so it was kept, on a \
+note no pad uses; give it a note or a name that is in the kit.",
     language_tooltip: "Language: English / Swedish (for every Drumany)",
 
     get_pad_names: "Get pad names",
@@ -469,7 +469,8 @@ Shift+klick på ett steg sätter slutet.",
     blank_row_tooltip: "Tom rad: spelar inget. Dubbelklicka och ge den ett namn för att använda \
 den.",
     no_pad_tooltip: "Ingen pad: kitet har ingen pad för den här raden. Den har steg och fick \
-därför stå kvar; ge den en not eller ett namn som finns i kitet.",
+därför stå kvar, på en not som ingen pad använder; ge den en not eller ett namn som finns i \
+kitet.",
     language_tooltip: "Språk: engelska / svenska (för alla Drumany)",
 
     get_pad_names: "Hämta padnamn",

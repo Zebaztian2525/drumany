@@ -7,9 +7,12 @@
 //!
 //! Match by name, in order:
 //! 1. A row whose name matches a pad keeps its steps and gets the pad's note and name.
-//! 2. Several rows on the same pad: the empty ones (no steps in any pattern) are cleared; of the
-//!    rest, the first takes the others' steps (OR, the highest velocity, the most ratchet hits).
-//! 3. A row with no pad: cleared if empty, otherwise kept (and marked "no pad").
+//! 2. Several rows on the same pad (by name: the same name, or a plain synonym such as "BD" for
+//!    "Kick", see [`bitwig::match_rows`]): the empty ones (no steps in any pattern) are cleared;
+//!    of the rest, the first takes the others' steps (OR, the highest velocity, the most ratchet
+//!    hits). A row is never merged for its note alone.
+//! 3. A row with no pad: cleared if empty, otherwise kept (and marked "no pad"). If its note is
+//!    a pad's or another row's, it moves to a free note, so it doesn't play someone else's pad.
 //! 4. Free rows get the kit's other pads, in note order.
 //! 5. The rest are blank rows: name "", no steps; they play nothing.
 //!
@@ -261,6 +264,24 @@ pub fn match_kit(before: &Rows, pads: &[Pad]) -> Outcome {
     {
         outcome.added.push(pad.name.clone());
         kit_rows.push(Plan::pad(pad, &kit));
+    }
+
+    // A row with no pad must not play one: if its note is a pad's (a GM import's row on E1, say,
+    // where this kit has its clap) or another row's, it moves to a note nothing uses.
+    let mut used: Vec<u8> = kit
+        .pads
+        .iter()
+        .map(|pad| pad.note)
+        .chain(kit.accents.iter().map(|&(_, accent)| accent))
+        .chain(kit_rows.iter().map(|plan| plan.note))
+        .collect();
+    for plan in &mut no_pad {
+        if used.contains(&plan.note) {
+            if let Some(free) = (36..=127).chain(0..36).find(|note| !used.contains(note)) {
+                plan.note = free;
+            }
+        }
+        used.push(plan.note);
     }
 
     kit_rows.sort_by_key(|plan| plan.note);
@@ -644,6 +665,138 @@ mod tests {
             assert!(steps(&pattern, 0, row).is_empty(), "row {row}");
         }
         assert!(pattern.is_blank(14) && !pattern.is_audible(14) && pattern.is_audible(12));
+    }
+
+    /// A GM file with a side stick and two snares, imported (General MIDI) into a fresh pattern.
+    fn gm_with_side_stick() -> Pattern {
+        let hits = [
+            (36, &[0, 8][..]),
+            (38, &[4, 12]),
+            (40, &[14]),
+            (37, &[3, 11]),
+            (39, &[12]),
+            (42, &[0, 2, 4, 6, 8, 10, 12, 14]),
+        ]
+        .iter()
+        .flat_map(|&(note, steps)| {
+            steps.iter().map(move |&step| Hit {
+                pos: step as f64,
+                note,
+                velocity: 100,
+            })
+        })
+        .collect();
+        let file = MidiFile {
+            hits,
+            bars: 1,
+            other_time_signatures: Vec::new(),
+            tag: None,
+        };
+        let imported = midi_import::build(&file, Mode::Gm, &[BarRange::default()]);
+        let pattern = Pattern::default();
+        pattern.set_rows(&imported.notes, &imported.names);
+        pattern.slot(0).set_hits(&imported.patterns[0]);
+        pattern
+    }
+
+    /// Like Berlin 512: the kit's name in every pad, two kicks, two snares, the clap on E1 and no
+    /// rim or side stick.
+    fn berlin_with_clap(ghost_snare: bool) -> Vec<Pad> {
+        [
+            (36, "Kick Berlin 512 Hard"),
+            (37, "Kick Berlin 512 Soft"),
+            (38, "Snare Berlin 512 Center"),
+            (39, "Snare Berlin 512 Ghost"),
+            (40, "Clap Berlin 512"),
+            (42, "Hi-Hat Berlin 512 Closed"),
+            (44, "Hi-Hat Berlin 512 Pedal"),
+            (46, "Hi-Hat Berlin 512 Open"),
+            (45, "Tom Berlin 512 Low"),
+            (48, "Tom Berlin 512 High"),
+            (49, "Crash Berlin 512"),
+            (51, "Ride Berlin 512 Bell"),
+        ]
+        .into_iter()
+        .filter(|&(note, _)| ghost_snare || note != 39)
+        .map(|(note, name)| Pad {
+            note,
+            name: name.into(),
+        })
+        .collect()
+    }
+
+    fn row_named(pattern: &Pattern, name: &str) -> usize {
+        (0..NUM_ROWS)
+            .find(|&row| pattern.name(row) == name)
+            .unwrap_or_else(|| panic!("no row {name:?}: {:?}", pattern.names()))
+    }
+
+    #[test]
+    fn a_side_stick_with_no_pad_keeps_apart_from_the_clap() {
+        let pattern = gm_with_side_stick();
+        // As imported: the side stick on E1 (40), the electric snare on F#1 (42).
+        assert_eq!(pattern.note(row_named(&pattern, "Side Stick")), 40);
+        assert_eq!(pattern.note(row_named(&pattern, "Electric Snare")), 42);
+
+        let pads = berlin_with_clap(true);
+        let outcome = apply_match(&pattern, &pads);
+        assert!(outcome.merged.is_empty(), "{:?}", outcome.merged);
+        // The clap on the clap pad, with its own steps.
+        let clap = row_named(&pattern, "Clap");
+        assert_eq!(
+            (pattern.note(clap), steps(&pattern, 0, clap)),
+            (40, vec![12])
+        );
+        // The side stick: no pad, steps kept, on a note no pad has.
+        let side_stick = row_named(&pattern, "Side Stick");
+        assert_eq!(steps(&pattern, 0, side_stick), [3, 11]);
+        assert_eq!(outcome.no_pad, [side_stick]);
+        assert!(pads.iter().all(|pad| pad.note != pattern.note(side_stick)));
+        assert_eq!(pattern.note(side_stick), 41);
+        // Two snares, two snare pads.
+        let snare = row_named(&pattern, "Snare Center");
+        let electric = row_named(&pattern, "Snare Ghost");
+        assert_eq!(
+            (pattern.note(snare), steps(&pattern, 0, snare)),
+            (38, vec![4, 12])
+        );
+        assert_eq!(
+            (pattern.note(electric), steps(&pattern, 0, electric)),
+            (39, vec![14])
+        );
+        // Every row that plays has a note of its own.
+        let mut notes: Vec<u8> = (0..NUM_ROWS)
+            .filter(|&row| !pattern.is_blank(row))
+            .map(|row| pattern.note(row))
+            .collect();
+        let count = notes.len();
+        notes.sort_unstable();
+        notes.dedup();
+        assert_eq!(notes.len(), count, "{:?}", pattern.notes());
+    }
+
+    #[test]
+    fn a_second_snare_with_no_pad_of_its_own_isnt_merged() {
+        let pattern = gm_with_side_stick();
+        let pads = berlin_with_clap(false);
+        let outcome = apply_match(&pattern, &pads);
+        assert!(outcome.merged.is_empty(), "{:?}", outcome.merged);
+        let snare = row_named(&pattern, "Snare Center");
+        assert_eq!(steps(&pattern, 0, snare), [4, 12]);
+        // Electric Snare keeps its name and steps, on a free note, not on the snare's.
+        let electric = row_named(&pattern, "Electric Snare");
+        assert_eq!(steps(&pattern, 0, electric), [14]);
+        assert!(outcome.no_pad.contains(&electric));
+        let side_stick = row_named(&pattern, "Side Stick");
+        let free = [pattern.note(side_stick), pattern.note(electric)];
+        assert_eq!(free, [39, 41]);
+        // Matching again changes nothing.
+        let again = apply_match(&pattern, &pads);
+        assert!(again.merged.is_empty());
+        assert_eq!(
+            steps(&pattern, 0, row_named(&pattern, "Electric Snare")),
+            [14]
+        );
     }
 
     /// Like Bitwig's 808 kits: 16 sounds, each with an accent pad, on 32 pads from C1.

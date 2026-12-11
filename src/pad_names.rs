@@ -340,7 +340,14 @@ fn status(action: Action, from: &str, outcome: &Outcome) -> Status {
     let missing: Vec<String> = outcome
         .no_pad
         .iter()
-        .filter_map(|&row| outcome.rows.as_ref().map(|rows| rows.names[row].clone()))
+        .filter_map(|&row| {
+            let rows = outcome.rows.as_ref()?;
+            Some(format!(
+                "{} ({})",
+                rows.names[row],
+                crate::pattern::note_name(rows.notes[row])
+            ))
+        })
         .collect();
     section(text.no_pad_title, &missing);
     Status {
