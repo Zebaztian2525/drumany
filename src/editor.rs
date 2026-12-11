@@ -9,6 +9,7 @@
 //! and text follow the smaller of the width and height ratios.
 
 use crate::export_panel;
+use crate::history::{self, History};
 use crate::i18n::{self, t, Lang};
 use crate::import_panel::{self, ImportUi, TOOLBAR_HEIGHT};
 use crate::knob::{self, knob};
@@ -66,6 +67,9 @@ const PANEL_RADIUS: u8 = 6;
 const PANEL_TITLE_FONT_SIZE: f32 = 12.0;
 /// The EN / SV buttons in the top right corner.
 const LANGUAGE_BUTTON_WIDTH: f32 = 24.0;
+/// Room on each side of "Undo" / "Redo", and between them and the language buttons.
+const HISTORY_BUTTON_PADDING: f32 = 8.0;
+const HISTORY_BUTTONS_GAP: f32 = 12.0;
 const LANGUAGE_BUTTON_HEIGHT: f32 = 15.0;
 /// The bold font family of the panel titles (Open Sans Bold, see `assets/fonts`).
 const BOLD: &str = "bold";
@@ -130,6 +134,8 @@ pub(crate) struct EditorUi {
     /// for Alt, and a press is the moment a click's modifiers mean something anyway. Nothing in
     /// Drumany uses Alt, and this is the same on every platform: only X11 needs it.
     press_modifiers: egui::Modifiers,
+    /// Undo / Redo.
+    history: History,
 }
 
 /// A row name being edited.
@@ -154,6 +160,7 @@ pub fn create(
             pads: PadsUi::default(),
             paint: None,
             press_modifiers: egui::Modifiers::NONE,
+            history: History::default(),
         },
         |ctx, _| {
             // The language every Drumany uses, from the config file.
@@ -200,6 +207,8 @@ pub(crate) fn draw_editor(
             }
         }
     });
+    editor_ui.history.begin(&params.pattern);
+    shortcuts(ui, &params.pattern, &mut editor_ui.history);
     let window = ui.max_rect();
     let s = (window.width() / WIDTH as f32).min(window.height() / HEIGHT as f32);
     ui.painter().rect_filled(window, 0.0, BACKGROUND);
@@ -220,7 +229,15 @@ pub(crate) fn draw_editor(
 
     editor_ui.patterns.follow(&params.pattern);
     let patterns = panel(ui, pattern_panel, s, t().pattern_panel);
-    language_buttons(ui, pattern_panel, s);
+    let languages_left = language_buttons(ui, pattern_panel, s);
+    history_buttons(
+        ui,
+        pattern_panel,
+        s,
+        languages_left,
+        &params.pattern,
+        &mut editor_ui.history,
+    );
     // (The A–H control notes go under the buttons, in the room below them.)
     pattern_bar::draw(
         ui,
@@ -234,18 +251,13 @@ pub(crate) fn draw_editor(
     // MIDI import on the left, MIDI control on the right.
     let midi = panel(ui, midi_panel, s, t().midi_panel);
     let midi_left = pattern_bar::draw_midi_settings(ui, midi, s, &params.pattern);
-    let undone = import_panel::draw_toolbar(
+    import_panel::draw_toolbar(
         ui,
         midi.with_max_x(midi_left - MIDI_SETTINGS_GAP * s),
         s,
-        params,
         editor_ui.patterns.shown,
         &mut editor_ui.import,
     );
-    if undone {
-        // "Undo import" put back the rows from before the match to the kit as well.
-        editor_ui.pads.forget();
-    }
 
     // An answer from Bitwig, whatever is shown; after an import, the match to the kit.
     if editor_ui.import.take_imported() && editor_ui.import.match_kit {
@@ -275,18 +287,53 @@ pub(crate) fn draw_editor(
             Pos2::new(grid_area.left(), grid_panel.top()),
             Pos2::new(grid_area.right(), grid_area.top()),
         );
-        pad_names::draw(ui, strip, s, &params.pattern, &mut editor_ui.pads);
+        pad_names::draw(ui, strip, s, &mut editor_ui.pads);
         draw_grid(ui, grid_area, s, params, playhead, editor_ui);
     }
     let controls = panel(ui, groove_panel, s, t().groove_panel);
     draw_controls(ui, controls, s, params, setter);
+
+    // What changed this frame (or, when the button goes up, this drag) is a step in the history.
+    let input = ui.input(|i| history::FrameInput {
+        pointer_down: i.pointer.primary_down(),
+        wheel: i
+            .events
+            .iter()
+            .any(|event| matches!(event, egui::Event::MouseWheel { .. })),
+        time: i.time,
+    });
+    editor_ui.history.end(&params.pattern, input);
+}
+
+/// Ctrl+Z: Undo; Ctrl+Shift+Z or Ctrl+Y: Redo (Cmd on macOS), when the window gets the keys and
+/// no text field has them.
+fn shortcuts(ui: &egui::Ui, pattern: &crate::pattern::Pattern, history: &mut History) {
+    if ui.ctx().wants_keyboard_input() {
+        return;
+    }
+    use egui::{Key, Modifiers};
+    let (redo, undo) = ui.input_mut(|i| {
+        let redo = i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
+            || i.consume_key(Modifiers::COMMAND, Key::Y);
+        let undo = !redo && i.consume_key(Modifiers::COMMAND, Key::Z);
+        (redo, undo)
+    });
+    if undo {
+        history.undo(pattern);
+    } else if redo {
+        history.redo(pattern);
+    }
+    if undo || redo {
+        history.rebase(pattern);
+    }
 }
 
 /// "EN" and "SV" in the top right corner (the right end of `panel`'s title strip): the language,
 /// for every Drumany. The one in use is lit.
-fn language_buttons(ui: &egui::Ui, panel: Rect, s: f32) {
+fn language_buttons(ui: &egui::Ui, panel: Rect, s: f32) -> f32 {
     let (width, height) = (LANGUAGE_BUTTON_WIDTH * s, LANGUAGE_BUTTON_HEIGHT * s);
-    let mut x = panel.right() - PANEL_PADDING * s - 2.0 * width - BUTTON_GAP * s;
+    let left = panel.right() - PANEL_PADDING * s - 2.0 * width - BUTTON_GAP * s;
+    let mut x = left;
     let y = panel.top() + (PANEL_HEADER * s - height) / 2.0;
     for lang in Lang::ALL {
         let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
@@ -304,6 +351,58 @@ fn language_buttons(ui: &egui::Ui, panel: Rect, s: f32) {
         ui.interact(rect, Id::new(("language-tip", lang.code())), Sense::hover())
             .on_hover_text(t().language_tooltip);
         x += width + BUTTON_GAP * s;
+    }
+    left
+}
+
+/// "Undo" and "Redo" in the PATTERN panel's title strip, left of the language buttons (whose
+/// left edge is `right`): dimmed when there is nothing to undo or redo, the tooltip says what.
+fn history_buttons(
+    ui: &egui::Ui,
+    panel: Rect,
+    s: f32,
+    right: f32,
+    pattern: &crate::pattern::Pattern,
+    history: &mut History,
+) {
+    let height = LANGUAGE_BUTTON_HEIGHT * s;
+    let y = panel.top() + (PANEL_HEADER * s - height) / 2.0;
+    let mut x = right - HISTORY_BUTTONS_GAP * s;
+    let undo_label = history.undo_label().map(str::to_owned);
+    let redo_label = history.redo_label().map(str::to_owned);
+    let buttons = [
+        (
+            false,
+            t().redo,
+            redo_label,
+            t().redo_tooltip,
+            t().nothing_to_redo,
+        ),
+        (
+            true,
+            t().undo,
+            undo_label,
+            t().undo_tooltip,
+            t().nothing_to_undo,
+        ),
+    ];
+    for (undo, text, label, tooltip, nothing) in buttons {
+        let width = crate::widgets::text_width(ui, s, text) + 2.0 * HISTORY_BUTTON_PADDING * s;
+        let rect = Rect::from_min_size(Pos2::new(x - width, y), Vec2::new(width, height));
+        x = rect.left() - BUTTON_GAP * s;
+        let id = if undo { "history-undo" } else { "history-redo" };
+        let clicked = crate::widgets::text_button(ui, s, id, rect, text, false, label.is_some());
+        let tip = label.as_deref().map_or_else(|| nothing.to_owned(), tooltip);
+        ui.interact(rect, Id::new((id, "tip")), Sense::hover())
+            .on_hover_text(tip);
+        if clicked {
+            if undo {
+                history.undo(pattern);
+            } else {
+                history.redo(pattern);
+            }
+            history.rebase(pattern);
+        }
     }
 }
 
@@ -1307,7 +1406,7 @@ mod tests {
             i18n::set_lang(lang);
             let mut import = ImportUi::default();
             if import_open {
-                import.open_for_test(&params.pattern, true);
+                import.open_for_test(true);
             }
             let mut editor_ui = EditorUi {
                 patterns: PatternBarUi::new(&params.pattern),
@@ -1318,6 +1417,7 @@ mod tests {
                 pads: PadsUi::preview(velocity_row.is_none() && width == WIDTH, &params.pattern),
                 paint: None,
                 press_modifiers: egui::Modifiers::NONE,
+                history: History::default(),
             };
             crate::preview::render(width, height, visuals(), fonts(), &dir.join(file), |ui| {
                 draw_editor(ui, &params, &setter, Some(4), &mut editor_ui)
@@ -1359,7 +1459,7 @@ mod tests {
         params.pattern.set_midi_control(true);
         params.pattern.slot(0).set_rate(Some(0));
         let mut import_ui = ImportUi::default();
-        import_ui.open_for_test(&params.pattern, matches!(shown, Shown::Import(true)));
+        import_ui.open_for_test(matches!(shown, Shown::Import(true)));
         match shown {
             Shown::Import(_) => {}
             Shown::ImportFile(tagged) => import_ui.open_file_for_test(tagged),
@@ -1380,6 +1480,7 @@ mod tests {
             pads: PadsUi::preview(false, &params.pattern),
             paint: None,
             press_modifiers: egui::Modifiers::NONE,
+            history: History::default(),
         };
         // Names of 32 characters, too wide: they end in "…" (after the match above).
         params
@@ -1573,7 +1674,8 @@ mod tests {
             "GRID",
             "Copy",
             "Get pad names",
-            "Undo import",
+            "Undo",
+            "Redo",
             "Cancel",
             "Favorites",
             "Favorites from every folder",
@@ -1591,7 +1693,8 @@ mod tests {
             "RUTNÄT",
             "Kopiera",
             "Hämta padnamn",
-            "Ångra import",
+            "Ångra",
+            "Gör om",
             "Avbryt",
             "Favoriter",
             "Favoriter från alla mappar",
@@ -1717,6 +1820,7 @@ mod tests {
                 pads: PadsUi::default(),
                 paint: None,
                 press_modifiers: egui::Modifiers::NONE,
+                history: History::default(),
             };
             crate::preview::render(WIDTH, HEIGHT, visuals(), fonts(), &dir.join(file), |ui| {
                 draw_editor(ui, &params, &setter, Some(4), &mut editor_ui)
@@ -1793,6 +1897,7 @@ mod tests {
             pads: PadsUi::default(),
             paint: None,
             press_modifiers: egui::Modifiers::NONE,
+            history: History::default(),
         };
         frame(&ctx, &params, &mut editor_ui, vec![], egui::Modifiers::NONE);
         let slot = params.pattern.slot(0);
@@ -1839,6 +1944,7 @@ mod tests {
             pads: PadsUi::default(),
             paint: None,
             press_modifiers: egui::Modifiers::NONE,
+            history: History::default(),
         };
         frame(&ctx, &params, &mut editor_ui, vec![], egui::Modifiers::NONE);
         (ctx, params, editor_ui)
@@ -1964,6 +2070,114 @@ mod tests {
         let points = [cell(&ctx, Lane::Row(0), 9), cell(&ctx, Lane::Accent, 9)];
         drag(&ctx, &params, &mut ui, &points, egui::Modifiers::NONE, 1);
         assert!(!slot.is_accent(9) && slot.is_on(0, 9));
+    }
+
+    #[test]
+    fn a_drag_in_the_grid_is_one_step_and_the_buttons_and_keys_undo_and_redo_it() {
+        i18n::set_lang(Lang::En);
+        let (ctx, params, mut ui) = empty_editor();
+        let slot = params.pattern.slot(0);
+        let none = egui::Modifiers::NONE;
+        let before = history::Snapshot::of(&params.pattern);
+        // Draw six steps, one cell a frame: one step in the history.
+        let points: Vec<Pos2> = (1..=6).map(|step| cell(&ctx, Lane::Row(4), step)).collect();
+        drag(&ctx, &params, &mut ui, &points, none, 1);
+        assert_eq!(on_steps(slot, 4), [1, 2, 3, 4, 5, 6]);
+        let drawn = history::Snapshot::of(&params.pattern);
+        assert_eq!(ui.history.len(), (1, 0));
+        assert_eq!(ui.history.undo_label(), Some("Steps A"));
+
+        // The Undo button (its tooltip says what), then Redo.
+        click(&ctx, &params, &mut ui, Id::new("history-undo"), none, none);
+        assert_eq!(history::Snapshot::of(&params.pattern), before);
+        assert_eq!(ui.history.len(), (0, 1), "Undo itself is no new step");
+        click(&ctx, &params, &mut ui, Id::new("history-redo"), none, none);
+        assert_eq!(history::Snapshot::of(&params.pattern), drawn);
+
+        // Keys: Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y (Cmd on macOS).
+        let key = |modifiers| egui::Event::Key {
+            key: egui::Key::Z,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let command = egui::Modifiers::COMMAND;
+        frame(&ctx, &params, &mut ui, vec![key(command)], command);
+        assert_eq!(history::Snapshot::of(&params.pattern), before);
+        let shift = command | egui::Modifiers::SHIFT;
+        frame(&ctx, &params, &mut ui, vec![key(shift)], shift);
+        assert_eq!(history::Snapshot::of(&params.pattern), drawn);
+        frame(&ctx, &params, &mut ui, vec![key(command)], command);
+        let y = egui::Event::Key {
+            key: egui::Key::Y,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: command,
+        };
+        frame(&ctx, &params, &mut ui, vec![y], command);
+        assert_eq!(history::Snapshot::of(&params.pattern), drawn);
+
+        // Undo, then something new: nothing left to redo.
+        frame(&ctx, &params, &mut ui, vec![key(command)], command);
+        drag(
+            &ctx,
+            &params,
+            &mut ui,
+            &[cell(&ctx, Lane::Accent, 3)],
+            none,
+            1,
+        );
+        assert_eq!(ui.history.len(), (1, 0));
+        assert_eq!(ui.history.undo_label(), Some("Accent A"));
+        assert_eq!(ui.history.redo_label(), None);
+    }
+
+    #[test]
+    fn pattern_buttons_and_row_controls_are_steps_too() {
+        i18n::set_lang(Lang::En);
+        let (ctx, params, mut ui) = empty_editor();
+        let none = egui::Modifiers::NONE;
+        let before = history::Snapshot::of(&params.pattern);
+        drag(
+            &ctx,
+            &params,
+            &mut ui,
+            &[cell(&ctx, Lane::Row(0), 0)],
+            none,
+            1,
+        );
+        for (id, label) in [
+            ("pattern-copy", None),
+            ("pattern-clear", Some("Clear A")),
+            ("pattern-paste", Some("Paste A")),
+            ("pattern-chain", Some("In chain A")),
+        ] {
+            let steps = ui.history.len().0;
+            click(&ctx, &params, &mut ui, Id::new(id), none, none);
+            match label {
+                // Copy changes nothing: no step.
+                None => assert_eq!(ui.history.len().0, steps, "{id}"),
+                Some(label) => assert_eq!(ui.history.undo_label(), Some(label), "{id}"),
+            }
+        }
+        for _ in 0..4 {
+            frame(
+                &ctx,
+                &params,
+                &mut ui,
+                vec![egui::Event::Key {
+                    key: egui::Key::Z,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                }],
+                egui::Modifiers::COMMAND,
+            );
+        }
+        assert_eq!(history::Snapshot::of(&params.pattern), before);
     }
 
     #[test]

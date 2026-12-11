@@ -25,6 +25,7 @@ Bitwig's transport.
   straight
 - With the small Drumany Helper script: rows take the names and notes of the pads in your Drum
   Machine, and kit names are left out of the row names
+- Undo and Redo for every edit in the window, up to 100 steps
 - English and Swedish
 
 ## Download

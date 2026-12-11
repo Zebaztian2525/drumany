@@ -30,8 +30,6 @@ pub struct PadsUi {
     /// The question on its way: the thread puts the answer here. (A mutex, not a channel: the
     /// editor's state must be shareable between threads.)
     pending: Option<(Action, Answer)>,
-    /// Every row, in every pattern, from before the last change. Memory only.
-    undo: Option<Rows>,
     status: Option<Status>,
     /// Rows marked "no pad": (row, its note, its name) when marked. The mark goes once the
     /// row's note or name changes.
@@ -48,7 +46,7 @@ enum Action {
     MatchAfterImport,
 }
 
-/// What the last fetch (or undo) did, next to the buttons.
+/// What the last fetch did, next to the buttons.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Status {
     pub text: String,
@@ -88,11 +86,6 @@ impl PadsUi {
         start(Action::MatchAfterImport, self);
     }
 
-    /// The rows were put back from elsewhere ("Undo import"): nothing here applies any more.
-    pub fn forget(&mut self) {
-        *self = Self::default();
-    }
-
     /// As if Bitwig had just answered "Match by name" after an import.
     #[cfg(test)]
     pub fn answer_for_test(&mut self, reply: Reply) {
@@ -130,7 +123,7 @@ impl PadsUi {
 }
 
 /// The buttons and status in the title strip `strip` (the panel's own title is in the middle).
-pub fn draw(ui: &egui::Ui, strip: Rect, s: f32, pattern: &Pattern, pads: &mut PadsUi) {
+pub fn draw(ui: &egui::Ui, strip: Rect, s: f32, pads: &mut PadsUi) {
     let height = BUTTON_HEIGHT * s;
     // Each button as wide as its text needs, in either language.
     let button = |x: f32, label: &str| {
@@ -149,13 +142,6 @@ pub fn draw(ui: &egui::Ui, strip: Rect, s: f32, pattern: &Pattern, pads: &mut Pa
         let rect = button(x, label);
         if text_button(ui, s, id, rect, label, busy, idle) {
             start(action, pads);
-        }
-        x = rect.right() + BUTTON_GAP * s;
-    }
-    if pads.undo.is_some() {
-        let rect = button(x, t().undo);
-        if text_button(ui, s, "pads-undo", rect, t().undo, false, idle) {
-            undo(pattern, pads);
         }
         x = rect.right() + BUTTON_GAP * s;
     }
@@ -181,15 +167,6 @@ pub fn draw(ui: &egui::Ui, strip: Rect, s: f32, pattern: &Pattern, pads: &mut Pa
         );
         let response = ui.interact(area, Id::new("pads-status"), Sense::hover());
         response.on_hover_text(status.tooltip.as_deref().unwrap_or(&status.text));
-    }
-}
-
-/// "Undo": every row as it was before the last change.
-fn undo(pattern: &Pattern, pads: &mut PadsUi) {
-    if let Some(rows) = pads.undo.take() {
-        rows.write_to(pattern);
-        pads.no_pad.clear();
-        pads.status = Some(Status::info(t().undone.into()));
     }
 }
 
@@ -289,7 +266,12 @@ fn finish(action: Action, pattern: &Pattern, result: Result<Reply, FetchError>, 
     let after = outcome.rows.clone().expect("rows afterwards");
     if after != before {
         after.write_to(pattern);
-        pads.undo = Some(before);
+        // A step in the Undo history; after an import, part of the import's step.
+        match action {
+            Action::Names => crate::history::label(t().get_pad_names.into()),
+            Action::Match => crate::history::label(t().match_by_name.into()),
+            Action::MatchAfterImport => crate::history::join_last(),
+        }
     }
     pads.no_pad = outcome
         .no_pad
@@ -466,7 +448,6 @@ mod tests {
             .unwrap()
             .contains("Settings > Controllers > Add controller > Drumany > Drumany Helper"));
         assert_eq!(pattern.notes(), crate::pattern::DEFAULT_NOTES);
-        assert!(pads.undo.is_none());
         finish(Action::Names, &pattern, reply(&[]), &mut pads);
         assert_eq!(
             pads.status.unwrap().text,
@@ -484,17 +465,31 @@ mod tests {
     }
 
     #[test]
-    fn undo_puts_every_row_and_step_back() {
+    fn get_and_match_are_steps_in_the_history_that_undo_puts_back() {
+        use crate::history::{FrameInput, History, Snapshot};
+        crate::i18n::set_lang(crate::i18n::Lang::En);
         let pattern = Pattern::default();
         pattern.slot(1).set_step(3, 7, true);
-        let before = Rows::of(&pattern);
-        let mut pads = PadsUi::default();
-        let answer: Answer = Arc::new(Mutex::new(Some(reply(&[(36, "BD"), (51, "Ride")]))));
-        pads.pending = Some((Action::Match, answer));
-        poll(&egui::Context::default(), &pattern, &mut pads);
-        assert_ne!(Rows::of(&pattern), before);
-        undo(&pattern, &mut pads);
-        assert_eq!(Rows::of(&pattern), before);
-        assert!(pads.no_pad.is_empty() && pads.undo.is_none());
+        let before = Snapshot::of(&pattern);
+        let mut history = History::default();
+        for (action, label) in [
+            (Action::Match, "Match by name"),
+            (Action::Names, "Get pad names"),
+        ] {
+            let mut pads = PadsUi::default();
+            let answer: Answer = Arc::new(Mutex::new(Some(reply(&[
+                (36, "BD"),
+                (51, "Ride"),
+                (60, "Zap"),
+            ]))));
+            pads.pending = Some((action, answer));
+            history.begin(&pattern);
+            poll(&egui::Context::default(), &pattern, &mut pads);
+            history.end(&pattern, FrameInput::default());
+            assert_eq!(history.undo_label(), Some(label));
+            assert_ne!(Snapshot::of(&pattern), before);
+            history.undo(&pattern);
+            assert_eq!(Snapshot::of(&pattern), before);
+        }
     }
 }

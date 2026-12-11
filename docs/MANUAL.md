@@ -135,6 +135,9 @@ files:
 - Windows: `%APPDATA%\drumany\config.json`
 - macOS: `~/Library/Application Support/drumany/config.json`
 
+Next to them, **Undo** and **Redo** step back and forth through your changes (see [Undo and
+Redo](#undo-and-redo)).
+
 ### PATTERN
 
 ![The PATTERN panel](images/pattern.png)
@@ -160,7 +163,7 @@ From left to right:
 ![The MIDI panel](images/midi.png)
 
 - **Import** opens the MIDI file browser (see [Importing MIDI](#8-importing-midi)). After an
-  import, **Undo import** and a short summary appear next to it.
+  import, a short summary appears next to it.
 - **Export** saves the shown pattern, or all of A–H, as a MIDI file (see [Exporting
   MIDI](#9-exporting-midi)).
 - On the right: the MIDI control settings (see [MIDI control](#7-midi-control)).
@@ -194,6 +197,31 @@ Row names can be up to 32 characters. A name that doesn't fit ends in "…"; hov
 ![The GROOVE panel](images/groove.png)
 
 Nine knobs that shape how the pattern is played. They are ordinary Bitwig parameters, so you can automate and modulate them. See [Groove](#11-groove).
+
+### Undo and Redo
+
+**Undo** and **Redo**, at the top right of the PATTERN panel, take back and bring back what you
+changed in the window, one step at a time, up to 100 steps:
+
+- steps, accents (in a row and in the Accent lane), ratchets and velocities;
+- row names, **Note**, **Acc** and **L**, and **M** / **S**;
+- each pattern's Length, Rate, Bars and In chain;
+- **Paste** and **Clear**;
+- a MIDI import (with **Split across patterns** and **Match to kit**: one step);
+- **Get pad names** and **Match by name**.
+
+A whole drag (drawing or erasing steps, a velocity lane, dragging a Note, Acc or L box) is one
+step, and so are mouse-wheel turns on one box close together. Hover over a button to see what it
+will undo or redo ("Undo: Import Groove 09.mid"); a dimmed button has nothing to do. Changing
+something after an Undo clears what Redo could bring back.
+
+Not in the history: the GROOVE knobs (they are Bitwig parameters: use Bitwig's own Undo), which
+pattern is shown or playing, and the MIDI settings. The history lives only while the window's
+Drumany is loaded; it isn't saved with the project.
+
+If the plugin window gets your keys, **Ctrl+Z** is Undo and **Ctrl+Shift+Z** or **Ctrl+Y** is
+Redo (**⌘** on macOS). Bitwig keeps many keys for itself, so the buttons always work where the
+keys don't.
 
 ---
 
@@ -358,8 +386,8 @@ Click **Import** to open the browser. It starts in the folder you used last.
 Notes are rounded to the nearest 16th. Two to four even hits of one note within a step become a ratchet. Files are read as 4/4; you get a warning when a file says otherwise. If the file uses more than 16 different notes, the rest are left out, and the summary says which.
 
 The rows are shared by all patterns, so an import renames them for every pattern.
-**Undo import** puts every row and pattern back as it was before the import (and before the
-match to the kit after it).
+**Undo** puts every row and pattern back as it was before the import (and before the match to
+the kit after it): the import is one step.
 
 ### Favorites
 
@@ -445,7 +473,8 @@ Makes the rows mirror the kit, keeping your beat:
 The rows are then sorted by note, the red rows after them and the empty ones last. Steps move with their rows in all patterns.
 
 The status line tells you what happened ("From track: Drums – 9 matched, 3 new from kit");
-hover over it for the full list. **Undo** puts everything back as it was.
+hover over it for the full list. **Undo** (top right of the PATTERN panel) puts everything back
+as it was.
 
 ### The kit's name is left out
 
@@ -539,7 +568,7 @@ trick works with ½× for a half-time breakdown.
 - **A row name is red.** Your kit has no pad for that row, but it has steps, so Drumany kept it.
   Give it a note or a name that is in the kit.
 - **An import changed the other patterns' sounds.** The rows are shared by all patterns. Use
-  **Undo import** right away, or import into a new Drumany.
+  **Undo** right away, or import into a new Drumany.
 - **Pattern clicks don't switch the pattern.** Auto-Advance or MIDI control is on: they decide
   what plays, and a click only shows the pattern.
 
@@ -579,5 +608,7 @@ trick works with ½× for a half-time breakdown.
 | Export panel | Click a file | Use its name |
 | Export panel | Enter | Export |
 | Status line | Hover | Details of the last Get/Match |
+| Undo / Redo | Click | Take back / bring back the last change (hover: which) |
+| Window | Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y (⌘ on macOS) | Undo / Redo, if the window gets the keys |
 | EN / SV | Click | Language (for every Drumany) |
 | Window corner | Drag | Resize |

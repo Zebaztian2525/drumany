@@ -9,6 +9,7 @@ mod editor;
 mod export_panel;
 mod export_tag;
 mod groove;
+mod history;
 mod i18n;
 mod import_panel;
 mod kit;

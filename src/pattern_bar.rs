@@ -351,10 +351,12 @@ pub fn draw(
     ) {
         if let Some(copied) = &bar.clipboard {
             slot.set_content(copied);
+            crate::history::label((t().undo_paste)(PATTERN_NAMES[bar.shown]));
         }
     }
     if text_button(ui, s, "pattern-clear", clear, t().clear, false, true) {
         slot.clear();
+        crate::history::label((t().undo_clear)(PATTERN_NAMES[bar.shown]));
     }
 
     debug_assert!(bar.shown < NUM_PATTERNS);

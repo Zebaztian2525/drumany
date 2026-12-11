@@ -1,7 +1,7 @@
 //! The MIDI import browser: an "Import" button above the grid that opens a panel over it with
 //! folders and .mid files, a mapping mode (Auto / Bitwig / General MIDI), which bars to take (from
-//! bar N, one or two bars), a preview of what the import will do, and "Undo import" to put the
-//! rows back as they were.
+//! bar N, one or two bars) and a preview of what the import will do. An import (with the match to
+//! the kit after it) is one step in the editor's Undo history ([`crate::history`]).
 //!
 //! Everything here runs on the GUI thread: files are read and parsed here, and the result is
 //! written to the pattern through its normal lock-free setters.
@@ -10,7 +10,6 @@ use crate::config;
 use crate::editor::{corner_radius, BACKGROUND, BUTTON_FONT_SIZE, FONT_SIZE, STEP_OFF, TEXT};
 use crate::export_panel::{ExportDialog, Outcome};
 use crate::i18n::t;
-use crate::kit::Rows;
 use crate::midi_import::{self, guess_mode, BarRange, Guess, Imported, MidiFile, Mode};
 use crate::pattern::{NUM_PATTERNS, PATTERN_NAMES};
 use crate::widgets::{star_toggle, text_button, text_width, DIM_TEXT};
@@ -23,7 +22,6 @@ use std::path::{Path, PathBuf};
 /// Height of the import toolbar.
 pub const TOOLBAR_HEIGHT: f32 = 22.0;
 const IMPORT_BUTTON_WIDTH: f32 = 70.0;
-const UNDO_BUTTON_WIDTH: f32 = 100.0;
 /// The panel sits inside the editor's import panel frame: same surface.
 const PANEL_FILL: Color32 = crate::theme::PANEL;
 use crate::theme::WARNING_TEXT;
@@ -46,15 +44,12 @@ pub struct ImportUi {
     browser: Option<Browser>,
     /// Import into the shown pattern and the ones after it, the chosen number of bars each.
     distribute: bool,
-    /// Every row in every pattern from before the last import (and the match to the kit after
-    /// it). Memory only, until the next import.
-    undo: Option<Rows>,
     /// "Match to kit": after an import, match the rows to the Drum Machine in Bitwig if
     /// Drumany Helper answers.
     pub match_kit: bool,
     /// An import just happened (the editor starts the match to the kit).
     imported: bool,
-    /// What the last import, undo or export did, shown next to the buttons.
+    /// What the last import or export did, shown next to the buttons.
     status: Option<String>,
     /// The export dialog, when open (never together with the import browser).
     pub export: Option<ExportDialog>,
@@ -66,7 +61,6 @@ impl Default for ImportUi {
             mode: Mode::Auto,
             browser: None,
             distribute: false,
-            undo: None,
             match_kit: true,
             imported: false,
             status: None,
@@ -93,9 +87,9 @@ impl ImportUi {
     }
 
     /// Tests: the panel open on a 4-bar file in 3/4 with the longest texts (Auto's guess,
-    /// spread over patterns, a time signature warning), and "Undo import" with a status.
+    /// spread over patterns, a time signature warning), and a status.
     #[cfg(test)]
-    pub fn open_for_test(&mut self, pattern: &crate::pattern::Pattern, distribute: bool) {
+    pub fn open_for_test(&mut self, distribute: bool) {
         use crate::midi_import::Hit;
         let file = MidiFile {
             hits: (0..64)
@@ -110,7 +104,6 @@ impl ImportUi {
             tag: None,
         };
         self.distribute = distribute;
-        self.undo = Some(Rows::of(pattern));
         self.status = Some((t().imported)("a long file name.mid", "bars 1–2"));
         self.browser = Some(Browser {
             dir: PathBuf::new(),
@@ -260,7 +253,7 @@ impl ImportUi {
         browser.show_favorites = true;
     }
 
-    /// Tests: close the panel (the toolbar keeps "Undo import" and the status).
+    /// Tests: close the panel (the toolbar keeps the status).
     #[cfg(test)]
     pub fn close_for_test(&mut self) {
         self.browser = None;
@@ -481,17 +474,8 @@ fn paragraph(ui: &egui::Ui, pos: Pos2, width: f32, s: f32, text: String, color: 
     bottom
 }
 
-/// "Import", "Export", "Undo import" and what the last of them did. Returns true when the
-/// import was undone.
-pub fn draw_toolbar(
-    ui: &egui::Ui,
-    rect: Rect,
-    s: f32,
-    params: &DrumanyParams,
-    shown: usize,
-    import: &mut ImportUi,
-) -> bool {
-    let mut undone = false;
+/// "Import", "Export" and what the last of them did.
+pub fn draw_toolbar(ui: &egui::Ui, rect: Rect, s: f32, shown: usize, import: &mut ImportUi) {
     let button = |x: f32, width: f32| {
         Rect::from_min_size(
             Pos2::new(x, rect.top()),
@@ -534,21 +518,6 @@ pub fn draw_toolbar(
     }
     x += (IMPORT_BUTTON_WIDTH + 6.0) * s;
 
-    if import.undo.is_some() {
-        if text_button(
-            ui,
-            s,
-            "import-undo",
-            button(x, UNDO_BUTTON_WIDTH),
-            t().undo_import,
-            false,
-            true,
-        ) {
-            undone = undo(params, import);
-        }
-        x += (UNDO_BUTTON_WIDTH + 6.0) * s;
-    }
-
     if let Some(status) = &import.status {
         let area = rect.with_min_x(x + 6.0 * s);
         ui.painter().with_clip_rect(area).text(
@@ -559,18 +528,6 @@ pub fn draw_toolbar(
             DIM_TEXT,
         );
     }
-    undone
-}
-
-/// "Undo import": the rows as before the import, in every pattern; the match to the kit after it
-/// goes too. True if there was something to undo.
-fn undo(params: &DrumanyParams, import: &mut ImportUi) -> bool {
-    let Some(rows) = import.undo.take() else {
-        return false;
-    };
-    rows.write_to(&params.pattern);
-    import.status = Some(t().import_undone.into());
-    true
 }
 
 /// "General MIDI, 4 rows, length 32" (one pattern) or "General MIDI, 6 rows" (several), for the
@@ -1107,7 +1064,7 @@ pub fn draw_panel(
 }
 
 /// Write the selected file's preview into the shown pattern (and, distributing, the ones after
-/// it), keeping what it replaces for undo.
+/// it): a step in the Undo history, named after the file.
 fn apply(params: &DrumanyParams, shown: usize, import: &mut ImportUi) {
     let Some(browser) = import.browser.take() else {
         return;
@@ -1120,7 +1077,7 @@ fn apply(params: &DrumanyParams, shown: usize, import: &mut ImportUi) {
     };
     let pattern = &params.pattern;
     let targets = shown..(shown + imported.patterns.len()).min(NUM_PATTERNS);
-    import.undo = Some(Rows::of(pattern));
+    crate::history::label((t().undo_import_file)(&file_name(&selected.path)));
     import.imported = true;
     pattern.set_rows(&imported.notes, &imported.names);
     if let Some(accent_notes) = &imported.accent_notes {
@@ -1150,10 +1107,14 @@ mod tests {
 
     #[test]
     fn undoing_an_import_undoes_the_match_to_the_kit_after_it_too() {
+        use crate::history::{FrameInput, History, Snapshot};
+        crate::i18n::set_lang(crate::i18n::Lang::En);
         let params = DrumanyParams::default();
         let pattern = &params.pattern;
         pattern.slot(4).set_step(15, 9, true);
-        let before = Rows::of(pattern);
+        let before = Snapshot::of(pattern);
+        let mut history = History::default();
+        let up = FrameInput::default();
 
         // Import a GM kick and bongo into A.
         let file = MidiFile {
@@ -1180,9 +1141,11 @@ mod tests {
             ..ImportUi::default()
         };
         assert!(import.match_kit, "on by default");
+        history.begin(pattern);
         apply(&params, 0, &mut import);
+        history.end(pattern, up);
         assert!(import.take_imported() && !import.take_imported());
-        let imported = Rows::of(pattern);
+        let imported = Snapshot::of(pattern);
 
         // Drumany Helper answers: the rows are matched to the kit.
         let mut pads = PadsUi::default();
@@ -1199,12 +1162,18 @@ mod tests {
                 },
             ],
         });
+        history.begin(pattern);
         crate::pad_names::poll(&egui::Context::default(), pattern, &mut pads);
+        history.end(pattern, up);
         assert_eq!(&pattern.names()[..2], ["BD", "Ride"]);
-        assert_ne!(Rows::of(pattern), imported);
+        assert_ne!(Snapshot::of(pattern), imported);
 
-        assert!(undo(&params, &mut import));
-        assert_eq!(Rows::of(pattern), before);
-        assert!(!undo(&params, &mut import));
+        // One step: the import with its match.
+        assert_eq!(history.len(), (1, 0));
+        assert_eq!(history.undo_label(), Some("Import beat.mid"));
+        history.undo(pattern);
+        assert_eq!(Snapshot::of(pattern), before);
+        history.redo(pattern);
+        assert_eq!(&pattern.names()[..2], ["BD", "Ride"]);
     }
 }
