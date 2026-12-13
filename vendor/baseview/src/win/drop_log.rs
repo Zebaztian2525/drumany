@@ -23,7 +23,9 @@ pub(super) fn log(line: &str) {
 /// The process and thread the window is opened on.
 pub(super) fn log_window_opened() {
     let (process, thread) = unsafe { (GetCurrentProcessId(), GetCurrentThreadId()) };
-    log(&format!("window opened: process {process}, thread {thread}"));
+    // The commit a GitHub Actions build was made from, so the log says which test build ran.
+    let build = option_env!("GITHUB_SHA").map_or("local", |sha| &sha[..sha.len().min(7)]);
+    log(&format!("window opened: build {build}, process {process}, thread {thread}"));
 }
 
 /// `name` = `hr` as hex, with the name of the result where it is one we expect.

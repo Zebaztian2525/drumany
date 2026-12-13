@@ -77,9 +77,11 @@ pub(super) struct DropTarget {
     // and handling drag move events gets awkward on the client end otherwise
     drag_position: Point,
     drop_data: DropData,
-    /// Drumany: `DragOver` has been logged since the last `DragEnter` (it comes many times a
-    /// second, so only the first is).
-    logged_over: bool,
+    /// Drumany: for the log, the effects the source allows and the answer of the latest
+    /// `DragEnter` / `DragOver` (`DragOver` comes many times a second, so it's logged only when
+    /// one of them changes), and how many `DragOver`s have come since `DragEnter`.
+    last_over: (DWORD, DWORD),
+    overs: u32,
 }
 
 /// Drumany: the paths in a `HDROP`, shared with the `WM_DROPFILES` fallback in `window.rs`.
@@ -168,14 +170,35 @@ unsafe fn file_name_of(data_object: &IDataObject) -> Option<std::path::PathBuf> 
     path.filter(|p: &std::path::PathBuf| !p.as_os_str().is_empty())
 }
 
-/// Drumany: what a drop effect is called, for the log.
-fn effect_name(effect: DWORD) -> &'static str {
-    match effect {
-        DROPEFFECT_NONE => "none",
-        DROPEFFECT_COPY => "copy",
-        DROPEFFECT_MOVE => "move",
-        DROPEFFECT_LINK => "link",
-        _ => "other",
+/// Drumany: `wanted` if the source allows it, else the first of copy, link and move it allows.
+fn allowed_effect(wanted: DWORD, allowed: DWORD) -> DWORD {
+    if wanted == DROPEFFECT_NONE || wanted & allowed != 0 {
+        return wanted;
+    }
+    [DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE]
+        .iter()
+        .copied()
+        .find(|effect| effect & allowed != 0)
+        .unwrap_or(DROPEFFECT_NONE)
+}
+
+/// Drumany: drop effects as words, for the log ("copy+move", "none").
+fn effect_name(effect: DWORD) -> String {
+    let names: Vec<&str> = [
+        (DROPEFFECT_COPY, "copy"),
+        (DROPEFFECT_MOVE, "move"),
+        (DROPEFFECT_LINK, "link"),
+        (DROPEFFECT_SCROLL, "scroll"),
+    ]
+    .iter()
+    .copied()
+    .filter(|(flag, _)| effect & flag != 0)
+    .map(|(_, name)| name)
+    .collect();
+    if names.is_empty() {
+        "none".to_owned()
+    } else {
+        names.join("+")
     }
 }
 
@@ -188,7 +211,8 @@ impl DropTarget {
 
             drag_position: Point::new(0.0, 0.0),
             drop_data: DropData::None,
-            logged_over: false,
+            last_over: (0, 0),
+            overs: 0,
         }
     }
 
@@ -206,13 +230,17 @@ impl DropTarget {
                 window_state.handler_mut().as_mut().unwrap().on_event(&mut window, event);
 
             if let Some(pdwEffect) = pdwEffect {
-                match event_status {
-                    EventStatus::AcceptDrop(DropEffect::Copy) => *pdwEffect = DROPEFFECT_COPY,
-                    EventStatus::AcceptDrop(DropEffect::Move) => *pdwEffect = DROPEFFECT_MOVE,
-                    EventStatus::AcceptDrop(DropEffect::Link) => *pdwEffect = DROPEFFECT_LINK,
-                    EventStatus::AcceptDrop(DropEffect::Scroll) => *pdwEffect = DROPEFFECT_SCROLL,
-                    _ => *pdwEffect = DROPEFFECT_NONE,
-                }
+                let wanted = match event_status {
+                    EventStatus::AcceptDrop(DropEffect::Copy) => DROPEFFECT_COPY,
+                    EventStatus::AcceptDrop(DropEffect::Move) => DROPEFFECT_MOVE,
+                    EventStatus::AcceptDrop(DropEffect::Link) => DROPEFFECT_LINK,
+                    EventStatus::AcceptDrop(DropEffect::Scroll) => DROPEFFECT_SCROLL,
+                    _ => DROPEFFECT_NONE,
+                };
+                // Drumany: on the way in, `*pdwEffect` holds the effects the source allows. An
+                // answer it doesn't allow counts as none, so the drop becomes a `DragLeave`;
+                // answer one it does allow instead.
+                *pdwEffect = allowed_effect(wanted, *pdwEffect);
             }
         }
     }
@@ -312,11 +340,14 @@ impl DropTarget {
             data: drop_target.drop_data.clone(),
         };
 
+        let allowed = *pdwEffect;
         drop_target.on_event(Some(pdwEffect), event);
-        drop_target.logged_over = false;
+        drop_target.last_over = (allowed, *pdwEffect);
+        drop_target.overs = 0;
         drop_log::log(&format!(
-            "DragEnter: {:?}, answered {}",
+            "DragEnter: {:?}, keys 0x{grfKeyState:X}, source allows {}, answered {}",
             drop_target.drop_data,
+            effect_name(allowed),
             effect_name(*pdwEffect)
         ));
         S_OK
@@ -342,10 +373,17 @@ impl DropTarget {
             data: drop_target.drop_data.clone(),
         };
 
+        let allowed = *pdwEffect;
         drop_target.on_event(Some(pdwEffect), event);
-        if !drop_target.logged_over {
-            drop_target.logged_over = true;
-            drop_log::log(&format!("DragOver (first), answered {}", effect_name(*pdwEffect)));
+        drop_target.overs += 1;
+        if drop_target.last_over != (allowed, *pdwEffect) {
+            drop_target.last_over = (allowed, *pdwEffect);
+            drop_log::log(&format!(
+                "DragOver #{}: source allows {}, answered {}",
+                drop_target.overs,
+                effect_name(allowed),
+                effect_name(*pdwEffect)
+            ));
         }
         S_OK
     }
@@ -353,7 +391,12 @@ impl DropTarget {
     unsafe extern "system" fn drag_leave(this: *mut IDropTarget) -> HRESULT {
         let drop_target = &mut *(this as *mut DropTarget);
         drop_target.on_event(None, MouseEvent::DragLeft);
-        drop_log::log("DragLeave");
+        drop_log::log(&format!(
+            "DragLeave after {} DragOver(s), last: source allows {}, answered {}",
+            drop_target.overs,
+            effect_name(drop_target.last_over.0),
+            effect_name(drop_target.last_over.1)
+        ));
         S_OK
     }
 
@@ -379,10 +422,13 @@ impl DropTarget {
             data: drop_target.drop_data.clone(),
         };
 
+        let allowed = *pdwEffect;
         drop_target.on_event(Some(pdwEffect), event);
         drop_log::log(&format!(
-            "Drop: {:?}, answered {}",
+            "Drop after {} DragOver(s): {:?}, keys 0x{grfKeyState:X}, source allows {}, answered {}",
+            drop_target.overs,
             drop_target.drop_data,
+            effect_name(allowed),
             effect_name(*pdwEffect)
         ));
         S_OK

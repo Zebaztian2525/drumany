@@ -124,8 +124,8 @@ Why: on Windows 11 (Bitwig, in VirtualBox) a dropped `.mid` did nothing. basevie
 said so. OLE drag and drop needs a single-threaded apartment; if the host has already made the
 thread multithreaded, both fail.
 
-- New, `src/win/drop_log.rs`: appends lines to `%TEMP%\drumany-drop.log`: the process and thread
-  when a window opens, the COM apartment before `OleInitialize`, the results of `OleInitialize`
+- New, `src/win/drop_log.rs`: appends lines to `%TEMP%\drumany-drop.log`: the build (the commit, for a
+  GitHub Actions build), process and thread when a window opens, the COM apartment before `OleInitialize`, the results of `OleInitialize`
   and `RegisterDragDrop` (as hex, with the name of the expected ones), and each `DragEnter`, the
   first `DragOver` after it, `DragLeave`, `Drop` and `WM_DROPFILES` with the files and the
   answered effect. Also declares `OleUninitialize` and `ReleaseStgMedium`, which winapi 0.3
@@ -140,6 +140,9 @@ thread multithreaded, both fail.
   `WM_DROPFILES`); the `STGMEDIUM` from `GetData` is released (it leaked).
   When the source doesn't give `CF_HDROP`, the formats it offers are logged and the older
   single-file format `FileNameW` is tried instead.
+  The effects the source allows are logged with each answer (`DragOver` only when they change,
+  and its count at `DragLeave` / `Drop`), and the answer is always one the source allows: an
+  answer it doesn't allow counts as none, which turns the drop into a `DragLeave`.
 - `Cargo.toml`: winapi features `processthreadsapi`, `objidlbase` and `winbase`.
 
 ## When updating nih-plug
