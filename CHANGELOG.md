@@ -2,6 +2,15 @@
 
 All notable changes to Drumany are listed here.
 
+## 0.5.0 (unreleased)
+
+New features.
+
+- A row menu: right-click a row's name to copy, paste, move (trade with another row) or clear
+  the row's steps in the shown pattern. Row accents, velocities, ratchets and the row's own
+  length go with the steps; the row's name, notes and channel stay. Each action is one Undo
+  step. (#6)
+
 ## 0.4.0 – 2026-12-13
 
 New features. **Dragging out is Linux only for now**: on Windows and macOS this version works as

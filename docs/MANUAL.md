@@ -226,7 +226,8 @@ changed in the window, one step at a time, up to 100 steps:
 - steps, accents (in a row and in the Accent lane), ratchets and velocities;
 - row names, **Note**, **Acc**, **L** and **Ch**, and **M** / **S**;
 - each pattern's Length, Rate, Bars and In chain;
-- **Paste** and **Clear**;
+- **Paste** and **Clear**, and the row menu's **Paste steps**, **Move steps to row…** and
+  **Clear row**;
 - a MIDI import (with **Split across patterns** and **Match to kit**: one step);
 - **Get pad names** and **Match by name**.
 
@@ -293,6 +294,21 @@ Why? Soft hi-hats between loud ones, or a snare roll that builds, without changi
   default (row 1 = C1, row 2 = C#1, and so on).
 - **Name**: double-click, type, then press **Enter** to keep it or **Escape** to cancel.
 - **An empty row** ("–") plays nothing. Double-click and give it a name to use it.
+
+### The row menu
+
+Right-click a row's name for its menu. It works on the row's steps in the pattern you see:
+
+- **Copy steps**: remember the row's steps.
+- **Paste steps**: put the copied steps in this row, replacing its own. They can come from
+  another row or another pattern.
+- **Move steps to row…**: pick a row; the two rows trade steps.
+- **Clear row**: no steps left in the row.
+
+The steps take their row accents, velocities, ratchets and the row's own length (**L**) with
+them. The row itself stays as it is: its name, **Note**, **Acc** and **Ch** don't move, so moved
+steps play the other row's sound. The Accent lane belongs to the whole pattern and stays too.
+Each action is one step in [Undo](#undo-and-redo).
 
 ### MIDI channels
 
@@ -645,6 +661,7 @@ trick works with ½× for a half-time breakdown.
 | Accent lane | Click / drag | Accent on/off for the whole step |
 | Row name | Double-click | Rename (Enter keeps, Escape cancels) |
 | Row name | Hover | The whole name, when it ends in "…" |
+| Row name | Right-click | Row menu: copy, paste, move or clear the row's steps (shown pattern) |
 | M / S | Click | Mute / solo the row (all patterns) |
 | V | Click | Open/close the row's velocity lane |
 | Velocity lane | Click / drag | Set the step's velocity |

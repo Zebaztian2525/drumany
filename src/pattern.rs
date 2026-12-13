@@ -79,6 +79,19 @@ macro_rules! set_bit {
     }};
 }
 
+/// One row's steps in one pattern, for the row menu's Copy, Paste and Move: what goes with the
+/// steps. The row's name, notes and channel are the row's own and stay; the accent lane is shared
+/// by every row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RowSteps {
+    steps: u32,
+    row_accents: u32,
+    ratchets: u64,
+    velocities: [u8; NUM_STEPS],
+    /// Own length (0 = follow the pattern's).
+    length: u8,
+}
+
 /// One of the patterns A–H.
 pub struct Slot {
     steps: [AtomicU32; NUM_ROWS],
@@ -271,6 +284,50 @@ impl Slot {
 
     pub fn set_in_chain(&self, on: bool) {
         self.in_chain.store(on, Ordering::Relaxed);
+    }
+
+    /// `row`'s steps, with their row accents, ratchets, velocities and the row's own length.
+    pub fn row(&self, row: usize) -> RowSteps {
+        RowSteps {
+            steps: self.row_steps(row),
+            row_accents: self.row_accents(row),
+            ratchets: self.ratchets[row].load(Ordering::Relaxed),
+            velocities: std::array::from_fn(|step| self.step_velocity(row, step)),
+            length: self.row_length(row) as u8,
+        }
+    }
+
+    /// Put `steps` in `row` (Paste).
+    pub fn set_row(&self, row: usize, steps: &RowSteps) {
+        self.steps[row].store(steps.steps, Ordering::Relaxed);
+        self.row_accents[row].store(steps.row_accents & steps.steps, Ordering::Relaxed);
+        self.ratchets[row].store(steps.ratchets, Ordering::Relaxed);
+        for (step, &velocity) in steps.velocities.iter().enumerate() {
+            self.set_step_velocity(row, step, velocity);
+        }
+        self.set_row_length(row, steps.length as usize);
+    }
+
+    /// `a` and `b` trade steps (Move steps to row).
+    pub fn swap_rows(&self, a: usize, b: usize) {
+        let (steps_a, steps_b) = (self.row(a), self.row(b));
+        self.set_row(a, &steps_b);
+        self.set_row(b, &steps_a);
+    }
+
+    /// No steps in `row`: no row accents, ratchets or velocities either. Its length stays, as
+    /// Clear keeps the pattern's.
+    pub fn clear_row(&self, row: usize) {
+        self.set_row(
+            row,
+            &RowSteps {
+                steps: 0,
+                row_accents: 0,
+                ratchets: 0,
+                velocities: [0; NUM_STEPS],
+                length: self.row_length(row) as u8,
+            },
+        );
     }
 
     /// Everything, for saving and copying.
@@ -803,6 +860,61 @@ impl<'a> PersistentField<'a, PatternState> for Pattern {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Row 1 of pattern C with a bit of everything: steps, a row accent, a ratchet, a velocity
+    /// and its own length.
+    fn busy_row(pattern: &Pattern) -> RowSteps {
+        let slot = pattern.slot(2);
+        slot.set_step(1, 0, true);
+        slot.set_step(1, 6, true);
+        slot.set_row_accent(1, 6, true);
+        slot.set_ratchet(1, 0, 3);
+        slot.set_step_velocity(1, 6, 90);
+        slot.set_row_length(1, 7);
+        slot.row(1)
+    }
+
+    #[test]
+    fn row_steps_copy_move_and_clear_and_the_row_itself_stays() {
+        let pattern = Pattern::default();
+        let slot = pattern.slot(2);
+        slot.clear();
+        let busy = busy_row(&pattern);
+        let (names, notes, channels) = (pattern.names(), pattern.notes(), pattern.channels());
+        slot.set_accent(6, true);
+
+        // Paste into row 5 of another pattern: everything that goes with the steps.
+        pattern.slot(4).set_row(5, &busy);
+        let other = pattern.slot(4);
+        assert!(other.is_on(5, 0) && other.is_on(5, 6));
+        assert!(other.is_row_accent(5, 6));
+        assert_eq!(other.ratchet(5, 0), 3);
+        assert_eq!(other.step_velocity(5, 6), 90);
+        assert_eq!(other.row_length(5), 7);
+        assert!(!other.is_accent(6), "the accent lane is the pattern's own");
+
+        // Move: rows 1 and 3 trade steps.
+        slot.set_step(3, 2, true);
+        let three = slot.row(3);
+        slot.swap_rows(1, 3);
+        assert_eq!(slot.row(3), busy);
+        assert_eq!(slot.row(1), three);
+        slot.swap_rows(1, 3);
+
+        // Clear: nothing left but its length.
+        slot.clear_row(1);
+        assert_eq!(slot.row_steps(1), 0);
+        assert_eq!(slot.row_accents(1), 0);
+        assert_eq!(slot.ratchet(1, 0), 1);
+        assert_eq!(slot.step_velocity(1, 6), 0);
+        assert_eq!(slot.row_length(1), 7);
+        assert!(slot.is_accent(6));
+
+        // Names, notes and channels never moved.
+        assert_eq!(pattern.names(), names);
+        assert_eq!(pattern.notes(), notes);
+        assert_eq!(pattern.channels(), channels);
+    }
 
     fn load_into(pattern: &Pattern, json: &str) {
         pattern.set(serde_json::from_str(json).expect("old state should deserialize"));

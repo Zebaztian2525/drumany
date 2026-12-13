@@ -133,6 +133,8 @@ const DROP_FRAME_WIDTH: f32 = 2.0;
 const DROP_HINT_FONT_SIZE: f32 = 15.0;
 const DROP_HINT_PADDING_X: f32 = 18.0;
 const DROP_HINT_PADDING_Y: f32 = 10.0;
+/// The row menu's least width (points).
+const ROW_MENU_WIDTH: f32 = 150.0;
 /// Space between a row name and its M button.
 const NAME_PADDING: f32 = 6.0;
 
@@ -142,6 +144,8 @@ pub(crate) struct EditorUi {
     /// The row whose velocity lane is open. One at a time; the lane takes room from the other rows.
     velocity_row: Option<usize>,
     name_edit: Option<NameEdit>,
+    /// The row menu's Copy steps, for Paste steps (in any row, any pattern).
+    row_clipboard: Option<crate::pattern::RowSteps>,
     import: ImportUi,
     /// Pad names from Bitwig.
     pads: PadsUi,
@@ -155,6 +159,16 @@ pub(crate) struct EditorUi {
     press_modifiers: egui::Modifiers,
     /// Undo / Redo.
     history: History,
+}
+
+/// What the row menu (right-click on a row name) asks for, on the shown pattern.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowAction {
+    Copy,
+    Paste,
+    /// Trade steps with this row.
+    MoveTo(usize),
+    Clear,
 }
 
 /// A row name being edited.
@@ -175,6 +189,7 @@ pub fn create(
             patterns: PatternBarUi::new(&params.pattern),
             velocity_row: None,
             name_edit: None,
+            row_clipboard: None,
             import: ImportUi::default(),
             pads: PadsUi::default(),
             paint: None,
@@ -788,15 +803,25 @@ fn draw_grid(
             Vec2::new(name_width - NAME_PADDING * s, cell_h),
         );
         let no_pad = editor_ui.pads.is_no_pad(pattern, row);
-        row_name(
+        let action = row_name(
             ui,
             name_rect,
             s,
             pattern,
             row,
             no_pad,
+            editor_ui.row_clipboard.is_some(),
             &mut editor_ui.name_edit,
         );
+        if let Some(action) = action {
+            row_action(
+                pattern,
+                editor_ui.patterns.shown,
+                row,
+                action,
+                &mut editor_ui.row_clipboard,
+            );
+        }
 
         let mute_x = area.left() + name_width;
         let solo_x = mute_x + button_size_max + button_gap;
@@ -1137,6 +1162,47 @@ fn velocity_bar(
 }
 
 /// Row name. Double click → text field; Enter saves, Esc (or clicking elsewhere) cancels.
+/// Do what the row menu asked for, in pattern `shown`: one Undo step each.
+fn row_action(
+    pattern: &Pattern,
+    shown: usize,
+    row: usize,
+    action: RowAction,
+    clipboard: &mut Option<crate::pattern::RowSteps>,
+) {
+    let slot = pattern.slot(shown);
+    let name = |row: usize| shown_name(&pattern.name(row));
+    match action {
+        RowAction::Copy => *clipboard = Some(slot.row(row)),
+        RowAction::Paste => {
+            if let Some(steps) = clipboard {
+                slot.set_row(row, steps);
+                crate::history::label((t().undo_paste_row)(&name(row)));
+            }
+        }
+        RowAction::MoveTo(other) => {
+            slot.swap_rows(row, other);
+            crate::history::label((t().undo_move_row)(&name(row), &name(other)));
+        }
+        RowAction::Clear => {
+            slot.clear_row(row);
+            crate::history::label((t().undo_clear_row)(&name(row)));
+        }
+    }
+}
+
+/// A row name as shown: "–" for a blank one.
+fn shown_name(name: &str) -> String {
+    if name.trim().is_empty() {
+        "–".to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
+/// The row's name (double-click: rename) with its family strip, and its menu (right-click).
+/// Returns what the menu asked for.
+#[allow(clippy::too_many_arguments)]
 fn row_name(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -1144,8 +1210,9 @@ fn row_name(
     pattern: &Pattern,
     row: usize,
     no_pad: bool,
+    can_paste: bool,
     name_edit: &mut Option<NameEdit>,
-) {
+) -> Option<RowAction> {
     // The family strip, then the name.
     let name = pattern.name(row);
     let strip_h = rect.height() * FAMILY_STRIP_HEIGHT;
@@ -1180,7 +1247,7 @@ fn row_name(
         } else if response.lost_focus() {
             *name_edit = None;
         }
-        return;
+        return None;
     }
 
     // A blank row: "–", dimmed. A row the kit has no pad for: red.
@@ -1203,6 +1270,7 @@ fn row_name(
     );
     crate::widgets::log_text(&shown, rect, drawn, false);
     let response = ui.interact(rect, Id::new(("name", row)), Sense::click());
+    let action = row_menu(&response, pattern, row, can_paste);
     if response.double_clicked() {
         *name_edit = Some(NameEdit {
             row,
@@ -1219,9 +1287,59 @@ fn row_name(
             response.on_hover_text(name);
         }
     } else if cut {
-        // Shortened: the whole name on hover.
-        response.on_hover_text(name);
+        // Shortened: the whole name on hover, and the help.
+        crate::help::tip(response.on_hover_text(name), t().row_name_tip);
+    } else {
+        crate::help::tip(response, t().row_name_tip);
     }
+    action
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the row whose menu was drawn last.
+    static ROW_MENU_SHOWN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// The row menu, on a right-click on the row's name.
+fn row_menu(
+    response: &egui::Response,
+    pattern: &Pattern,
+    row: usize,
+    can_paste: bool,
+) -> Option<RowAction> {
+    let mut action = None;
+    response.context_menu(|ui| {
+        #[cfg(test)]
+        ROW_MENU_SHOWN.set(Some(row));
+        ui.set_min_width(ROW_MENU_WIDTH);
+        if ui.button(t().row_copy).clicked() {
+            action = Some(RowAction::Copy);
+            ui.close_menu();
+        }
+        if ui
+            .add_enabled(can_paste, egui::Button::new(t().row_paste))
+            .clicked()
+        {
+            action = Some(RowAction::Paste);
+            ui.close_menu();
+        }
+        ui.menu_button(t().row_move, |ui| {
+            for other in (0..NUM_ROWS).filter(|&other| other != row) {
+                let label = format!("{}  {}", other + 1, shown_name(&pattern.name(other)));
+                if ui.button(label).clicked() {
+                    action = Some(RowAction::MoveTo(other));
+                    ui.close_menu();
+                }
+            }
+        });
+        ui.separator();
+        if ui.button(t().row_clear).clicked() {
+            action = Some(RowAction::Clear);
+            ui.close_menu();
+        }
+    });
+    action
 }
 
 /// `text` as it fits in `width`: whole, or as much as fits followed by "…" (true when cut).
@@ -1692,6 +1810,7 @@ mod tests {
                 patterns: PatternBarUi::new(&params.pattern),
                 velocity_row,
                 name_edit: None,
+                row_clipboard: None,
                 import,
                 // The longest message: no reply from Bitwig (start size); a match (smallest).
                 pads: PadsUi::preview(velocity_row.is_none() && width == WIDTH, &params.pattern),
@@ -1730,6 +1849,7 @@ mod tests {
                 patterns: PatternBarUi::new(&params.pattern),
                 velocity_row: None,
                 name_edit: None,
+                row_clipboard: None,
                 import,
                 pads: PadsUi::default(),
                 paint: None,
@@ -1799,6 +1919,7 @@ mod tests {
             patterns: PatternBarUi::new(&params.pattern),
             velocity_row: None,
             name_edit: None,
+            row_clipboard: None,
             import,
             pads: PadsUi::preview(false, &params.pattern),
             paint: None,
@@ -2140,6 +2261,7 @@ mod tests {
                 patterns: PatternBarUi::new(pattern),
                 velocity_row,
                 name_edit: None,
+                row_clipboard: None,
                 import,
                 pads: PadsUi::default(),
                 paint: None,
@@ -2560,6 +2682,80 @@ mod tests {
     }
 
     #[test]
+    fn row_menu_actions_are_one_undo_step_each_on_the_shown_pattern() {
+        use crate::history::FrameInput;
+        i18n::set_lang(Lang::En);
+        let (ctx, params, mut ui) = empty_editor();
+        let pattern = &params.pattern;
+        ui.patterns.shown = 1;
+        let slot = pattern.slot(1);
+        slot.clear();
+        slot.set_step(0, 4, true);
+        slot.set_step_velocity(0, 4, 77);
+        let mut history = crate::history::History::default();
+        let mut run = |action: RowAction, row: usize, clipboard: &mut Option<_>| {
+            history.begin(pattern);
+            row_action(pattern, 1, row, action, clipboard);
+            history.end(pattern, FrameInput::default());
+        };
+        let mut clipboard = None;
+
+        // Copy changes nothing; Paste puts the steps in row 2.
+        run(RowAction::Copy, 0, &mut clipboard);
+        run(RowAction::Paste, 2, &mut clipboard);
+        assert!(slot.is_on(2, 4) && slot.step_velocity(2, 4) == 77);
+        assert!(
+            pattern.slot(0).row_steps(2) != slot.row_steps(2),
+            "only the shown pattern"
+        );
+        // Move: rows 2 and 5 trade; Clear empties row 0.
+        run(RowAction::MoveTo(5), 2, &mut clipboard);
+        assert!(slot.is_on(5, 4) && !slot.is_on(2, 4));
+        run(RowAction::Clear, 0, &mut clipboard);
+        assert_eq!(slot.row_steps(0), 0);
+
+        assert_eq!(history.len(), (3, 0), "Copy isn't a change");
+        let names = pattern.names();
+        assert_eq!(
+            history.undo_label(),
+            Some(format!("Clear row: {}", names[0]).as_str())
+        );
+        history.undo(pattern);
+        assert_eq!(
+            history.undo_label(),
+            Some(format!("Move steps: {}, {}", names[2], names[5]).as_str())
+        );
+        history.undo(pattern);
+        assert!(slot.is_on(2, 4) && !slot.is_on(5, 4));
+        history.undo(pattern);
+        assert_eq!(slot.row_steps(2), 0);
+
+        // A right-click on a name opens the menu.
+        let name = ctx
+            .read_response(Id::new(("name", 3)))
+            .unwrap()
+            .rect
+            .center();
+        let right = |pressed| egui::Event::PointerButton {
+            pos: name,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let none = egui::Modifiers::NONE;
+        frame(
+            &ctx,
+            &params,
+            &mut ui,
+            vec![egui::Event::PointerMoved(name), right(true)],
+            none,
+        );
+        frame(&ctx, &params, &mut ui, vec![right(false)], none);
+        frame(&ctx, &params, &mut ui, vec![], none);
+        assert_eq!(ROW_MENU_SHOWN.take(), Some(3), "the row menu is open");
+    }
+
+    #[test]
     fn the_colours_button_turns_family_colours_on_and_off() {
         let (ctx, params, mut ui) = empty_editor();
         let none = egui::Modifiers::NONE;
@@ -2593,6 +2789,7 @@ mod tests {
             patterns: PatternBarUi::new(&params.pattern),
             velocity_row: None,
             name_edit: None,
+            row_clipboard: None,
             import: ImportUi::default(),
             pads: PadsUi::default(),
             paint: None,
@@ -2640,6 +2837,7 @@ mod tests {
             patterns: PatternBarUi::new(&params.pattern),
             velocity_row: None,
             name_edit: None,
+            row_clipboard: None,
             import: ImportUi::default(),
             pads: PadsUi::default(),
             paint: None,
