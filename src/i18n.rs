@@ -234,6 +234,13 @@ pub struct Text {
     pub row_paste: &'static str,
     pub row_move: &'static str,
     pub row_clear: &'static str,
+    /// The row menu's Fill submenu, its entries ("2nd step") and the Undo label.
+    pub row_fill: &'static str,
+    pub row_fill_every: fn(usize) -> String,
+    pub undo_fill_row: fn(usize, &str) -> String,
+    /// The GRID strip's drawing stride ("Draw" 1–4) and its help tip.
+    pub draw_every: &'static str,
+    pub draw_every_tip: &'static str,
     pub undo_paste_row: fn(&str) -> String,
     pub undo_move_row: fn(&str, &str) -> String,
     pub undo_clear_row: fn(&str) -> String,
@@ -491,12 +498,18 @@ note no pad uses; give it a note or a name that is in the kit.",
     undo_solo: |row| format!("Solo: {row}"),
     undo_paste: |p| format!("Paste {p}"),
     undo_clear: |p| format!("Clear {p}"),
-    row_name_tip: "Double-click to rename. Right-click for the row menu: copy, paste, move or \
-        clear this row's steps in the shown pattern.",
+    row_name_tip: "Double-click to rename. Right-click for the row menu: copy, paste, move, fill \
+        or clear this row's steps in the shown pattern.",
     row_copy: "Copy steps",
     row_paste: "Paste steps",
     row_move: "Move steps to row…",
     row_clear: "Clear row",
+    row_fill: "Fill every…",
+    row_fill_every: |n| format!("{} step", english_ordinal(n)),
+    undo_fill_row: |n, row| format!("Fill every {} step: {row}", english_ordinal(n)),
+    draw_every: "Draw",
+    draw_every_tip: "Dragging to draw lights every Nth step, counted from where the drag \
+        starts (Ctrl-drag for row accents too). 1 = every step. Erasing takes every step.",
     undo_paste_row: |row| format!("Paste steps: {row}"),
     undo_move_row: |a, b| format!("Move steps: {a}, {b}"),
     undo_clear_row: |row| format!("Clear row: {row}"),
@@ -769,11 +782,17 @@ kitet.",
     undo_paste: |p| format!("Klistra in {p}"),
     undo_clear: |p| format!("Rensa {p}"),
     row_name_tip: "Dubbelklicka för att byta namn. Högerklicka för radmenyn: kopiera, klistra \
-        in, flytta eller rensa radens steg i det visade mönstret.",
+        in, flytta, fyll eller rensa radens steg i det visade mönstret.",
     row_copy: "Kopiera steg",
     row_paste: "Klistra in steg",
     row_move: "Flytta steg till rad…",
     row_clear: "Rensa rad",
+    row_fill: "Fyll vart…",
+    row_fill_every: |n| format!("{} steg", swedish_ordinal(n)),
+    undo_fill_row: |n, row| format!("Fyll vart {} steg: {row}", swedish_ordinal(n)),
+    draw_every: "Rita",
+    draw_every_tip: "Att dra för att rita tänder vart N:e steg, räknat från där draget börjar \
+        (även Ctrl-drag för radaccenter). 1 = alla steg. Att sudda tar alla steg.",
     undo_paste_row: |row| format!("Klistra in steg: {row}"),
     undo_move_row: |a, b| format!("Flytta steg: {a}, {b}"),
     undo_clear_row: |row| format!("Rensa rad: {row}"),
@@ -892,6 +911,28 @@ med.",
     exported: |name| format!("Exporterade {name}"),
     could_not_write_file: |e| format!("Kunde inte spara filen: {e}"),
 };
+
+/// "2nd", "3rd", "4th", "11th", "21st" …
+fn english_ordinal(n: usize) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
+}
+
+/// "2:a", "3:e", "4:e", "21:a" …
+fn swedish_ordinal(n: usize) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (_, 11 | 12) => "e",
+        (1 | 2, _) => "a",
+        _ => "e",
+    };
+    format!("{n}:{suffix}")
+}
 
 #[cfg(test)]
 mod tests {

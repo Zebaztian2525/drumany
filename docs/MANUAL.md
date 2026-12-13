@@ -242,8 +242,8 @@ changed in the window, one step at a time, up to 100 steps:
 - steps, accents (in a row and in the Accent lane), ratchets and velocities;
 - row names, **Note**, **Acc**, **L** and **Ch**, and **M** / **S**;
 - each pattern's Length, Rate, Bars and In chain;
-- **Paste** and **Clear**, and the row menu's **Paste steps**, **Move steps to row…** and
-  **Clear row**;
+- **Paste** and **Clear**, and the row menu's **Paste steps**, **Move steps to row…**,
+  **Fill every…** and **Clear row**;
 - a MIDI import (with **Split across patterns** and **Match to kit**: one step);
 - **Get pad names** and **Match by name**.
 
@@ -268,6 +268,11 @@ keys don't.
 
 - **Click** a step to turn it on or off.
 - **Drag** to draw or erase. The first step decides: start on an empty step and you draw, start on a lit step and you erase. You can drag across several rows. A drag that starts on the Accent lane only changes the Accent lane.
+- **Draw 1 · 2 · 3 · 4**, at the top right of the GRID panel, sets how a drag *draws*: 1 lights
+  every step it passes (the default), 2 every 2nd step, and so on, counted from the step where
+  the drag starts, in every row it crosses. Draw 4 and one drag gives you a four-on-the-floor
+  kick. It works for Ctrl+drag (row accents) and the Accent lane too. Erasing is not affected: it
+  takes every step it passes. The setting belongs to the window, not to the project.
 - **Right-click** a step to set its **ratchets**: 1 → 2 → 3 → 4 → 1 hits within the step. Small
   vertical lines show the count. Ratchets are great for hi-hat rolls and snare flams.
 
@@ -319,6 +324,9 @@ Right-click a row's name for its menu. It works on the row's steps in the patter
 - **Paste steps**: put the copied steps in this row, replacing its own. They can come from
   another row or another pattern.
 - **Move steps to row…**: pick a row; the two rows trade steps.
+- **Fill every…** 2nd, 3rd, 4th or 8th step: the row gets steps 1, 3, 5 … (or 1, 4, 7 …, and so
+  on) up to its length (its own **L**, or the pattern's), and nothing else: its old steps,
+  accents, velocities and ratchets go, as with Clear row.
 - **Clear row**: no steps left in the row.
 
 The steps take their row accents, velocities, ratchets and the row's own length (**L**) with
@@ -681,13 +689,14 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
 |-------|--------|------|
 | Step | Click | Step on/off |
 | Step | Drag | Draw or erase (the first step decides), across rows too |
+| Draw 1 · 2 · 3 · 4 (GRID) | Click | A drawing drag lights every step, or every 2nd, 3rd or 4th from where it starts |
 | Step | Ctrl+click / Ctrl+drag (⌘+click / ⌘+drag on macOS) | The row's own accent (turns the step on) |
 | Step | Shift+click | The row ends on this step (row length) |
 | Step | Right-click | Ratchets 1 → 2 → 3 → 4 → 1 |
 | Accent lane | Click / drag | Accent on/off for the whole step |
 | Row name | Double-click | Rename (Enter keeps, Escape cancels) |
 | Row name | Hover | The whole name, when it ends in "…" |
-| Row name | Right-click | Row menu: copy, paste, move or clear the row's steps (shown pattern) |
+| Row name | Right-click | Row menu: copy, paste, move, fill or clear the row's steps (shown pattern) |
 | M / S | Click | Mute / solo the row (all patterns) |
 | V | Click | Open/close the row's velocity lane |
 | Velocity lane | Click / drag | Set the step's velocity |

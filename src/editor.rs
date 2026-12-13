@@ -85,6 +85,10 @@ const FAMILY_STRIP_HEIGHT: f32 = 0.7;
 const NAME_WIDTH: f32 = 150.0 + FAMILY_STRIP_WIDTH + FAMILY_STRIP_GAP;
 const BUTTON_SIZE: f32 = 20.0;
 const BUTTON_GAP: f32 = 4.0;
+/// The Draw setting's strides, and room around it in the GRID title strip.
+const DRAW_EVERY: [usize; 4] = [1, 2, 3, 4];
+const DRAW_EVERY_GAP: f32 = 12.0;
+const DRAW_LABEL_GAP: f32 = 5.0;
 /// The row's MIDI note, right of the V button.
 const NOTE_WIDTH: f32 = 32.0;
 /// The frame around a step with its row's own accent.
@@ -148,6 +152,8 @@ pub(crate) struct EditorUi {
     row_clipboard: Option<crate::pattern::RowSteps>,
     /// The colours panel (see [`crate::colours_panel`]) is open.
     colours_open: bool,
+    /// Draw 1–4 in the GRID strip: a drawing drag lights every this many steps. Not saved.
+    draw_every: usize,
     import: ImportUi,
     /// Pad names from Bitwig.
     pads: PadsUi,
@@ -170,8 +176,13 @@ enum RowAction {
     Paste,
     /// Trade steps with this row.
     MoveTo(usize),
+    /// Only every this many steps on.
+    Fill(usize),
     Clear,
 }
+
+/// The row menu's Fill entries: every 2nd, 3rd, 4th and 8th step.
+const FILL_EVERY: [usize; 4] = [2, 3, 4, 8];
 
 /// A row name being edited.
 struct NameEdit {
@@ -193,6 +204,7 @@ pub fn create(
             name_edit: None,
             row_clipboard: None,
             colours_open: false,
+            draw_every: 1,
             import: ImportUi::default(),
             pads: PadsUi::default(),
             paint: None,
@@ -344,11 +356,18 @@ pub(crate) fn draw_editor(
             Pos2::new(grid_area.right(), grid_area.top()),
         );
         let colours = family_colours_button(ui, strip, s, &mut editor_ui.colours_open);
+        let draw_left = draw_every_buttons(
+            ui,
+            strip,
+            s,
+            colours.left() - DRAW_EVERY_GAP * s,
+            &mut editor_ui.draw_every,
+        );
         pad_names::draw(
             ui,
             strip,
             s,
-            colours.left() - BUTTON_GAP * s,
+            draw_left - DRAW_EVERY_GAP * s,
             &mut editor_ui.pads,
         );
         draw_grid(ui, grid_area, s, params, playhead, editor_ui);
@@ -486,6 +505,48 @@ fn drag_all_handle(ui: &egui::Ui, panel: Rect, s: f32, started: &mut bool) -> bo
         true,
     );
     crate::drag_out::starts(ui, &response, started)
+}
+
+/// "Draw 1 2 3 4" in the GRID title strip, ending at `right`: the drawing stride for drags,
+/// the one in use lit. Returns its left edge.
+fn draw_every_buttons(ui: &egui::Ui, strip: Rect, s: f32, right: f32, every: &mut usize) -> f32 {
+    let height = LANGUAGE_BUTTON_HEIGHT * s;
+    let y = strip.center().y - height / 2.0;
+    let mut x = right - DRAW_EVERY.len() as f32 * (height + BUTTON_GAP * s) + BUTTON_GAP * s;
+    let buttons_left = x;
+    for n in DRAW_EVERY {
+        let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::splat(height));
+        if crate::widgets::text_button(
+            ui,
+            s,
+            ("draw-every", n),
+            rect,
+            &n.to_string(),
+            *every == n,
+            true,
+        ) {
+            *every = n;
+        }
+        x += height + BUTTON_GAP * s;
+    }
+    let label = t().draw_every;
+    let label_width = crate::widgets::text_width(ui, s, label);
+    let label_left = buttons_left - DRAW_LABEL_GAP * s - label_width;
+    let room = Rect::from_min_max(
+        Pos2::new(label_left, y),
+        Pos2::new(buttons_left - DRAW_LABEL_GAP * s, y + height),
+    );
+    let drawn = ui.painter().text(
+        Pos2::new(room.left(), strip.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(BUTTON_FONT_SIZE * s),
+        TEXT,
+    );
+    crate::widgets::log_text(label, room, drawn, false);
+    let all = Rect::from_min_max(room.min, Pos2::new(right, y + height));
+    crate::help::tip_at(ui, all, "draw-every", t().draw_every_tip);
+    label_left
 }
 
 /// "Colours" at the right end of the GRID title strip: opens and closes the colours panel (lit
@@ -948,7 +1009,14 @@ fn draw_grid(
     }
 
     let spacing = cell_w.min(cell_h) / 3.0;
-    if paint_by_drag(ui, &cells, slot, spacing, &mut editor_ui.paint) {
+    if paint_by_drag(
+        ui,
+        &cells,
+        slot,
+        spacing,
+        editor_ui.draw_every,
+        &mut editor_ui.paint,
+    ) {
         ui.ctx().request_repaint();
     }
 }
@@ -973,6 +1041,10 @@ pub(crate) struct Paint {
     done: Vec<(Lane, usize)>,
     /// Where the pointer was last.
     last: Pos2,
+    /// The step the drag started on, and the drawing stride: drawing lights only every
+    /// `every`th step counted from `start` (erasing takes every step).
+    start: usize,
+    every: usize,
 }
 
 impl Paint {
@@ -990,6 +1062,10 @@ impl Paint {
         if (lane == Lane::Accent) != self.accent_lane || self.done.contains(&(lane, step)) {
             return false;
         }
+        let off_stride = (step as i64 - self.start as i64).rem_euclid(self.every.max(1) as i64);
+        if self.on && off_stride != 0 {
+            return false;
+        }
         self.done.push((lane, step));
         let changed = self.is_on(slot, lane, step) != self.on;
         match lane {
@@ -1004,12 +1080,14 @@ impl Paint {
 /// Left button down on a step and drag: the first cell decides draw (it was off) or erase (it
 /// was on), and every cell the pointer passes gets the same, once, across rows too. The path is
 /// followed in short pieces (`spacing`), so a fast drag skips nothing. Ctrl (read from the press,
-/// as Shift): the row accents. A plain click is a drag that goes nowhere. True if a cell changed.
+/// as Shift): the row accents. A plain click is a drag that goes nowhere. Drawing lights only
+/// every `every`th step from the first (the Draw setting). True if a cell changed.
 fn paint_by_drag(
     ui: &egui::Ui,
     cells: &[(Lane, usize, Rect)],
     slot: &Slot,
     spacing: f32,
+    every: usize,
     paint: &mut Option<Paint>,
 ) -> bool {
     let (events, down) = ui.input(|i| (i.events.clone(), i.pointer.primary_down()));
@@ -1051,6 +1129,8 @@ fn paint_by_drag(
                     on: false,
                     done: Vec::new(),
                     last: pos,
+                    start: step,
+                    every,
                 };
                 new.on = !new.is_on(slot, lane, step);
                 changed |= new.apply(slot, lane, step);
@@ -1195,6 +1275,10 @@ fn row_action(
         RowAction::MoveTo(other) => {
             slot.swap_rows(row, other);
             crate::history::label((t().undo_move_row)(&name(row), &name(other)));
+        }
+        RowAction::Fill(every) => {
+            slot.fill_row(row, every);
+            crate::history::label((t().undo_fill_row)(every, &name(row)));
         }
         RowAction::Clear => {
             slot.clear_row(row);
@@ -1348,6 +1432,14 @@ fn row_menu(
                 }
             }
         });
+        ui.menu_button(t().row_fill, |ui| {
+            for every in FILL_EVERY {
+                if ui.button((t().row_fill_every)(every)).clicked() {
+                    action = Some(RowAction::Fill(every));
+                    ui.close_menu();
+                }
+            }
+        });
         ui.separator();
         if ui.button(t().row_clear).clicked() {
             action = Some(RowAction::Clear);
@@ -1358,7 +1450,12 @@ fn row_menu(
 }
 
 /// `text` as it fits in `width`: whole, or as much as fits followed by "…" (true when cut).
-fn fit_with_ellipsis(ui: &egui::Ui, text: &str, font: &FontId, width: f32) -> (String, bool) {
+pub(crate) fn fit_with_ellipsis(
+    ui: &egui::Ui,
+    text: &str,
+    font: &FontId,
+    width: f32,
+) -> (String, bool) {
     let fits = |text: &str| {
         ui.fonts(|fonts| {
             fonts
@@ -1827,6 +1924,7 @@ mod tests {
                 name_edit: None,
                 row_clipboard: None,
                 colours_open: false,
+                draw_every: 1,
                 import,
                 // The longest message: no reply from Bitwig (start size); a match (smallest).
                 pads: PadsUi::preview(velocity_row.is_none() && width == WIDTH, &params.pattern),
@@ -1854,6 +1952,7 @@ mod tests {
                 name_edit: None,
                 row_clipboard: None,
                 colours_open: true,
+                draw_every: 1,
                 import,
                 pads: PadsUi::default(),
                 paint: None,
@@ -1895,6 +1994,7 @@ mod tests {
                 name_edit: None,
                 row_clipboard: None,
                 colours_open: false,
+                draw_every: 1,
                 import,
                 pads: PadsUi::default(),
                 paint: None,
@@ -1970,6 +2070,7 @@ mod tests {
             name_edit: None,
             row_clipboard: None,
             colours_open: matches!(shown, Shown::Colours),
+            draw_every: 1,
             import,
             pads: PadsUi::preview(false, &params.pattern),
             paint: None,
@@ -2320,6 +2421,7 @@ mod tests {
                 name_edit: None,
                 row_clipboard: None,
                 colours_open: panel == "colours",
+                draw_every: 1,
                 import,
                 pads: PadsUi::default(),
                 paint: None,
@@ -2935,6 +3037,7 @@ mod tests {
             name_edit: None,
             row_clipboard: None,
             colours_open: false,
+            draw_every: 1,
             import: ImportUi::default(),
             pads: PadsUi::default(),
             paint: None,
@@ -2984,6 +3087,7 @@ mod tests {
             name_edit: None,
             row_clipboard: None,
             colours_open: false,
+            draw_every: 1,
             import: ImportUi::default(),
             pads: PadsUi::default(),
             paint: None,
@@ -3114,6 +3218,97 @@ mod tests {
         let points = [cell(&ctx, Lane::Row(0), 9), cell(&ctx, Lane::Accent, 9)];
         drag(&ctx, &params, &mut ui, &points, egui::Modifiers::NONE, 1);
         assert!(!slot.is_accent(9) && slot.is_on(0, 9));
+    }
+
+    #[test]
+    fn draw_2_lights_every_2nd_step_from_the_drag_start_and_erasing_takes_them_all() {
+        let (ctx, params, mut ui) = empty_editor();
+        let slot = params.pattern.slot(0);
+        let none = egui::Modifiers::NONE;
+        assert_eq!(ui.draw_every, 1, "every step by default");
+        click(
+            &ctx,
+            &params,
+            &mut ui,
+            Id::new(("draw-every", 2)),
+            none,
+            none,
+        );
+        assert_eq!(ui.draw_every, 2);
+        // From step 3 to 9 and back to 1: 3, 5, 7, 9 and (backwards from 3) 1.
+        let mut points: Vec<Pos2> = (3..=9).map(|step| cell(&ctx, Lane::Row(1), step)).collect();
+        points.extend((1..=8).rev().map(|step| cell(&ctx, Lane::Row(1), step)));
+        drag(&ctx, &params, &mut ui, &points, none, 1);
+        assert_eq!(on_steps(slot, 1), [1, 3, 5, 7, 9]);
+        // Across rows: the same columns, counted from where it started.
+        let points = [
+            cell(&ctx, Lane::Row(2), 4),
+            cell(&ctx, Lane::Row(2), 6),
+            cell(&ctx, Lane::Row(3), 7),
+        ];
+        drag(&ctx, &params, &mut ui, &points, none, 1);
+        assert_eq!(on_steps(slot, 2), [4, 6]);
+        assert_eq!(on_steps(slot, 3), [] as [usize; 0]);
+        // Ctrl-drag: row accents on every 2nd step too (on steps that are on).
+        let points: Vec<Pos2> = (1..=5).map(|step| cell(&ctx, Lane::Row(1), step)).collect();
+        drag(&ctx, &params, &mut ui, &points, egui::Modifiers::COMMAND, 1);
+        let accented: Vec<usize> = (0..NUM_STEPS)
+            .filter(|&s| slot.is_row_accent(1, s))
+            .collect();
+        assert_eq!(accented, [1, 3, 5]);
+        // Erasing (started on a lit step) takes every step it passes.
+        let points: Vec<Pos2> = (1..=9).map(|step| cell(&ctx, Lane::Row(1), step)).collect();
+        drag(&ctx, &params, &mut ui, &points, none, 1);
+        assert_eq!(on_steps(slot, 1), [] as [usize; 0]);
+        // The accent lane draws every 2nd too.
+        let points: Vec<Pos2> = (0..=4).map(|step| cell(&ctx, Lane::Accent, step)).collect();
+        drag(&ctx, &params, &mut ui, &points, none, 1);
+        let accents: Vec<usize> = (0..NUM_STEPS).filter(|&s| slot.is_accent(s)).collect();
+        assert_eq!(accents, [0, 2, 4]);
+    }
+
+    #[test]
+    fn fill_every_nth_replaces_the_row_in_its_length_as_one_undo_step() {
+        use crate::history::FrameInput;
+        i18n::set_lang(Lang::En);
+        let pattern = Pattern::default();
+        pattern.set_name(0, "Kick");
+        let slot = pattern.slot(2);
+        slot.clear();
+        slot.set_length(16);
+        slot.set_step(0, 1, true);
+        slot.set_step_velocity(0, 1, 40);
+        let mut history = crate::history::History::default();
+        let mut clipboard = None;
+        let mut run = |action, row| {
+            history.begin(&pattern);
+            row_action(&pattern, 2, row, action, &mut clipboard);
+            history.end(&pattern, FrameInput::default());
+        };
+        run(RowAction::Fill(4), 0);
+        assert_eq!(on_steps(slot, 0), [0, 4, 8, 12]);
+        assert_eq!(
+            slot.step_velocity(0, 1),
+            0,
+            "the old step is gone, velocity and all"
+        );
+        // A row of its own length: within it.
+        slot.set_row_length(5, 7);
+        run(RowAction::Fill(3), 5);
+        assert_eq!(on_steps(slot, 5), [0, 3, 6]);
+        assert_eq!(slot.row_length(5), 7);
+        assert_eq!(history.len(), (2, 0));
+        assert_eq!(history.undo_label(), Some("Fill every 3rd step: Pad 6"));
+        history.undo(&pattern);
+        assert_eq!(history.undo_label(), Some("Fill every 4th step: Kick"));
+        history.undo(&pattern);
+        assert_eq!(on_steps(slot, 0), [1]);
+        assert_eq!(slot.step_velocity(0, 1), 40);
+        i18n::set_lang(Lang::Sv);
+        assert_eq!((t().undo_fill_row)(2, "BD"), "Fyll vart 2:a steg: BD");
+        assert_eq!((t().row_fill_every)(8), "8:e steg");
+        i18n::set_lang(Lang::En);
+        assert_eq!((t().row_fill_every)(2), "2nd step");
     }
 
     #[test]

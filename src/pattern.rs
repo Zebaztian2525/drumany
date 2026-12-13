@@ -330,6 +330,16 @@ impl Slot {
         );
     }
 
+    /// `row` with only every `every`th step on, from step 1 to the end of the row's length (its
+    /// own, or the pattern's): the rest cleared as [`Slot::clear_row`].
+    pub fn fill_row(&self, row: usize, every: usize) {
+        self.clear_row(row);
+        let length = self.played_row_length(row, NUM_STEPS);
+        for step in (0..length).step_by(every.max(1)) {
+            self.set_step(row, step, true);
+        }
+    }
+
     /// Everything, for saving and copying.
     pub fn snapshot(&self) -> SlotState {
         SlotState {

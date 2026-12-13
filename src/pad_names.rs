@@ -166,11 +166,14 @@ pub fn draw(ui: &egui::Ui, strip: Rect, s: f32, right: f32, pads: &mut PadsUi) {
         let area = strip
             .with_min_x((strip.center().x + TITLE_ROOM / 2.0 * s).max(x + BUTTON_GAP * s))
             .with_max_x(right);
+        // Too long for the room: it ends in "…" (the tooltip has it whole).
+        let font = FontId::proportional(BUTTON_FONT_SIZE * s);
+        let (shown, _) = crate::editor::fit_with_ellipsis(ui, &status.text, &font, area.width());
         ui.painter().with_clip_rect(area).text(
             Pos2::new(area.left(), area.center().y),
             Align2::LEFT_CENTER,
-            &status.text,
-            FontId::proportional(BUTTON_FONT_SIZE * s),
+            shown,
+            font,
             if status.warning {
                 WARNING_TEXT
             } else {

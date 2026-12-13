@@ -14,7 +14,8 @@ Bitwig's transport.
 - Eight patterns A–H, each with its own length and Rate as a note value (1/1 to 1/32T,
   including 8th, 16th and 32nd triplets)
 - Polymeter: any row can loop on its own length
-- A row menu to copy, paste, move or clear a row's steps
+- A row menu to copy, paste, move, fill (every 2nd, 3rd, 4th or 8th step) or clear a row's
+  steps, and drag-drawing of every 2nd, 3rd or 4th step
 - A MIDI channel per row, and drum family colours (your own, if you like) on the rows and,
   optionally, the lit steps
 - Auto-Advance: chain patterns into a song structure, counted from the song start

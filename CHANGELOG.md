@@ -22,6 +22,11 @@ New features.
   family colours (the on/off from before), a swatch per drum family that opens a colour picker,
   and Reset. A colour you pick is used for the family's strips and lit steps, saved in
   config.json for every Drumany. (#8)
+- Faster drawing: the row menu has **Fill every…** 2nd, 3rd, 4th or 8th step (replaces the
+  row's steps in the shown pattern, within its length; one Undo step), and **Draw 1 · 2 · 3 · 4**
+  in the GRID panel makes a drawing drag light only every Nth step, counted from where it starts
+  (Ctrl+drag for row accents too; erasing takes every step). The Draw setting belongs to the
+  window and is not saved. A status line too long for the GRID strip now ends in "…". (#9)
 
 ## 0.4.0 – 2026-12-13
 
