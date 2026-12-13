@@ -2,7 +2,7 @@
 
 All notable changes to Drumany are listed here.
 
-## Unreleased
+## 0.5.1 – 2026-12-13
 
 - Windows: dragging a `.mid` file onto the window from Explorer is tested on Windows 11 with
   Bitwig and works. Drumany now always answers the drag with an effect the source allows, and
