@@ -47,9 +47,10 @@ stops.
 
 - **Bitwig Studio**, a version with CLAP support.
 - **Linux**, **Windows** (64-bit) or **macOS** (Intel and Apple Silicon).
-- Drumany is a standard CLAP note effect, so other CLAP hosts may run it, but only Bitwig is
-  tested. **Drumany Helper works only in Bitwig**: without it, everything except Get pad names,
-  Match by name and Match to kit still works.
+- Drumany is a standard CLAP note effect, so other CLAP hosts may run it. Tested here only in
+  Bitwig, but a user has confirmed that it works in **Reaper**.
+- **Bitwig only**: Drumany Helper (Get pad names, Match by name and Match to kit) and dragging
+  patterns out onto the timeline. Everything else works in other hosts too.
 
 ### The plugin
 

@@ -46,6 +46,9 @@ dragging patterns out onto Bitwig are tested on Windows 11 with Bitwig; the rest
 macOS: beta – built automatically but not yet tested on a real machine. Feedback is very
 welcome via [GitHub Issues](https://github.com/Zebaztian2525/drumany/issues).
 
+Other CLAP hosts: a user has confirmed that Drumany works in Reaper. Drumany Helper (pad names)
+and dragging patterns out are Bitwig only.
+
 To hear about new versions, use GitHub's **Watch** button at the top of this page: **Watch →
 Custom → Releases** (you need a GitHub account).
 
