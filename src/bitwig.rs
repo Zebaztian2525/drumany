@@ -55,7 +55,7 @@ pub fn fetch(port: u16, timeout: Duration) -> Result<Reply, FetchError> {
     let reply_port = socket.local_addr().map_err(network)?.port();
     socket
         .send_to(request(reply_port).as_bytes(), ("127.0.0.1", port))
-        .map_err(network)?;
+        .map_err(received)?;
     let deadline = std::time::Instant::now() + timeout;
     let mut buffer = vec![0; MAX_PACKET];
     loop {
@@ -68,18 +68,31 @@ pub fn fetch(port: u16, timeout: Duration) -> Result<Reply, FetchError> {
             // Only the script, on this machine, is listened to.
             Ok((len, from)) if from.ip().is_loopback() => return parse_reply(&buffer[..len]),
             Ok(_) => continue,
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock
-                        | std::io::ErrorKind::TimedOut
-                        | std::io::ErrorKind::ConnectionRefused
-                ) =>
-            {
-                return Err(FetchError::NoReply)
-            }
-            Err(e) => return Err(network(e)),
+            Err(e) => return Err(received(e)),
         }
+    }
+}
+
+/// A socket error while asking the script: [`FetchError::NoReply`] when it means nobody answered
+/// (a timeout, or the port closed: "connection refused" on Linux and macOS, "connection reset",
+/// os error 10054, on Windows), otherwise [`FetchError::Network`].
+fn received(e: std::io::Error) -> FetchError {
+    use std::io::ErrorKind;
+    /// WSAECONNRESET, should the kind not say so.
+    const WINDOWS_CONNECTION_RESET: i32 = 10054;
+    let nobody = matches!(
+        e.kind(),
+        ErrorKind::WouldBlock
+            | ErrorKind::TimedOut
+            | ErrorKind::ConnectionRefused
+            | ErrorKind::ConnectionReset
+            | ErrorKind::HostUnreachable
+            | ErrorKind::NetworkUnreachable
+    ) || (cfg!(windows) && e.raw_os_error() == Some(WINDOWS_CONNECTION_RESET));
+    if nobody {
+        FetchError::NoReply
+    } else {
+        FetchError::Network(e.to_string())
     }
 }
 
@@ -795,6 +808,33 @@ mod tests {
         assert!(thread.join().unwrap().starts_with("DRUMANY-PADS 1 "));
         assert_eq!(reply.track, "Trummor");
         assert_eq!(reply.pads, pads(&[(36, "Kick")]));
+    }
+
+    #[test]
+    fn a_closed_port_or_a_reset_connection_is_no_reply() {
+        use std::io::{Error, ErrorKind};
+        // Windows: a UDP reply to a port nobody listens on comes back as "connection reset"
+        // (os error 10054), not as a timeout.
+        for kind in [
+            ErrorKind::ConnectionReset,
+            ErrorKind::ConnectionRefused,
+            ErrorKind::HostUnreachable,
+            ErrorKind::NetworkUnreachable,
+            ErrorKind::TimedOut,
+            ErrorKind::WouldBlock,
+        ] {
+            assert_eq!(received(Error::from(kind)), FetchError::NoReply, "{kind:?}");
+        }
+        #[cfg(windows)]
+        assert_eq!(
+            received(Error::from_raw_os_error(10054)),
+            FetchError::NoReply
+        );
+        // Anything else is still a network error.
+        assert!(matches!(
+            received(Error::from(ErrorKind::PermissionDenied)),
+            FetchError::Network(_)
+        ));
     }
 
     #[test]

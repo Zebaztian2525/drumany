@@ -21,7 +21,7 @@ jobs:
     name: Test
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Check that the tag matches the version in Cargo.toml
         run: |
           version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
@@ -47,7 +47,7 @@ jobs:
           - { platform: macos, os: macos-latest }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install dependencies
         if: matrix.platform == 'linux'
         run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
@@ -80,7 +80,7 @@ jobs:
           cp bitwig-script/DrumanyHelper.control.js "package/$dir/DrumanyHelper/"
           cp README.md LICENSE THIRD_PARTY_LICENSES "package/$dir/"
           echo "PACKAGE_DIR=$dir" >> "$GITHUB_ENV"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ env.PACKAGE_DIR }}
           path: package
@@ -92,7 +92,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
@@ -104,7 +104,7 @@ jobs:
             zip -r -y "../release/$dir.zip" "$dir"
           done
           ls -l ../release
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: release/*.zip
           generate_release_notes: true
