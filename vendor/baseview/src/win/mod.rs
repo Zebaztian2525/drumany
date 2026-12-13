@@ -1,4 +1,5 @@
 mod cursor;
+mod drop_log;
 mod drop_target;
 mod keyboard;
 mod window;

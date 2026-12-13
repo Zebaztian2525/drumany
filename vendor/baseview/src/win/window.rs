@@ -1,22 +1,27 @@
 use winapi::shared::guiddef::GUID;
 use winapi::shared::minwindef::{ATOM, FALSE, LOWORD, LPARAM, LRESULT, UINT, WPARAM};
+use winapi::shared::windef::POINT;
 use winapi::shared::windef::{HWND, RECT};
+use winapi::shared::winerror::{FAILED, SUCCEEDED};
 use winapi::um::combaseapi::CoCreateGuid;
+use winapi::um::combaseapi::CoGetApartmentType;
+use winapi::um::objidlbase::{APTTYPE, APTTYPEQUALIFIER};
 use winapi::um::ole2::{OleInitialize, RegisterDragDrop, RevokeDragDrop};
 use winapi::um::oleidl::LPDROPTARGET;
+use winapi::um::shellapi::{DragAcceptFiles, DragFinish, DragQueryPoint, HDROP};
 use winapi::um::winuser::{
-    AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetDpiForWindow, GetFocus, GetMessageW, GetWindowLongPtrW, LoadCursorW, PostMessageW,
-    RegisterClassW, ReleaseCapture, SetCapture, SetCursor, SetFocus, SetProcessDpiAwarenessContext,
-    SetTimer, SetWindowLongPtrW, SetWindowPos, TrackMouseEvent, TranslateMessage, UnregisterClassW,
-    CS_OWNDC, GET_XBUTTON_WPARAM, GWLP_USERDATA, HTCLIENT, IDC_ARROW, MSG, SWP_NOMOVE,
-    SWP_NOZORDER, TRACKMOUSEEVENT, WHEEL_DELTA, WM_CHAR, WM_CLOSE, WM_CREATE, WM_DPICHANGED,
-    WM_INPUTLANGCHANGE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-    WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSELEAVE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN,
-    WM_SYSKEYUP, WM_TIMER, WM_USER, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW, WS_CAPTION, WS_CHILD,
-    WS_CLIPSIBLINGS, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUPWINDOW, WS_SIZEBOX, WS_VISIBLE,
-    XBUTTON1, XBUTTON2,
+    AdjustWindowRectEx, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW,
+    DestroyWindow, DispatchMessageW, GetDpiForWindow, GetFocus, GetMessageW, GetWindowLongPtrW,
+    LoadCursorW, PostMessageW, RegisterClassW, ReleaseCapture, SetCapture, SetCursor, SetFocus,
+    SetProcessDpiAwarenessContext, SetTimer, SetWindowLongPtrW, SetWindowPos, TrackMouseEvent,
+    TranslateMessage, UnregisterClassW, CS_OWNDC, GET_XBUTTON_WPARAM, GWLP_USERDATA, HTCLIENT,
+    IDC_ARROW, MSG, SWP_NOMOVE, SWP_NOZORDER, TRACKMOUSEEVENT, WHEEL_DELTA, WM_CHAR, WM_CLOSE,
+    WM_COPYDATA, WM_CREATE, WM_DPICHANGED, WM_DROPFILES, WM_INPUTLANGCHANGE, WM_KEYDOWN, WM_KEYUP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSELEAVE,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_USER,
+    WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPSIBLINGS, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_POPUPWINDOW, WS_SIZEBOX, WS_VISIBLE, XBUTTON1, XBUTTON2,
 };
 
 use std::cell::{Cell, Ref, RefCell, RefMut};
@@ -34,12 +39,13 @@ use raw_window_handle::{
 const BV_WINDOW_MUST_CLOSE: UINT = WM_USER + 1;
 
 use crate::{
-    Event, MouseButton, MouseCursor, MouseEvent, PhyPoint, PhySize, ScrollDelta, Size, WindowEvent,
-    WindowHandler, WindowInfo, WindowOpenOptions, WindowScalePolicy,
+    DropData, Event, MouseButton, MouseCursor, MouseEvent, PhyPoint, PhySize, ScrollDelta, Size,
+    WindowEvent, WindowHandler, WindowInfo, WindowOpenOptions, WindowScalePolicy,
 };
 
 use super::cursor::cursor_to_lpcwstr;
-use super::drop_target::DropTarget;
+use super::drop_log::{self, OleUninitialize};
+use super::drop_target::{self, DropTarget};
 use super::keyboard::KeyboardState;
 
 #[cfg(feature = "opengl")]
@@ -147,7 +153,12 @@ unsafe extern "system" fn wnd_proc(
 
         // NOTE: This is not handled in `wnd_proc_inner` because of the deferred task loop above
         if msg == WM_NCDESTROY {
-            RevokeDragDrop(hwnd);
+            if (*window_state_ptr).drop_registered.get() {
+                RevokeDragDrop(hwnd);
+            }
+            if (*window_state_ptr).ole_initialized.get() {
+                OleUninitialize();
+            }
             unregister_wnd_class((*window_state_ptr).window_class);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             drop(Rc::from_raw(window_state_ptr));
@@ -448,6 +459,25 @@ unsafe fn wnd_proc_inner(
                 None
             }
         }
+        // Drumany: files dropped on the window when it couldn't be registered as an OLE drop
+        // target (see `register_drop_target`). Only the drop arrives this way, no drag over it.
+        WM_DROPFILES => {
+            let hdrop = wparam as HDROP;
+            let paths = drop_target::paths_of(hdrop);
+            let mut point = POINT { x: 0, y: 0 };
+            DragQueryPoint(hdrop, &mut point);
+            DragFinish(hdrop);
+            drop_log::log(&format!("WM_DROPFILES: {} file(s) {:?}", paths.len(), paths));
+
+            let mut window = crate::Window::new(window_state.create_window());
+            let position =
+                PhyPoint::new(point.x, point.y).to_logical(&window_state.window_info.borrow());
+            let data = if paths.is_empty() { DropData::None } else { DropData::Files(paths) };
+            let modifiers = window_state.keyboard_state.borrow().get_modifiers();
+            let event = Event::Mouse(MouseEvent::DragDropped { position, modifiers, data });
+            window_state.handler.borrow_mut().as_mut().unwrap().on_event(&mut window, event);
+            Some(0)
+        }
         // NOTE: `WM_NCDESTROY` is handled in the outer function because this deallocates the window
         //        state
         BV_WINDOW_MUST_CLOSE => {
@@ -456,6 +486,56 @@ unsafe fn wnd_proc_inner(
         }
         _ => None,
     }
+}
+
+/// Drumany: makes the window take dropped files, and logs how (see `drop_log`).
+///
+/// OLE drag and drop needs the thread to be a single-threaded apartment. If the host has already
+/// made it multithreaded, `OleInitialize` fails with `RPC_E_CHANGED_MODE` and so does
+/// `RegisterDragDrop`; then the window takes `WM_DROPFILES` instead, which gives the drop but
+/// nothing while files are dragged over it.
+unsafe fn register_drop_target(window_state: &WindowState, drop_target: &Rc<DropTarget>) {
+    let hwnd = window_state.hwnd;
+    drop_log::log_window_opened();
+
+    let mut apartment: APTTYPE = 0;
+    let mut qualifier: APTTYPEQUALIFIER = 0;
+    let hr = CoGetApartmentType(&mut apartment, &mut qualifier);
+    if SUCCEEDED(hr) {
+        let name = match apartment {
+            0 => "STA",
+            1 => "MTA",
+            2 => "NA",
+            3 => "main STA",
+            _ => "?",
+        };
+        drop_log::log(&format!(
+            "apartment before OleInitialize: {name} ({apartment}), qualifier {qualifier}"
+        ));
+    } else {
+        drop_log::log_hresult("CoGetApartmentType (before OleInitialize)", hr);
+    }
+
+    let hr = OleInitialize(null_mut());
+    drop_log::log_hresult("OleInitialize", hr);
+    window_state.ole_initialized.set(SUCCEEDED(hr));
+
+    let hr = RegisterDragDrop(hwnd, Rc::as_ptr(drop_target) as LPDROPTARGET);
+    drop_log::log_hresult("RegisterDragDrop", hr);
+    if !FAILED(hr) {
+        window_state.drop_registered.set(true);
+        return;
+    }
+
+    // The fallback. Also let the messages through if the host runs with higher rights than
+    // Explorer (User Interface Privilege Isolation would drop them otherwise).
+    DragAcceptFiles(hwnd, 1);
+    const MSGFLT_ALLOW: u32 = 1;
+    const WM_COPYGLOBALDATA: UINT = 0x0049;
+    for message in [WM_DROPFILES, WM_COPYDATA, WM_COPYGLOBALDATA] {
+        ChangeWindowMessageFilterEx(hwnd, message, MSGFLT_ALLOW, null_mut());
+    }
+    drop_log::log("fallback: DragAcceptFiles (WM_DROPFILES; no drag-over highlight)");
 }
 
 unsafe fn register_wnd_class() -> ATOM {
@@ -504,6 +584,10 @@ pub(super) struct WindowState {
     // Initialized late so the `Window` can hold a reference to this `WindowState`
     handler: RefCell<Option<Box<dyn WindowHandler>>>,
     _drop_target: RefCell<Option<Rc<DropTarget>>>,
+    /// Drumany: `OleInitialize` succeeded (so `OleUninitialize` is owed when the window goes).
+    ole_initialized: Cell<bool>,
+    /// Drumany: `RegisterDragDrop` succeeded (so `RevokeDragDrop` is owed).
+    drop_registered: Cell<bool>,
     scale_policy: WindowScalePolicy,
     dw_style: u32,
 
@@ -711,6 +795,8 @@ impl Window<'_> {
                 // initialized later
                 handler: RefCell::new(None),
                 _drop_target: RefCell::new(None),
+                ole_initialized: Cell::new(false),
+                drop_registered: Cell::new(false),
                 scale_policy: options.scale,
                 dw_style: flags,
 
@@ -760,8 +846,7 @@ impl Window<'_> {
             let drop_target = Rc::new(DropTarget::new(Rc::downgrade(&window_state)));
             *window_state._drop_target.borrow_mut() = Some(drop_target.clone());
 
-            OleInitialize(null_mut());
-            RegisterDragDrop(hwnd, Rc::as_ptr(&drop_target) as LPDROPTARGET);
+            register_drop_target(&window_state, &drop_target);
 
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::into_raw(window_state) as *const _ as _);
             SetTimer(hwnd, WIN_FRAME_TIMER, 15, None);

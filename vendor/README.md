@@ -57,7 +57,8 @@ Changes:
 From [baseview](https://github.com/RustAudio/baseview), rev
 `9a0b42c09d712777b2edb4c5e0cb6baf21e988f0` (MIT or Apache-2.0), the one egui-baseview uses.
 
-Why: dropping files on the window on Linux, and dragging files out of it. Two changes.
+Why: dropping files on the window on Linux, and dragging files out of it; and finding out why a
+drop does nothing on Windows. Three changes.
 
 ### 1. Dropping files on the window (X11)
 
@@ -115,6 +116,29 @@ of the target code above, and in baseview's own style so it could be offered ups
 - `src/x11/xcb_connection.rs`: the atoms `XdndProxy` and `TARGETS`; `src/x11/mod.rs`: the module.
 - Test: `cargo test -p baseview --lib` (the `file://` URIs). The drag itself can only be tried
   by hand: drag a pattern onto Bitwig's timeline on Linux.
+
+### 3. Dropping files on the window (Windows): log and fallback, Drumany's own
+
+Why: on Windows 11 (Bitwig, in VirtualBox) a dropped `.mid` did nothing. baseview called
+`OleInitialize` and `RegisterDragDrop` without looking at the results, so if they failed nothing
+said so. OLE drag and drop needs a single-threaded apartment; if the host has already made the
+thread multithreaded, both fail.
+
+- New, `src/win/drop_log.rs`: appends lines to `%TEMP%\drumany-drop.log`: the process and thread
+  when a window opens, the COM apartment before `OleInitialize`, the results of `OleInitialize`
+  and `RegisterDragDrop` (as hex, with the name of the expected ones), and each `DragEnter`, the
+  first `DragOver` after it, `DragLeave`, `Drop` and `WM_DROPFILES` with the files and the
+  answered effect. Also declares `OleUninitialize` and `ReleaseStgMedium`, which winapi 0.3
+  lacks.
+- `src/win/window.rs`, `register_drop_target`: logs as above. If `RegisterDragDrop` fails, the
+  window takes `DragAcceptFiles` instead and lets `WM_DROPFILES` (and `WM_COPYDATA`,
+  `WM_COPYGLOBALDATA`) through User Interface Privilege Isolation; `WM_DROPFILES` becomes
+  `DragDropped`. That gives only the drop, no `DragEntered` / `DragMoved`, so no highlight
+  while dragging over. `OleUninitialize` and `RevokeDragDrop` only when their counterparts
+  succeeded.
+- `src/win/drop_target.rs`: the log lines; the paths of an `HDROP` in `paths_of` (shared with
+  `WM_DROPFILES`); the `STGMEDIUM` from `GetData` is released (it leaked).
+- `Cargo.toml`: winapi features `processthreadsapi` and `objidlbase`.
 
 ## When updating nih-plug
 

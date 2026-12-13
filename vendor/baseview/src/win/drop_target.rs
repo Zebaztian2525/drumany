@@ -22,6 +22,7 @@ use winapi::Interface;
 
 use crate::{DropData, DropEffect, Event, EventStatus, MouseEvent, PhyPoint, Point};
 
+use super::drop_log::{self, ReleaseStgMedium};
 use super::WindowState;
 
 // These function pointers have to be stored in a (const) variable before they can be transmuted
@@ -71,6 +72,36 @@ pub(super) struct DropTarget {
     // and handling drag move events gets awkward on the client end otherwise
     drag_position: Point,
     drop_data: DropData,
+    /// Drumany: `DragOver` has been logged since the last `DragEnter` (it comes many times a
+    /// second, so only the first is).
+    logged_over: bool,
+}
+
+/// Drumany: the paths in a `HDROP`, shared with the `WM_DROPFILES` fallback in `window.rs`.
+pub(super) unsafe fn paths_of(hdrop: HDROP) -> Vec<std::path::PathBuf> {
+    let item_count = DragQueryFileW(hdrop, 0xFFFFFFFF, null_mut(), 0);
+    let mut paths = Vec::with_capacity(item_count as usize);
+    for i in 0..item_count {
+        let characters = DragQueryFileW(hdrop, i, null_mut(), 0);
+        let buffer_size = characters as usize + 1;
+        let mut buffer = vec![0u16; buffer_size];
+
+        DragQueryFileW(hdrop, i, buffer.as_mut_ptr().cast(), buffer_size as u32);
+
+        paths.push(OsString::from_wide(&buffer[..characters as usize]).into())
+    }
+    paths
+}
+
+/// Drumany: what a drop effect is called, for the log.
+fn effect_name(effect: DWORD) -> &'static str {
+    match effect {
+        DROPEFFECT_NONE => "none",
+        DROPEFFECT_COPY => "copy",
+        DROPEFFECT_MOVE => "move",
+        DROPEFFECT_LINK => "link",
+        _ => "other",
+    }
 }
 
 impl DropTarget {
@@ -82,6 +113,7 @@ impl DropTarget {
 
             drag_position: Point::new(0.0, 0.0),
             drop_data: DropData::None,
+            logged_over: false,
         }
     }
 
@@ -133,31 +165,16 @@ impl DropTarget {
         unsafe {
             let hresult = data_object.GetData(&format, &mut medium);
             if hresult != S_OK {
+                drop_log::log_hresult("GetData(CF_HDROP)", hresult);
                 self.drop_data = DropData::None;
                 return;
             }
 
             let hdrop = *(*medium.u).hGlobal() as HDROP;
+            let paths = paths_of(hdrop);
+            ReleaseStgMedium(&mut medium);
 
-            let item_count = DragQueryFileW(hdrop, 0xFFFFFFFF, null_mut(), 0);
-            if item_count == 0 {
-                self.drop_data = DropData::None;
-                return;
-            }
-
-            let mut paths = Vec::with_capacity(item_count as usize);
-
-            for i in 0..item_count {
-                let characters = DragQueryFileW(hdrop, i, null_mut(), 0);
-                let buffer_size = characters as usize + 1;
-                let mut buffer = vec![0u16; buffer_size];
-
-                DragQueryFileW(hdrop, i, buffer.as_mut_ptr().cast(), buffer_size as u32);
-
-                paths.push(OsString::from_wide(&buffer[..characters as usize]).into())
-            }
-
-            self.drop_data = DropData::Files(paths);
+            self.drop_data = if paths.is_empty() { DropData::None } else { DropData::Files(paths) };
         }
     }
 
@@ -217,6 +234,12 @@ impl DropTarget {
         };
 
         drop_target.on_event(Some(pdwEffect), event);
+        drop_target.logged_over = false;
+        drop_log::log(&format!(
+            "DragEnter: {:?}, answered {}",
+            drop_target.drop_data,
+            effect_name(*pdwEffect)
+        ));
         S_OK
     }
 
@@ -241,12 +264,17 @@ impl DropTarget {
         };
 
         drop_target.on_event(Some(pdwEffect), event);
+        if !drop_target.logged_over {
+            drop_target.logged_over = true;
+            drop_log::log(&format!("DragOver (first), answered {}", effect_name(*pdwEffect)));
+        }
         S_OK
     }
 
     unsafe extern "system" fn drag_leave(this: *mut IDropTarget) -> HRESULT {
         let drop_target = &mut *(this as *mut DropTarget);
         drop_target.on_event(None, MouseEvent::DragLeft);
+        drop_log::log("DragLeave");
         S_OK
     }
 
@@ -273,6 +301,11 @@ impl DropTarget {
         };
 
         drop_target.on_event(Some(pdwEffect), event);
+        drop_log::log(&format!(
+            "Drop: {:?}, answered {}",
+            drop_target.drop_data,
+            effect_name(*pdwEffect)
+        ));
         S_OK
     }
 }

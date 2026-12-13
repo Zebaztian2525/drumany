@@ -1,0 +1,40 @@
+# Builds Drumany.clap for Windows to try out, without a release: when a branch named test/...
+# is pushed, or by hand (Actions → Test build → Run workflow). The zip is under "Artifacts" on
+# the run's page (signed in to GitHub), or: gh run download <run id> --repo <owner>/drumany
+name: Test build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'test/**'
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  windows:
+    name: Build (windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows
+      - name: Build
+        run: cargo xtask bundle drumany --release
+      - name: Collect the files
+        run: |
+          dir="Drumany-test-${GITHUB_SHA::7}-windows"
+          mkdir -p "package/$dir/DrumanyHelper"
+          cp -R target/bundled/Drumany.clap "package/$dir/"
+          cp bitwig-script/DrumanyHelper.control.js "package/$dir/DrumanyHelper/"
+          cp README.md LICENSE THIRD_PARTY_LICENSES "package/$dir/"
+          echo "PACKAGE_DIR=$dir" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.PACKAGE_DIR }}
+          path: package
+          retention-days: 14
