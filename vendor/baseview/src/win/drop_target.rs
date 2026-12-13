@@ -327,6 +327,11 @@ impl DropTarget {
         let Some(window_state) = drop_target.window_state.upgrade() else {
             return E_UNEXPECTED;
         };
+        // Drumany: our own drag out passing over the window: not a drop for us.
+        if window_state.dragging_out.get() {
+            *pdwEffect = DROPEFFECT_NONE;
+            return S_OK;
+        }
 
         let modifiers =
             window_state.keyboard_state().get_modifiers_from_mouse_wparam(grfKeyState as WPARAM);
@@ -361,6 +366,11 @@ impl DropTarget {
         let Some(window_state) = drop_target.window_state.upgrade() else {
             return E_UNEXPECTED;
         };
+        // Drumany: our own drag out passing over the window: not a drop for us.
+        if window_state.dragging_out.get() {
+            *pdwEffect = DROPEFFECT_NONE;
+            return S_OK;
+        }
 
         let modifiers =
             window_state.keyboard_state().get_modifiers_from_mouse_wparam(grfKeyState as WPARAM);
@@ -390,6 +400,9 @@ impl DropTarget {
 
     unsafe extern "system" fn drag_leave(this: *mut IDropTarget) -> HRESULT {
         let drop_target = &mut *(this as *mut DropTarget);
+        if drop_target.window_state.upgrade().is_some_and(|state| state.dragging_out.get()) {
+            return S_OK;
+        }
         drop_target.on_event(None, MouseEvent::DragLeft);
         drop_log::log(&format!(
             "DragLeave after {} DragOver(s), last: source allows {}, answered {}",
@@ -409,6 +422,11 @@ impl DropTarget {
         let Some(window_state) = drop_target.window_state.upgrade() else {
             return E_UNEXPECTED;
         };
+        // Drumany: our own drag out passing over the window: not a drop for us.
+        if window_state.dragging_out.get() {
+            *pdwEffect = DROPEFFECT_NONE;
+            return S_OK;
+        }
 
         let modifiers =
             window_state.keyboard_state().get_modifiers_from_mouse_wparam(grfKeyState as WPARAM);

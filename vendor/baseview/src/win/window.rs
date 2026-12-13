@@ -11,17 +11,18 @@ use winapi::um::oleidl::LPDROPTARGET;
 use winapi::um::shellapi::{DragAcceptFiles, DragFinish, DragQueryPoint, HDROP};
 use winapi::um::winuser::{
     AdjustWindowRectEx, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW,
-    DestroyWindow, DispatchMessageW, GetDpiForWindow, GetFocus, GetMessageW, GetWindowLongPtrW,
-    LoadCursorW, PostMessageW, RegisterClassW, ReleaseCapture, SetCapture, SetCursor, SetFocus,
+    DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos, GetDpiForWindow, GetFocus,
+    GetKeyState, GetMessageW, GetWindowLongPtrW, IsWindow, LoadCursorW, PostMessageW,
+    RegisterClassW, ReleaseCapture, ScreenToClient, SetCapture, SetCursor, SetFocus,
     SetProcessDpiAwarenessContext, SetTimer, SetWindowLongPtrW, SetWindowPos, TrackMouseEvent,
     TranslateMessage, UnregisterClassW, CS_OWNDC, GET_XBUTTON_WPARAM, GWLP_USERDATA, HTCLIENT,
-    IDC_ARROW, MSG, SWP_NOMOVE, SWP_NOZORDER, TRACKMOUSEEVENT, WHEEL_DELTA, WM_CHAR, WM_CLOSE,
-    WM_COPYDATA, WM_CREATE, WM_DPICHANGED, WM_DROPFILES, WM_INPUTLANGCHANGE, WM_KEYDOWN, WM_KEYUP,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSELEAVE,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
-    WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_USER,
-    WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPSIBLINGS, WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX, WS_POPUPWINDOW, WS_SIZEBOX, WS_VISIBLE, XBUTTON1, XBUTTON2,
+    IDC_ARROW, MSG, SWP_NOMOVE, SWP_NOZORDER, TRACKMOUSEEVENT, VK_LBUTTON, WHEEL_DELTA, WM_CHAR,
+    WM_CLOSE, WM_COPYDATA, WM_CREATE, WM_DPICHANGED, WM_DROPFILES, WM_INPUTLANGCHANGE, WM_KEYDOWN,
+    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL,
+    WM_MOUSELEAVE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
+    WM_USER, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPSIBLINGS,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUPWINDOW, WS_SIZEBOX, WS_VISIBLE, XBUTTON1, XBUTTON2,
 };
 
 use std::cell::{Cell, Ref, RefCell, RefMut};
@@ -44,6 +45,7 @@ use crate::{
 };
 
 use super::cursor::cursor_to_lpcwstr;
+use super::drag_source;
 use super::drop_log::{self, OleUninitialize};
 use super::drop_target::{self, DropTarget};
 use super::keyboard::KeyboardState;
@@ -588,6 +590,8 @@ pub(super) struct WindowState {
     ole_initialized: Cell<bool>,
     /// Drumany: `RegisterDragDrop` succeeded (so `RevokeDragDrop` is owed).
     drop_registered: Cell<bool>,
+    /// Drumany: a drag out of this window is going on; the window doesn't take it itself.
+    pub(super) dragging_out: Cell<bool>,
     scale_policy: WindowScalePolicy,
     dw_style: u32,
 
@@ -619,9 +623,70 @@ impl WindowState {
         self.handler.borrow_mut()
     }
 
+    /// Drumany: drags `paths` out of the window (see `drag_source`). `DoDragDrop` takes the
+    /// pointer until the drop, so the window misses the left button's release: it's sent to the
+    /// handler afterwards, with where the pointer is now.
+    fn drag_out(&self, paths: &[std::path::PathBuf]) {
+        if self.dragging_out.get() {
+            return;
+        }
+        // Keep this state alive through the drag, in case the window is closed meanwhile.
+        let this = self as *const WindowState;
+        unsafe { Rc::increment_strong_count(this) };
+
+        self.dragging_out.set(true);
+        drag_source::drag_files(paths);
+        self.dragging_out.set(false);
+
+        unsafe {
+            if IsWindow(self.hwnd) != 0 {
+                self.after_drag_out();
+            }
+            Rc::decrement_strong_count(this);
+        }
+    }
+
+    /// The left button's release (unless it's still down, after Escape: then the window takes
+    /// the pointer again to get it), and where the pointer is.
+    unsafe fn after_drag_out(&self) {
+        let mut window = crate::Window::new(self.create_window());
+        let modifiers = self.keyboard_state.borrow().get_modifiers();
+
+        if GetKeyState(VK_LBUTTON) < 0 {
+            SetCapture(self.hwnd);
+        } else {
+            let counter = self.mouse_button_counter.get().saturating_sub(1);
+            self.mouse_button_counter.set(counter);
+            if counter == 0 {
+                ReleaseCapture();
+            }
+            let event = MouseEvent::ButtonReleased { button: MouseButton::Left, modifiers };
+            self.handler.borrow_mut().as_mut().unwrap().on_event(&mut window, Event::Mouse(event));
+        }
+
+        let mut point = POINT { x: 0, y: 0 };
+        let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        GetCursorPos(&mut point);
+        ScreenToClient(self.hwnd, &mut point);
+        GetClientRect(self.hwnd, &mut client);
+        let inside = point.x >= client.left
+            && point.x < client.right
+            && point.y >= client.top
+            && point.y < client.bottom;
+        let event = if inside {
+            let position = PhyPoint::new(point.x, point.y).to_logical(&self.window_info.borrow());
+            MouseEvent::CursorMoved { position, modifiers }
+        } else {
+            *self.mouse_was_outside_window.borrow_mut() = true;
+            MouseEvent::CursorLeft
+        };
+        self.handler.borrow_mut().as_mut().unwrap().on_event(&mut window, Event::Mouse(event));
+    }
+
     /// Handle a deferred task as described in [`Self::deferred_tasks`].
     pub(self) fn handle_deferred_task(&self, task: WindowTask) {
         match task {
+            WindowTask::StartDrag(paths) => self.drag_out(&paths),
             WindowTask::Resize(size) => {
                 // `self.window_info` will be modified in response to the `WM_SIZE` event that
                 // follows the `SetWindowPos()` call
@@ -660,6 +725,8 @@ pub(super) enum WindowTask {
     /// Resize the window to the given size. The size is in logical pixels. DPI scaling is applied
     /// automatically.
     Resize(Size),
+    /// Drumany: drag these files out of the window (see [`crate::Window::start_drag`]).
+    StartDrag(Vec<std::path::PathBuf>),
 }
 
 pub struct Window<'a> {
@@ -797,6 +864,7 @@ impl Window<'_> {
                 _drop_target: RefCell::new(None),
                 ole_initialized: Cell::new(false),
                 drop_registered: Cell::new(false),
+                dragging_out: Cell::new(false),
                 scale_policy: options.scale,
                 dw_style: flags,
 
@@ -887,6 +955,16 @@ impl Window<'_> {
     pub fn focus(&mut self) {
         unsafe {
             SetFocus(self.state.hwnd);
+        }
+    }
+
+    pub fn start_drag(&mut self, data: DropData) -> bool {
+        match data {
+            DropData::Files(paths) if !paths.is_empty() => {
+                self.state.deferred_tasks.borrow_mut().push_back(WindowTask::StartDrag(paths));
+                true
+            }
+            _ => false,
         }
     }
 

@@ -49,16 +49,17 @@ Changes:
   the drop on Windows and macOS).
 - `src/window.rs` and `src/lib.rs`: `start_file_drag(ctx, paths)` leaves the paths in egui's
   context data; after the app's update in each frame the window takes them and calls baseview's
-  `Window::start_drag`. `file_drag_supported()` says where that works (Linux). In egui's context
-  rather than in `Queue` because nih_plug_egui doesn't hand `Queue` to the plugin.
+  `Window::start_drag`. `file_drag_supported()` says where that works (Linux and Windows). In
+  egui's context rather than in `Queue` because nih_plug_egui doesn't hand `Queue` to the
+  plugin.
 
 ## baseview
 
 From [baseview](https://github.com/RustAudio/baseview), rev
 `9a0b42c09d712777b2edb4c5e0cb6baf21e988f0` (MIT or Apache-2.0), the one egui-baseview uses.
 
-Why: dropping files on the window on Linux, and dragging files out of it; and finding out why a
-drop does nothing on Windows. Three changes.
+Why: dropping files on the window on Linux, and dragging files out of it (Linux and Windows); and
+finding out why a drop does nothing on Windows. Four changes.
 
 ### 1. Dropping files on the window (X11)
 
@@ -96,8 +97,9 @@ plugin can't bring along. So this is written here from the
 of the target code above, and in baseview's own style so it could be offered upstream.
 
 - API, `src/window.rs`: `Window::start_drag(&mut self, data: DropData) -> bool`. Call it while the
-  left button is down; only `DropData::Files`. Returns `false` where it doesn't work: everywhere
-  but X11 for now. The window keeps getting the pointer's events during the drag.
+  left button is down; only `DropData::Files`. Returns `false` where it doesn't work: on macOS
+  for now (Windows: see change 4). On X11 the window keeps getting the pointer's events during
+  the drag.
 - `src/x11/window.rs`: `start_drag` leaves the data in `WindowInner::drag_requested` (like
   `close_requested`); the event loop starts it right after the handler returns.
 - New, `src/x11/drag_source.rs`: the drag. It owns `XdndSelection` and grabs the pointer; under
@@ -146,6 +148,27 @@ thread multithreaded, both fail.
   answer it doesn't allow counts as none, which turns the drop into a `DragLeave`.
 - `Cargo.toml`: winapi features `processthreadsapi`, `objidlbase` and `winbase`.
 
+### 4. Dragging files out of the window (Windows), Drumany's own
+
+Why: dragging a pattern onto Bitwig on Windows too (issue #5). OLE drag and drop, as Explorer
+does it: the files as `CF_HDROP`.
+
+- New, `src/win/drag_source.rs`: `drag_files(paths)` runs `DoDragDrop` (effect copy) with a data
+  object that offers one format, `CF_HDROP` in `HGLOBAL` memory (`DROPFILES` and the paths in
+  UTF-16), and a drop source: releasing the left button drops, Escape cancels, the cursors are
+  the system's. Declares what winapi 0.3 lacks: `DoDragDrop`, `IDropSource`, `DROPFILES` and
+  `SHCreateStdEnumFmtEtc` (for `EnumFormatEtc`). Logged to the drop log (change 3), if that's on.
+- `src/win/window.rs`: `Window::start_drag` queues the drag as a deferred task, so it starts after
+  the handler has returned (`DoDragDrop` runs its own message loop until the drop, and frames
+  are still drawn in it). `DoDragDrop` takes the pointer, so the window gets no moves meanwhile
+  and misses the left button's release: afterwards the handler gets that release and the
+  pointer's position (or `CursorLeft`); after Escape with the button still down, the window takes
+  the pointer back to get the release. The window's state is kept alive through the drag.
+- `src/win/drop_target.rs`: while the window's own drag passes over it, it isn't a drop target
+  (answers none, no events), as on X11.
+- `src/window.rs`: `start_drag` on Windows too.
+- Test: by hand only, drag a pattern onto Bitwig's timeline on Windows.
+
 ## When updating nih-plug
 
 These copies don't follow nih-plug: an update of nih-plug in `Cargo.lock` leaves them as they
@@ -160,5 +183,5 @@ are. So, when nih-plug is updated:
 4. Check: `cargo tree -i epaint_default_fonts` finds nothing, the glyph test
    (`open_sans_has_the_special_characters_we_use`) passes, on a Mac Cmd+click sets a row
    accent, and on Linux a `.mid` file dropped on the window opens in the import panel and a
-   pattern dragged onto Bitwig's timeline makes a MIDI clip.
+   pattern dragged onto Bitwig's timeline makes a MIDI clip (on Linux and Windows).
 5. Regenerate `THIRD_PARTY_LICENSES` (see `about.toml`).

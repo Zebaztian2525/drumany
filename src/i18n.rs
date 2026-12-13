@@ -146,7 +146,7 @@ pub struct Text {
     pub row_length_tooltip: &'static str,
     pub channel_tooltip: &'static str,
     pub family_colours: &'static str,
-    /// A–H (Linux): dragging a pattern out.
+    /// A–H (Linux, Windows): dragging a pattern out.
     pub pattern_drag_tip: &'static str,
     /// The handle that drags A–H out, and its help tip.
     pub drag_all: &'static str,

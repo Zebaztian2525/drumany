@@ -7,7 +7,7 @@
 //!   blinks softly until it starts, empty ones are dimmed.
 //! - Click: show (and edit) that pattern. Without Auto-Advance or MIDI control it is also queued:
 //!   it starts at the next bar (or right away while the transport is stopped).
-//! - Drag (Linux): the pattern as a MIDI clip, onto Bitwig ([`crate::drag_out`]); `draw` says
+//! - Drag (Linux, Windows): the pattern as a MIDI clip, onto Bitwig ([`crate::drag_out`]); `draw` says
 //!   which pattern to drag, the editor writes the file and starts the drag.
 //! - Under each button its control note. With MIDI control on, "Playing" shows the playing
 //!   pattern, or "–" when Gate has no note held.
@@ -131,7 +131,7 @@ pub fn draw(
             Vec2::new(PATTERN_BUTTON_WIDTH * s, h),
         );
         x = button.right() + GAP * s;
-        // (A drag needs the press followed past the click distance: Linux only.)
+        // (A drag needs the press followed past the click distance: not on macOS yet.)
         let sense = if crate::drag_out::supported() {
             Sense::click_and_drag()
         } else {

@@ -26,7 +26,7 @@ Bitwig's transport.
 - MIDI import with a file browser (or drag a .mid file onto the window), favorites, General MIDI or Bitwig note layouts, and
   splitting long files across patterns
 - MIDI export of one pattern or A–H, with the rows' notes or General MIDI, and swing baked in or
-  straight; on Linux, drag a pattern straight onto Bitwig's timeline as a MIDI clip
+  straight; on Linux and Windows, drag a pattern straight onto Bitwig's timeline as a MIDI clip
 - With the small Drumany Helper script: rows take the names and notes of the pads in your Drum
   Machine, and kit names are left out of the row names
 - Undo and Redo for every edit in the window, up to 100 steps

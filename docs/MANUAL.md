@@ -150,12 +150,13 @@ every Drumany and is kept in the settings file.
 
 From left to right:
 
-- **A–H** with a grip (Linux, above the pattern buttons): drag it onto Bitwig for all eight
-  patterns as one MIDI clip (see [Dragging to Bitwig](#dragging-to-bitwig-linux)).
+- **A–H** with a grip (Linux and Windows, above the pattern buttons): drag it onto Bitwig for all eight
+  patterns as one MIDI clip (see [Dragging to Bitwig](#dragging-to-bitwig-linux-and-windows)).
 - **A–H**: the eight patterns. The note under each button is the note that selects it with MIDI
   control. A pattern with its own Rate shows it in the corner, in short (here "32" on B, for
   1/32; "16T" would be 1/16T; hover over the button to see "Rate 1/32"). The pattern you see has a frame. The one that plays has a small amber bar at the bottom. A pattern waiting to start blinks softly, and empty patterns are dimmed.
-  On Linux you can also drag a pattern button onto Bitwig for a MIDI clip of that pattern.
+  On Linux and Windows you can also drag a pattern button onto Bitwig for a MIDI clip of that
+  pattern.
 - **Playing A**: shown when MIDI control is on, so you can tell what plays even when you look at another pattern. "Playing –" means nothing plays (Gate with no note held).
 - **Length**: how many steps the shown pattern has, 1–32.
 
@@ -534,9 +535,9 @@ In General MIDI, two rows of the same drum keep apart where General MIDI has two
 a second snare plays Electric Snare (40), a second kick Bass Drum 2 (35), a second crash
 Crash 2, a second ride Ride 2.
 
-### Dragging to Bitwig (Linux)
+### Dragging to Bitwig (Linux and Windows)
 
-On Linux you can skip the file and drag a pattern straight into Bitwig:
+On Linux and Windows you can skip the file and drag a pattern straight into Bitwig:
 
 - Press a pattern button **A–H** and drag it out of Drumany's window onto Bitwig's timeline or a
   launcher slot. Let go, and Bitwig makes a MIDI clip of that pattern.
@@ -552,8 +553,8 @@ each row on its own channel, Humanize, Drift and Chaos left out. Drumany writes 
 named after the pattern ("Drumany A.mid", "Drumany A–H.mid") in a folder for temporary files, and
 deletes old ones from there itself.
 
-On Windows and macOS dragging out isn't there yet: the pattern buttons are only buttons, and
-**Export** saves the file.
+On macOS dragging out isn't there yet: the pattern buttons are only buttons, and **Export**
+saves the file.
 
 ---
 
@@ -717,8 +718,8 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
 | Ch box | Scroll / drag | Set the row's MIDI channel (1–16) |
 | Ch box | Double-click | Channel 1 |
 | A–H | Click | Show the pattern (and queue it, without Auto-Advance or MIDI control) |
-| A–H (Linux) | Drag onto Bitwig | A MIDI clip of the pattern |
-| Grip A–H, PATTERN panel (Linux) | Drag onto Bitwig | One MIDI clip of A–H, 2 bars each |
+| A–H (Linux, Windows) | Drag onto Bitwig | A MIDI clip of the pattern |
+| Grip A–H, PATTERN panel (Linux, Windows) | Drag onto Bitwig | One MIDI clip of A–H, 2 bars each |
 | Length / Rate / Bars / Start note | − / +, scroll, or drag up/down on the value (Shift: slower) | Change the value |
 | Length / Rate / Bars / Start note | Double-click the value | Type a value (Enter keeps it, Esc cancels) |
 | Knob | Drag (Shift: fine) / scroll | Change the value |

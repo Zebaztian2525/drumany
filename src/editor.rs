@@ -448,7 +448,7 @@ fn language_buttons(ui: &egui::Ui, panel: Rect, s: f32) {
 }
 
 /// The handle at the left of the PATTERN title strip: a grip and "A–H", dragged onto Bitwig for
-/// every pattern as one MIDI clip (Linux). Returns whether a press on it has just become a drag.
+/// every pattern as one MIDI clip (Linux, Windows). Returns whether a press on it has just become a drag.
 fn drag_all_handle(ui: &egui::Ui, panel: Rect, s: f32, started: &mut bool) -> bool {
     let height = LANGUAGE_BUTTON_HEIGHT * s;
     let text = t().drag_all;

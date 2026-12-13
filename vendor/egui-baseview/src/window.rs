@@ -87,9 +87,9 @@ pub fn start_file_drag(ctx: &egui::Context, paths: Vec<PathBuf>) {
     ctx.data_mut(|data| data.insert_temp(drag_id(), paths));
 }
 
-/// Can files be dragged out of the window here? For now only on Linux (X11).
+/// Can files be dragged out of the window here? On Linux (X11) and Windows, not yet on macOS.
 pub fn file_drag_supported() -> bool {
-    cfg!(target_os = "linux")
+    cfg!(any(target_os = "linux", target_os = "windows"))
 }
 
 pub struct EguiWindow<State, U>

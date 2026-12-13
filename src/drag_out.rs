@@ -8,7 +8,8 @@
 //! `egui_baseview::start_file_drag`. Before each new file, and when the editor opens, files left
 //! by earlier drags are deleted.
 //!
-//! Only on Linux (X11) for now: elsewhere the buttons are only buttons and the handle isn't shown.
+//! On Linux (X11) and Windows; not yet on macOS, where the buttons are only buttons and the handle
+//! isn't shown.
 
 use crate::midi_export::{self, Layout, Options, Settings, Which};
 use crate::pattern::PATTERN_NAMES;

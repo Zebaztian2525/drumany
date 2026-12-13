@@ -118,13 +118,17 @@ impl<'a> Window<'a> {
     /// the window).
     ///
     /// Only [`DropData::Files`] can be dragged. Returns `false` when no drag can start: for now
-    /// only X11 supports dragging out.
+    /// X11 and Windows support dragging out, macOS doesn't yet.
+    ///
+    /// On Windows the drag runs after the handler returns, in OLE's own loop until the drop
+    /// (frames are still drawn); the window gets no pointer moves meanwhile, only the left
+    /// button's release and the pointer's position once it's over.
     pub fn start_drag(&mut self, data: crate::DropData) -> bool {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         {
             self.window.start_drag(data)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         {
             let _ = data;
             false
