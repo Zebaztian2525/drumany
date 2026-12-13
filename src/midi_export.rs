@@ -14,7 +14,7 @@
 //! bars each, A first. Timing is 4/4 at 120 BPM, 960 ticks per quarter note. With the rows' notes
 //! each row is on its own MIDI channel; in General MIDI everything is on channel 10, the drums.
 //!
-//! At Rate 1× with straight timing, importing the file again (Bitwig mode, all its bars) gives
+//! At Rate 1/16 with straight timing, importing the file again (Bitwig mode, all its bars) gives
 //! back the same steps, ratchets and velocities on the same rows; A–H come back with "Split across
 //! patterns" from bar 1, two bars each.
 
@@ -143,7 +143,10 @@ pub fn notes(pattern: &Pattern, settings: &Settings, options: Options) -> Vec<No
     } else {
         0.0
     };
-    let trigger = |step: usize| step as f64 + if step % 2 == 1 { delay } else { 0.0 };
+    // Odd steps counted from the bar start, as the plugin plays (nothing swings at 1/1).
+    let trigger = |step: usize, per_bar: usize| {
+        step as f64 + if step % per_bar % 2 == 1 { delay } else { 0.0 }
+    };
     let gm: [u8; NUM_ROWS] = gm_notes(pattern);
 
     let mut notes = Vec::new();
@@ -157,8 +160,8 @@ pub fn notes(pattern: &Pattern, settings: &Settings, options: Options) -> Vec<No
         let length = slot.played_length(settings.cap);
         for step in 0..bars * per_bar {
             let index = step % length;
-            let gap = (trigger(step + 1) - trigger(step)) * step_length;
-            let at = start + trigger(step) * step_length;
+            let gap = (trigger(step + 1, per_bar) - trigger(step, per_bar)) * step_length;
+            let at = start + trigger(step, per_bar) * step_length;
             for row in (0..NUM_ROWS).filter(|&row| pattern.is_audible(row)) {
                 let row_index = step % slot.played_row_length(row, settings.cap);
                 let Some(plan) = groove.plan(pattern, p, row, step as i64, index, row_index) else {
@@ -713,14 +716,16 @@ mod tests {
         slot.set_length(32);
         slot.set_step(0, 31, true);
         let s = settings();
-        // 32 steps at 2× are one bar: the last step is at sixteenth 15.5.
-        slot.set_rate(Some(4));
+        // 32 steps at 1/32 are one bar: the last step is at sixteenth 15.5.
+        slot.set_rate(crate::rate::parse("1/32"));
         assert_eq!(bars(&pattern, &s, Which::Pattern(0)), 1);
         assert_eq!(notes(&pattern, &s, STRAIGHT)[0].start, 15.5);
-        // At ½×, 32 steps are four bars.
-        slot.set_rate(Some(1));
+        // At 1/8, 32 steps are four bars; at 1/1, 32 bars.
+        slot.set_rate(crate::rate::parse("1/1"));
+        assert_eq!(bars(&pattern, &s, Which::Pattern(0)), 32);
+        slot.set_rate(crate::rate::parse("1/8"));
         assert_eq!(bars(&pattern, &s, Which::Pattern(0)), 4);
-        // The Length parameter caps it: 12 steps at 1× still need a whole bar.
+        // The Length parameter caps it: 12 steps at 1/16 still need a whole bar.
         slot.set_rate(None);
         let capped = Settings { cap: 12, ..s };
         assert_eq!(bars(&pattern, &capped, Which::Pattern(0)), 1);

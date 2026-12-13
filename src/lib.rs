@@ -280,10 +280,17 @@ impl Default for Drumany {
     }
 }
 
-/// Where global step `step` triggers, in steps. Odd sixteenths (counted on the global step, so
-/// the swing follows the bar whatever the pattern length) are pushed back by `delay` steps.
-fn trigger_pos(step: i64, delay: f64) -> f64 {
-    step as f64 + if step.rem_euclid(2) == 1 { delay } else { 0.0 }
+/// Where global step `step` triggers, in steps. Odd steps, counted from the start of their bar
+/// in `bars` (so the swing follows the bar whatever the pattern length, and every bar swings the
+/// same at every Rate, even after a bar of 1/1), are pushed back by `delay` steps.
+fn trigger_pos(step: i64, delay: f64, bars: &Bars) -> f64 {
+    let in_bar = step - bars.bar_start(bars.bar_of(step));
+    step as f64
+        + if in_bar.rem_euclid(2) == 1 {
+            delay
+        } else {
+            0.0
+        }
 }
 
 /// Steps pattern `p` plays: its own length, capped by the Length parameter.
@@ -825,7 +832,7 @@ impl Drumany {
 
         // Playhead: the latest step whose (swung) trigger lies at or before the block start.
         let mut current_step = (grid.start + STEP_EPSILON).floor() as i64;
-        if trigger_pos(current_step, delay) > grid.start + STEP_EPSILON {
+        if trigger_pos(current_step, delay, &self.bars) > grid.start + STEP_EPSILON {
             current_step -= 1;
         }
         self.playhead
@@ -838,7 +845,7 @@ impl Drumany {
             Some(last) => last + 1,
             None => {
                 let mut step = (grid.start - STEP_EPSILON).ceil() as i64 - 1;
-                while trigger_pos(step, delay) < grid.start - STEP_EPSILON {
+                while trigger_pos(step, delay, &self.bars) < grid.start - STEP_EPSILON {
                     step += 1;
                 }
                 step
@@ -855,7 +862,7 @@ impl Drumany {
         // Direct change, then hits, then the step, so a zero-delay hit is scheduled before it
         // is played.
         loop {
-            let step_pos = trigger_pos(step, delay);
+            let step_pos = trigger_pos(step, delay, &self.bars);
             let input_event = input
                 .get(next_input)
                 .filter(|e| grid.pos_of(timing(e)) <= step_pos);
@@ -1003,7 +1010,7 @@ impl Drumany {
             let counter = step - self.anchor;
             // Gate with no control note held: the steps go by in silence.
             if !(midi_on && self.midi.active().is_none()) {
-                let gap = trigger_pos(step + 1, delay) - step_pos;
+                let gap = trigger_pos(step + 1, delay, &self.bars) - step_pos;
                 self.plan_step(
                     pattern,
                     &groove,
@@ -1085,7 +1092,8 @@ impl Plugin for Drumany {
     /// Before patterns A–H (state version 5) the Length parameter was the pattern's length. Hand
     /// its value to the pattern field, whose migration makes it pattern A's own length.
     ///
-    /// Before state version 12 Rate had no 1.5×: a saved 2× or 3× moves up one index.
+    /// Before state version 12 Rate had no 1.5×: a saved 2× or 3× moves up one index. Before
+    /// version 14 Rate was a multiplier (¼× … 3×): it becomes the note value of the same speed.
     fn filter_state(state: &mut PluginState) {
         if state.fields.get("editor-state").map(String::as_str) == Some(OLD_EDITOR_STATE) {
             state.fields.remove("editor-state");
@@ -1096,11 +1104,15 @@ impl Plugin for Drumany {
         };
         if let Some(pattern) = state.fields.get_mut("pattern") {
             // Saved before 1.5× existed: its Rate counted ¼ ½ 1 2 3 as 0–4.
-            if state::older_rate_parameter(pattern) {
-                if let Some(nih_plug::wrapper::state::ParamValue::I32(rate)) =
-                    state.params.get_mut("rate")
-                {
+            if let Some(nih_plug::wrapper::state::ParamValue::I32(rate)) =
+                state.params.get_mut("rate")
+            {
+                if state::older_rate_parameter(pattern) {
                     *rate = rate::index_before_one_and_a_half(*rate);
+                }
+                // Saved before Rates were note values: ¼× … 3× counted 0–5.
+                if state::rate_before_note_values(pattern) {
+                    *rate = rate::index_before_note_values(*rate);
                 }
             }
             *pattern = state::add_legacy_length(pattern, length);
@@ -1821,8 +1833,13 @@ mod engine_tests {
 
     // --- Rate ---------------------------------------------------------------------------------
 
-    /// Rate index of 1×.
+    /// Rate index of 1/16.
     const RATE_1: i32 = rate::DEFAULT_RATE;
+
+    /// The index of the Rate with this label ("1/32T").
+    fn note(label: &str) -> i32 {
+        rate::parse(label).unwrap_or_else(|| panic!("no Rate {label}"))
+    }
     /// Rate index → steps per sixteenth.
     fn steps_per_sixteenth(index: i32) -> f64 {
         rate::steps_per_bar(index) as f64 / 16.0
@@ -1891,7 +1908,7 @@ mod engine_tests {
         // Bar 1 (sixteenth 16) starts inside a block, so the change lands mid-block.
         assert_ne!(at_step(16.0) % BLOCK as i64, 0);
         let mut notes = played(&run(&mut plugin, 0, at_step(6.5), true, &[]));
-        set_rate(&mut plugin, 1); // ½×, turned in the middle of bar 0
+        set_rate(&mut plugin, note("1/8")); // turned in the middle of bar 0
         notes.extend(played(&run(
             &mut plugin,
             at_step(6.5),
@@ -1899,17 +1916,17 @@ mod engine_tests {
             true,
             &[],
         )));
-        // Bar 0 at 1×, then eighths from bar 1 on. The step count runs on: step 16 is the
+        // Bar 0 at 1/16, then eighths from bar 1 on. The step count runs on: step 16 is the
         // first eighth, so the pattern goes on from its step 0.
         let mut expected: Vec<_> = (0..16).map(|k| (k as f64, 0, k)).collect();
         expected.extend((0..16).map(|j| (16.0 + 2.0 * j as f64, 0, j)));
-        assert_notes(&notes, &expected, "1× → ½×");
+        assert_notes(&notes, &expected, "1/16 → 1/8");
 
-        // And back up mid-bar: 2× from the bar after.
+        // And back up mid-bar: 1/32 from the bar after.
         let mut plugin = setup();
-        set_rate(&mut plugin, 1);
+        set_rate(&mut plugin, note("1/8"));
         let mut notes = played(&run(&mut plugin, 0, at_step(20.0), true, &[]));
-        set_rate(&mut plugin, 4);
+        set_rate(&mut plugin, note("1/32"));
         notes.extend(played(&run(
             &mut plugin,
             at_step(20.0),
@@ -1919,13 +1936,17 @@ mod engine_tests {
         )));
         let mut expected: Vec<_> = (0..16).map(|k| (2.0 * k as f64, 0, k % 16)).collect();
         expected.extend((0..16).map(|j| (32.0 + j as f64 / 2.0, 0, j)));
-        assert_notes(&notes, &expected, "½× → 2×");
+        assert_notes(&notes, &expected, "1/8 → 1/32");
     }
 
     #[test]
     fn swing_follows_the_steps_at_half_triplet_and_double_rate() {
         // 75 %: every odd step half a step late.
-        for (index, r) in [(1, 0.5), (3, 1.5), (4, 2.0)] {
+        for (index, r) in [
+            (note("1/8"), 0.5),
+            (note("1/16T"), 1.5),
+            (note("1/32"), 2.0),
+        ] {
             let mut plugin = setup();
             set_rate(&mut plugin, index);
             set_swing(&mut plugin, 75.0);
@@ -1943,11 +1964,11 @@ mod engine_tests {
     #[test]
     fn a_jump_at_rate_3_lands_where_continuous_play_would() {
         let mut plugin = setup();
-        set_rate(&mut plugin, 5);
+        set_rate(&mut plugin, note("1/32T"));
         let continuous = played(&run(&mut plugin, 0, at_step(80.0), true, &[]));
         for jump in [37.2, 16.0, 70.9, 3.0] {
             let mut plugin = setup();
-            set_rate(&mut plugin, 5);
+            set_rate(&mut plugin, note("1/32T"));
             run(&mut plugin, 0, at_step(10.0), true, &[]);
             let after_jump = played(&run(&mut plugin, at_step(jump), at_step(80.0), true, &[]));
             let expected: Vec<_> = continuous
@@ -1958,10 +1979,10 @@ mod engine_tests {
             assert_notes(&after_jump, &expected, &format!("jump to {jump}"));
         }
         // Also when Rate was changed during play: after a jump the position is as if the Rate had
-        // been 3× all along.
+        // been 1/32T all along.
         let mut plugin = setup();
         run(&mut plugin, 0, at_step(20.0), true, &[]);
-        set_rate(&mut plugin, 5);
+        set_rate(&mut plugin, note("1/32T"));
         run(&mut plugin, at_step(20.0), at_step(60.0), true, &[]);
         let after_jump = played(&run(&mut plugin, at_step(37.2), at_step(80.0), true, &[]));
         let expected: Vec<_> = continuous
@@ -1975,7 +1996,7 @@ mod engine_tests {
     #[test]
     fn a_loop_at_rate_3_restarts_on_the_grid() {
         let mut plugin = setup();
-        set_rate(&mut plugin, 5);
+        set_rate(&mut plugin, note("1/32T"));
         // Loop bars 1–2 (sixteenths 16–48), blocks that don't fit it.
         let mut notes = Vec::new();
         let (loop_start, loop_end) = (16.0, 48.0);
@@ -2013,9 +2034,9 @@ mod engine_tests {
 
     #[test]
     fn patterns_still_change_on_host_bars() {
-        // Auto-Advance A (1 bar) → B (1 bar) at ½×: each host bar is 8 steps of one pattern.
+        // Auto-Advance A (1 bar) → B (1 bar) at 1/8: each host bar is 8 steps of one pattern.
         let mut plugin = setup();
-        set_rate(&mut plugin, 1);
+        set_rate(&mut plugin, note("1/8"));
         let pattern = &plugin.params.pattern;
         pattern.set_auto_advance(true);
         pattern.slot(0).set_bars(1);
@@ -2027,11 +2048,11 @@ mod engine_tests {
             let p = bar % 2;
             expected.extend((0..8).map(|j| (16.0 * bar as f64 + 2.0 * j as f64, p, j)));
         }
-        assert_notes(&notes, &expected, "Auto-Advance at ½×");
+        assert_notes(&notes, &expected, "Auto-Advance at 1/8");
 
-        // MIDI control, Takt, at 2×: B pressed at sixteenth 5 starts at host bar 1.
+        // MIDI control, Bar, at 1/32: B pressed at sixteenth 5 starts at host bar 1.
         let mut plugin = setup();
-        set_rate(&mut plugin, 4);
+        set_rate(&mut plugin, note("1/32"));
         plugin.params.pattern.set_midi_control(true);
         let notes = played(&run(
             &mut plugin,
@@ -2041,7 +2062,7 @@ mod engine_tests {
             &[(at_step(5.0), note_on(1))],
         ));
         let expected: Vec<_> = (0..16).map(|j| (16.0 + j as f64 / 2.0, 1, j)).collect();
-        assert_notes(&notes, &expected, "MIDI control at 2×");
+        assert_notes(&notes, &expected, "MIDI control at 1/32");
     }
 
     /// Pattern A, every step, bar by bar with these steps per bar: (sixteenth, A, A's step).
@@ -2080,7 +2101,7 @@ mod engine_tests {
     #[test]
     fn a_rate_change_on_or_just_around_a_bar_start_counts_from_that_bar() {
         let bar_1 = at_step(16.0);
-        // 1× → 2× from bar 1, whether it comes on the bar start, a sample after, a 1/32 before
+        // 1/16 → 1/32 from bar 1, whether it comes on the bar start, a sample after, a 1/32 before
         // or just under a 1/32 after.
         for (what, sample) in [
             ("on the bar start", bar_1),
@@ -2091,25 +2112,26 @@ mod engine_tests {
             ("0.4 sixteenths after", bar_1 + STEP * 2 / 5),
             ("a 1/32 after", bar_1 + STEP / 2),
         ] {
-            let notes = play_with_rate_changes(48.0, &[(sample, 4)]);
+            let notes = play_with_rate_changes(48.0, &[(sample, note("1/32"))]);
             assert_notes(&notes, &bars_at(&[16, 32, 32]), what);
         }
-        // Down again (2× → 1×), late by 0.4 sixteenths: bar 1 is at 1× from its start.
-        let notes = play_with_rate_changes(48.0, &[(0, 4), (bar_1 + STEP * 2 / 5, RATE_1)]);
-        assert_notes(&notes, &bars_at(&[32, 16, 16]), "2× → 1×, late");
+        // Down again (1/32 → 1/16), late by 0.4 sixteenths: bar 1 is at 1× from its start.
+        let notes =
+            play_with_rate_changes(48.0, &[(0, note("1/32")), (bar_1 + STEP * 2 / 5, RATE_1)]);
+        assert_notes(&notes, &bars_at(&[32, 16, 16]), "1/32 → 1/16, late");
         // Later than a 1/32: from the next bar start, as before.
-        let notes = play_with_rate_changes(48.0, &[(bar_1 + STEP * 3 / 5, 4)]);
+        let notes = play_with_rate_changes(48.0, &[(bar_1 + STEP * 3 / 5, note("1/32"))]);
         assert_notes(&notes, &bars_at(&[16, 16, 32]), "0.6 sixteenths after");
     }
 
     #[test]
     fn a_modulator_switching_rate_every_other_bar_keeps_every_bar_exact() {
-        // Like Bitwig's Steps on Rate: 1×, 2×, 1×, 2× …, its value landing a little late or a
+        // Like Bitwig's Steps on Rate: 1/16, 1/32, 1/16, 1/32 …, its value landing a little late or a
         // little early around each bar start, mid-block.
         let changes: Vec<(i64, i32)> = (1..8)
             .map(|bar| {
                 let jitter = if bar % 2 == 1 { 37 } else { -211 };
-                let rate = if bar % 2 == 1 { 4 } else { RATE_1 };
+                let rate = if bar % 2 == 1 { note("1/32") } else { RATE_1 };
                 (at_step(16.0 * bar as f64) + jitter, rate)
             })
             .collect();
@@ -2125,7 +2147,7 @@ mod engine_tests {
     fn a_pattern_with_its_own_rate_switches_rate_with_the_pattern_under_midi_control() {
         let mut plugin = setup();
         // B plays at 2× whatever the Rate parameter (1×) says.
-        plugin.params.pattern.slot(1).set_rate(Some(4));
+        plugin.params.pattern.slot(1).set_rate(Some(note("1/32")));
         plugin.params.pattern.set_midi_control(true);
         plugin.params.pattern.set_midi_latch(true);
         // A in bar 0; B pressed in bar 0 → bar 1; A pressed in bar 1 → bar 2.
@@ -2134,7 +2156,7 @@ mod engine_tests {
         let mut expected: Vec<_> = (0..16).map(|k| (k as f64, 0, k)).collect();
         expected.extend((0..32).map(|j| (16.0 + j as f64 / 2.0, 1, j % 16)));
         expected.extend((0..16).map(|k| (32.0 + k as f64, 0, k)));
-        assert_notes(&notes, &expected, "A 1×, B 2×, A 1×");
+        assert_notes(&notes, &expected, "A 1/16, B 1/32, A 1/16");
     }
 
     /// Auto-Advance A (1×, 1 bar) → B (own 3×, 1 bar) → A …: (sixteenth, pattern, step).
@@ -2145,7 +2167,7 @@ mod engine_tests {
         pattern.slot(0).set_bars(1);
         pattern.slot(1).set_in_chain(true);
         pattern.slot(1).set_bars(1);
-        pattern.slot(1).set_rate(Some(5));
+        pattern.slot(1).set_rate(Some(note("1/32T")));
         plugin
     }
 
@@ -2535,10 +2557,10 @@ mod engine_tests {
     }
 
     #[test]
-    fn rate_1_is_the_default_and_older_states_get_it() {
+    fn rate_1_16_is_the_default_and_older_states_get_it() {
         let plugin = setup();
         assert_eq!(plugin.params.rate.value(), RATE_1);
-        assert_eq!(rate::label(RATE_1), "1×");
+        assert_eq!(rate::label(RATE_1), "1/16");
         // A version 6 state has no Rate: loading it leaves the default.
         let v6 = include_str!("../tests/fixtures/state-version6.json");
         let raw: serde_json::Value = serde_json::from_str(v6).unwrap();
@@ -2546,7 +2568,7 @@ mod engine_tests {
     }
 
     #[test]
-    fn a_rate_saved_before_one_and_a_half_keeps_its_value() {
+    fn a_rate_parameter_saved_as_a_multiplier_keeps_its_speed() {
         use nih_plug::wrapper::state::ParamValue;
         let load = |json: &str| {
             let mut state: PluginState = serde_json::from_str(json).unwrap();
@@ -2556,14 +2578,54 @@ mod engine_tests {
                 other => panic!("{other:?}"),
             }
         };
-        // Version 11 saved 3× as 4 (¼ ½ 1 2 3), today 4 is 2×.
+        // Version 11 saved 3× as 4 (¼ ½ 1 2 3): 1/32T today, through 1.5× and note values.
         let v11 = include_str!("../tests/fixtures/state-version11.json");
         assert!(v11.contains(r#""rate": {"#) && v11.contains(r#""i32": 4"#));
-        assert_eq!(load(v11), "3×");
-        // Saved today: left alone.
-        let v12 = v11.replace(r#"{\"version\":11,"#, r#"{\"version\":12,"#);
-        assert_ne!(v12, v11);
-        assert_eq!(load(&v12), "2×");
+        assert_eq!(load(v11), "1/32T");
+        // Version 12 and 13 saved 2× as 4 (¼ ½ 1 1.5 2 3): 1/32.
+        for version in [12, 13] {
+            let saved = v11.replace(
+                r#"{\"version\":11,"#,
+                &format!(r#"{{\"version\":{version},"#),
+            );
+            assert_ne!(saved, v11);
+            assert_eq!(load(&saved), "1/32", "version {version}");
+        }
+        // Saved today: left alone (4 is 1/8T).
+        let v14 = v11.replace(r#"{\"version\":11,"#, r#"{\"version\":14,"#);
+        assert_eq!(load(&v14), "1/8T");
+    }
+
+    #[test]
+    fn at_1_1_nothing_swings_and_a_bar_of_it_leaves_the_swing_on_the_bar() {
+        // 75 % swing at 1/1: one step a bar, on the bar start, never late.
+        let mut plugin = setup();
+        set_rate(&mut plugin, note("1/1"));
+        set_swing(&mut plugin, 75.0);
+        let notes = played(&run(&mut plugin, 0, at_step(64.0), true, &[]));
+        let expected: Vec<_> = (0..4).map(|k| (16.0 * k as f64, 0, k)).collect();
+        assert_notes(&notes, &expected, "1/1");
+
+        // One bar at 1/1 (bar 0), then 1/16: bar 1 starts on step 1, an odd step, and still its
+        // second, fourth … sixteenths are the late ones.
+        let mut plugin = setup();
+        set_rate(&mut plugin, note("1/1"));
+        set_swing(&mut plugin, 75.0);
+        let mut notes = played(&run(&mut plugin, 0, at_step(8.0), true, &[]));
+        set_rate(&mut plugin, RATE_1);
+        notes.extend(played(&run(
+            &mut plugin,
+            at_step(8.0),
+            at_step(32.0),
+            true,
+            &[],
+        )));
+        let mut expected = vec![(0.0, 0, 0)];
+        expected.extend((0..16).map(|k| {
+            let late = if k % 2 == 1 { 0.5 } else { 0.0 };
+            (16.0 + k as f64 + late, 0, (1 + k) % 16)
+        }));
+        assert_notes(&notes, &expected, "1/1 → 1/16");
     }
 }
 

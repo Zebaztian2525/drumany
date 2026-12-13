@@ -11,8 +11,8 @@ Bitwig's transport.
 - 16 rows × 32 steps with accents, ratchets and velocity per step, all in the grid
 - Two kinds of accent: a whole step, or one row on one step, plus accent notes for kits with
   accent samples (such as 808 "BD Acc" pads)
-- Eight patterns A–H, each with its own length and Rate (¼× to 3×, including 16th and 32nd
-  triplets)
+- Eight patterns A–H, each with its own length and Rate as a note value (1/1 to 1/32T,
+  including 8th, 16th and 32nd triplets)
 - Polymeter: any row can loop on its own length
 - A row menu to copy, paste, move or clear a row's steps
 - A MIDI channel per row, and (optionally) lit steps coloured by drum family

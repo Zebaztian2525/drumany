@@ -1786,8 +1786,8 @@ mod tests {
         params.pattern.slot(0).set_row_accent(1, 10, true);
         // Kick with an accent note.
         params.pattern.set_accent_note(0, Some(50));
-        // B with its own Rate: "2×" in the corner of its button.
-        params.pattern.slot(1).set_rate(Some(4));
+        // B with its own Rate: "16T" in the corner of its button.
+        params.pattern.slot(1).set_rate(crate::rate::parse("1/16T"));
         let host = crate::preview::NoHost;
         let setter = ParamSetter::new(&host);
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/preview");
@@ -1900,7 +1900,8 @@ mod tests {
         i18n::set_lang(lang);
         let params = Arc::new(DrumanyParams::default());
         params.pattern.set_midi_control(true);
-        params.pattern.slot(0).set_rate(Some(0));
+        // Its widest Rate, in the stepper and in A's corner.
+        params.pattern.slot(0).set_rate(crate::rate::parse("1/32T"));
         let mut import_ui = ImportUi::default();
         import_ui.open_for_test(matches!(shown, Shown::Import(true)));
         match shown {
@@ -2230,8 +2231,8 @@ mod tests {
         // Shaker: a row of its own length (12 against 16).
         a.set_row_length(10, 12);
         pattern.set_accent_note(1, Some(50));
-        // B: a fill at double speed, in the chain with A.
-        pattern.slot(1).set_rate(Some(4));
+        // B: a fill at double speed (1/32), in the chain with A.
+        pattern.slot(1).set_rate(crate::rate::parse("1/32"));
         pattern.slot(1).set_step(0, 0, true);
         a.set_in_chain(true);
         pattern.slot(1).set_in_chain(true);
@@ -2543,8 +2544,10 @@ mod tests {
         assert_eq!(slot.bars(), 4);
         type_in(&mut ui, "pattern-bars", "8", egui::Key::Enter);
         assert_eq!(slot.bars(), 8);
-        type_in(&mut ui, "pattern-rate", "2", egui::Key::Enter);
-        assert_eq!(slot.rate(), Some(4));
+        type_in(&mut ui, "pattern-rate", "1/8T", egui::Key::Enter);
+        assert_eq!(slot.rate().map(crate::rate::label), Some("1/8T"));
+        type_in(&mut ui, "pattern-rate", "32", egui::Key::Enter);
+        assert_eq!(slot.rate().map(crate::rate::label), Some("1/32"));
         type_in(&mut ui, "pattern-rate", "follow", egui::Key::Enter);
         assert_eq!(slot.rate(), None);
         type_in(&mut ui, "midi-base-note", "C1", egui::Key::Enter);

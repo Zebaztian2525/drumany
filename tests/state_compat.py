@@ -237,23 +237,36 @@ def all_patterns_problems(old_pattern, new_pattern):
 
 def rate_index_now(old_index):
     """A Rate parameter index saved before 1.5x existed (state version 11 and older: 1/4 1/2 1 2 3
-    = 0-4) as today's index (1/4 1/2 1 1.5 2 3 = 0-5): 2x and 3x moved up one."""
+    = 0-4) as the index after it (1/4 1/2 1 1.5 2 3 = 0-5): 2x and 3x moved up one."""
     return old_index + 1 if old_index >= 3 else old_index
+
+
+# A multiplier index (1/4x 1/2x 1x 1.5x 2x 3x = 0-5, state versions 12-13) as the note value of
+# the same speed today (1/1 1/2 1/4 1/8 1/8T 1/16 1/16T 1/32 1/32T = 0-8).
+NOTE_VALUE_OF_MULTIPLIER = [2, 3, 5, 6, 7, 8]
 
 
 def with_todays_rates(before):
     """`before` (a whole saved state) with its Rate parameter and pattern Rates as today's
-    values, so an old 2x is expected back as 2x."""
+    values, so an old 2x is expected back as 1/32."""
     before = json.loads(json.dumps(before))
     pattern = json.loads(before["fields"]["pattern"])
-    if pattern.get("version", 1) >= 12:
+    version = pattern.get("version", 1)
+    if version >= 14:
         return before
     rate = before["params"].get("rate")
+    slots = pattern.get("patterns", [])
+    if version < 12:
+        if rate is not None:
+            rate["i32"] = rate_index_now(rate["i32"])
+        for slot in slots:
+            if slot.get("rate", 0) >= 4:  # stored as index + 1, 0 = follow
+                slot["rate"] += 1
     if rate is not None:
-        rate["i32"] = rate_index_now(rate["i32"])
-    for slot in pattern.get("patterns", []):
-        if slot.get("rate", 0) >= 4:  # stored as index + 1, 0 = follow
-            slot["rate"] += 1
+        rate["i32"] = NOTE_VALUE_OF_MULTIPLIER[rate["i32"]]
+    for slot in slots:
+        if slot.get("rate", 0) >= 1:
+            slot["rate"] = NOTE_VALUE_OF_MULTIPLIER[slot["rate"] - 1] + 1
     before["fields"]["pattern"] = json.dumps(pattern)
     return before
 

@@ -9,7 +9,7 @@
 //!   shows, English in both languages, with unchanged IDs. The knobs use the same names.
 //! - Drum names (Kick, Snare, GM names, the default row names "Pad 5" …): data, not interface
 //!   text, and the same in both languages.
-//! - Note names (C1, F#2), Rate values (½×, 2×), pattern letters, "M", "S", "V", "L", "Gate",
+//! - Note names (C1, F#2), Rate values (1/8, 1/16T), pattern letters, "M", "S", "V", "L", "Gate",
 //!   "Latch", "Auto-Advance" and the MIDI import modes: the same in both languages.
 //!
 //! Texts made at a moment (status lines) stay in the language they were made in until the next
@@ -323,7 +323,7 @@ pub struct Text {
     pub export_swing: &'static str,
     pub swing_straight: &'static str,
     pub swing_baked: &'static str,
-    /// "Pattern B: 2 bars at 1×".
+    /// "Pattern B: 2 bars at 1/16".
     pub export_one: fn(&str, usize, &str) -> String,
     /// "A–H: 16 bars, 2 for each pattern in turn".
     pub export_all: fn(usize) -> String,
@@ -404,8 +404,8 @@ note no pad uses; give it a note or a name that is in the kit.",
     knob_tips: [
         "A cap on every pattern's length: each plays its own length or this, whichever is \
          shorter. 32 = no cap.",
-        "Speed of the patterns set to Follow: ¼× = quarter notes, 1× = 16ths, 2× = 32nds. A \
-         change starts at the next bar.",
+        "Step length of the patterns set to Follow, as a note value: 1/16 = 16ths, 1/8T = 8th \
+         triplets. A change starts at the next bar.",
         "Velocity of ordinary steps.",
         "Velocity of accented steps.",
         "Delays every second step. 50 % = straight, 66.7 % = triplet feel, 75 % = dotted.",
@@ -664,8 +664,8 @@ kitet.",
     knob_tips: [
         "Ett tak för alla mönsters längd: varje mönster spelar sin egen längd eller denna, den \
          som är kortast. 32 = inget tak.",
-        "Hastighet för mönster som står på Följ: ¼× = fjärdedelar, 1× = sextondelar, 2× = \
-         32-delar. En ändring börjar vid nästa takt.",
+        "Steglängd för mönster som står på Följ, som notvärde: 1/16 = sextondelar, 1/8T = \
+         åttondelstrioler. En ändring börjar vid nästa takt.",
         "Velocity för vanliga steg.",
         "Velocity för accentsteg.",
         "Fördröjer vartannat steg. 50 % = rakt, 66,7 % = triolkänsla, 75 % = punkterat.",

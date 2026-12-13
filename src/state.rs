@@ -41,9 +41,14 @@ use serde_json::{Map, Value};
 /// - 13: per-row MIDI channel: `channels`, shared by all patterns like `notes`, 1–16. Older states
 ///   get channel 1 everywhere.
 ///
+/// - 14: Rate as note values. A pattern's `rate` is 0 = follow, 1–9 = 1/1, 1/2, 1/4, 1/8, 1/8T,
+///   1/16, 1/16T, 1/32, 1/32T. Older 1–6 (¼×, ½×, 1×, 1.5×, 2×, 3×) become the same speed:
+///   3, 4, 6, 7, 8, 9; `Plugin::filter_state` moves the Rate parameter the same way (see
+///   [`rate_before_note_values`]).
+///
 /// Bump this when fields are added or their meaning changes, and add the conversion to
 /// [`migrate`].
-pub const STATE_VERSION: u32 = 13;
+pub const STATE_VERSION: u32 = 14;
 
 /// Added to a pre-version-5 pattern by `Plugin::filter_state`: the Length parameter's value, which
 /// becomes pattern A's own length. (The pattern field can't see the parameters otherwise.)
@@ -474,6 +479,24 @@ fn migrate(mut map: Map<String, Value>, version: u32) -> Map<String, Value> {
         // Version 12 → 13: no MIDI channels. Every row plays on channel 1.
         map.insert("channels".into(), serde_json::json!(vec![1u8; NUM_ROWS]));
     }
+    if version < 14 {
+        // Version 13 → 14: Rates became note values. ¼× … 3× (1–6) move to the note value of
+        // the same speed; anything that wasn't a Rate then is dropped, so the pattern follows.
+        if let Some(patterns) = map.get_mut("patterns").and_then(Value::as_array_mut) {
+            for slot in patterns.iter_mut().filter_map(Value::as_object_mut) {
+                match slot.get("rate").and_then(Value::as_u64) {
+                    Some(0) | None => {}
+                    Some(old @ 1..=6) => {
+                        let new = crate::rate::index_before_note_values(old as i32 - 1) + 1;
+                        slot.insert("rate".into(), new.into());
+                    }
+                    Some(_) => {
+                        slot.remove("rate");
+                    }
+                }
+            }
+        }
+    }
     map
 }
 
@@ -485,14 +508,25 @@ fn channels_from_one<S: Serializer>(
     channels.map(|c| c + 1).serialize(serializer)
 }
 
+/// The saved pattern field's (JSON) version, if it is one.
+fn saved_version(pattern_json: &str) -> Option<u64> {
+    match serde_json::from_str::<Value>(pattern_json) {
+        Ok(Value::Object(map)) => Some(map.get("version").and_then(Value::as_u64).unwrap_or(1)),
+        _ => None,
+    }
+}
+
 /// For `Plugin::filter_state`: whether the saved pattern field (JSON) is from before 1.5× was
 /// added (version 11 or older), so its Rate parameter value counts ¼ ½ 1 2 3 as 0–4.
 pub fn older_rate_parameter(pattern_json: &str) -> bool {
-    let version = match serde_json::from_str::<Value>(pattern_json) {
-        Ok(Value::Object(map)) => map.get("version").and_then(Value::as_u64).unwrap_or(1),
-        _ => return false,
-    };
-    version < 12
+    saved_version(pattern_json).is_some_and(|version| version < 12)
+}
+
+/// For `Plugin::filter_state`: whether the saved pattern field (JSON) is from before Rates were
+/// note values (version 13 or older), so its Rate parameter value is a multiplier index
+/// (¼× … 3× = 0–5, after [`older_rate_parameter`]'s step).
+pub fn rate_before_note_values(pattern_json: &str) -> bool {
+    saved_version(pattern_json).is_some_and(|version| version < 14)
 }
 
 /// Overwrite `target` with the field's value, if it is present and readable.
@@ -996,17 +1030,44 @@ mod tests {
     fn version_10_fixture_loads_its_accent_notes() {
         let (_, state) = load_like_plugin(include_str!("../tests/fixtures/state-version10.json"));
         assert_eq!(state.accent_notes[..4], [Some(37), None, Some(39), None]);
-        // 2× then, 2× now (5 since 1.5× came in).
-        assert_eq!(state.patterns[1].rate, 5);
+        // 2× then: 1/32 now (index 7, stored + 1).
+        assert_eq!(state.patterns[1].rate, 8);
+        assert_eq!(
+            crate::rate::label(state.patterns[1].rate as i32 - 1),
+            "1/32"
+        );
     }
 
     #[test]
-    fn version_12_fixture_loads_one_and_a_half_as_is() {
+    fn version_12_fixture_loads_its_rates_as_note_values_of_the_same_speed() {
         let (_, state) = load_like_plugin(include_str!("../tests/fixtures/state-version12.json"));
-        let rates: Vec<u8> = state.patterns.iter().map(|slot| slot.rate).collect();
-        // B at 2× (5) and C at 1.5× (4), stored as index + 1.
-        assert_eq!(rates, [0, 5, 4, 1, 0, 0, 0, 0]);
-        assert_eq!(crate::rate::label(rates[2] as i32 - 1), "1.5×");
+        let labels: Vec<&str> = state
+            .patterns
+            .iter()
+            .map(|slot| match slot.rate {
+                0 => "follow",
+                rate => crate::rate::label(rate as i32 - 1),
+            })
+            .collect();
+        // Saved: B 2×, C 1.5×, D ¼×.
+        assert_eq!(&labels[..4], ["follow", "1/32", "1/16T", "1/4"]);
+    }
+
+    #[test]
+    fn version_14_fixture_loads_its_note_value_rates_as_saved() {
+        let (_, state) = load_like_plugin(include_str!("../tests/fixtures/state-version14.json"));
+        let labels: Vec<&str> = state
+            .patterns
+            .iter()
+            .map(|slot| match slot.rate {
+                0 => "follow",
+                rate => crate::rate::label(rate as i32 - 1),
+            })
+            .collect();
+        assert_eq!(
+            &labels[..6],
+            ["follow", "1/32", "1/16T", "1/4", "1/1", "1/8T"]
+        );
     }
 
     #[test]
@@ -1041,14 +1102,14 @@ mod tests {
     fn version_8_fixture_loads_its_pattern_rates() {
         let (_, state) = load_like_plugin(include_str!("../tests/fixtures/state-version8.json"));
         let rates: Vec<u8> = state.patterns.iter().map(|slot| slot.rate).collect();
-        // Saved as 2× (4) and ¼× (1) before 1.5× existed: still 2× and ¼×.
-        assert_eq!(rates, [0, 5, 0, 1, 0, 0, 0, 0]);
+        // Saved as 2× (4) and ¼× (1) before 1.5× existed: 1/32 and 1/4 (stored index + 1).
+        assert_eq!(rates, [0, 8, 0, 3, 0, 0, 0, 0]);
     }
 
     #[test]
     fn pattern_rates_round_trip_and_bad_values_follow() {
         let mut state = PatternState::default();
-        state.patterns[2].rate = 6;
+        state.patterns[2].rate = 9;
         state.patterns[7].rate = 1;
         let json = serde_json::to_string(&state).unwrap();
         assert_eq!(serde_json::from_str::<PatternState>(&json).unwrap(), state);
@@ -1056,7 +1117,7 @@ mod tests {
         pattern.set(serde_json::from_str(&json).unwrap());
         assert_eq!(
             (pattern.slot(2).rate(), pattern.slot(7).rate()),
-            (Some(5), Some(0))
+            (Some(8), Some(0))
         );
         assert_eq!(pattern.snapshot(), state);
         let bad: PatternState = serde_json::from_str(
@@ -1064,15 +1125,27 @@ mod tests {
         )
         .unwrap();
         let rates: Vec<u8> = bad.patterns[..5].iter().map(|slot| slot.rate).collect();
-        // 6 wasn't a Rate before version 12; 3 (1×) stays, 5 (3×) moves up to 6.
-        assert_eq!(rates, [0, 0, 0, 3, 6]);
-        let now: PatternState =
-            serde_json::from_str(r#"{"version":12,"patterns":[{"rate":4},{"rate":6},{"rate":7}]}"#)
+        // 6 wasn't a Rate before version 12; 3 (1×) becomes 1/16, 5 (3×) 1/32T.
+        assert_eq!(rates, [0, 0, 0, 6, 9]);
+        let multipliers: PatternState =
+            serde_json::from_str(r#"{"version":13,"patterns":[{"rate":4},{"rate":6},{"rate":7}]}"#)
                 .unwrap();
+        let rates: Vec<u8> = multipliers.patterns[..3]
+            .iter()
+            .map(|slot| slot.rate)
+            .collect();
+        // 1.5× and 3× as 1/16T and 1/32T; 7 was never a Rate.
+        assert_eq!(rates, [7, 9, 0]);
+        let now: PatternState = serde_json::from_str(
+            r#"{"version":14,"patterns":[{"rate":1},{"rate":9},{"rate":10}]}"#,
+        )
+        .unwrap();
         let rates: Vec<u8> = now.patterns[..3].iter().map(|slot| slot.rate).collect();
-        assert_eq!(rates, [4, 6, 0]);
+        assert_eq!(rates, [1, 9, 0]);
         assert!(older_rate_parameter(r#"{"version":11}"#));
         assert!(!older_rate_parameter(r#"{"version":12}"#));
+        assert!(rate_before_note_values(r#"{"version":13}"#));
+        assert!(!rate_before_note_values(r#"{"version":14}"#));
     }
 
     #[test]

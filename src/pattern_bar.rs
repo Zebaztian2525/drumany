@@ -2,8 +2,8 @@
 //! Rate (Follow or its own), Auto-Advance bars and "In chain", Auto-Advance and "Follow
 //! playback", and Copy / Paste / Clear for the shown pattern. (Texts: [`crate::i18n`].)
 //!
-//! - A–H: a pattern with its own Rate shows it in the corner ("2" for 2×; the tooltip says it
-//!   whole), the shown pattern has a frame, the playing one a small amber bar, a queued one
+//! - A–H: a pattern with its own Rate shows it in the corner, short ("1/8", "16T"; the tooltip
+//!   says it whole), the shown pattern has a frame, the playing one a small amber bar, a queued one
 //!   blinks softly until it starts, empty ones are dimmed.
 //! - Click: show (and edit) that pattern. Without Auto-Advance or MIDI control it is also queued:
 //!   it starts at the next bar (or right away while the transport is stopped).
@@ -32,11 +32,11 @@ const PATTERN_BUTTON_WIDTH: f32 = 26.0;
 pub const NOTE_LABEL_HEIGHT: f32 = 12.0;
 const NOTE_LABEL_FONT_SIZE: f32 = 9.0;
 /// A pattern's own Rate, in the corner of its A–H button.
-const RATE_LABEL_FONT_SIZE: f32 = 8.0;
+const RATE_LABEL_FONT_SIZE: f32 = 7.0;
 /// Room between a pattern letter and the Rate label beside it.
 const RATE_LABEL_GAP: f32 = 2.5;
 /// The letter never goes nearer the button's left edge than this.
-const LETTER_MIN_INSET: f32 = 2.0;
+const LETTER_MIN_INSET: f32 = 1.0;
 const GAP: f32 = 4.0;
 const GROUP_GAP: f32 = 12.0;
 /// Text buttons get this much room on each side of their text.
@@ -181,14 +181,14 @@ pub fn draw(
         } else {
             TEXT
         };
-        // Its own Rate, small in the top right corner without the "×" (none while it follows the
-        // parameter; the tooltip says it whole), and the letter moved left as far as it takes to
+        // Its own Rate, small and short ("1/8", "16T") in the top right corner (none while it
+        // follows the parameter; the tooltip says it whole), and the letter moved left as far as it takes to
         // keep clear of it.
         let rate_label = pattern.slot(p).rate().map(|rate| {
             painter.text(
-                Pos2::new(button.right() - 1.5 * s, button.top() + 0.5 * s),
+                Pos2::new(button.right() - 1.0 * s, button.top() + 0.5 * s),
                 Align2::RIGHT_TOP,
-                crate::rate::label(rate).trim_end_matches('×'),
+                crate::rate::short_label(rate),
                 FontId::proportional(RATE_LABEL_FONT_SIZE * s),
                 BLUE,
             )
@@ -291,7 +291,7 @@ pub fn draw(
         slot.set_length(length);
     }
     x = next_x + GROUP_GAP * s;
-    // Rate: Follow (the Rate parameter), then ¼× … 3×. Stored as 0 = Follow, 1–6.
+    // Rate: Follow (the Rate parameter), then 1/1 … 1/32T. Stored as 0 = Follow, 1–9.
     let rate = slot.rate().map_or(0, |r| r as usize + 1);
     let (new, next_x) = stepper(
         ui,
@@ -420,7 +420,7 @@ pub fn draw(
     drag
 }
 
-/// "Follow" or "2×".
+/// "Follow" or "1/16T".
 /// Where a pattern letter's centre goes: the button's centre, or as far left as it takes to stay
 /// [`RATE_LABEL_GAP`] clear of the Rate label in the corner (but never past the button's left
 /// padding).
@@ -446,7 +446,7 @@ fn letter_center_x(ui: &egui::Ui, s: f32, button: Rect, letter: &str, label: Opt
         .max(button.left() + LETTER_MIN_INSET * s + width / 2.0)
 }
 
-/// A pattern's Rate typed in, as the stepper counts it (0 = Follow, then ¼× … 3×): "Follow" (in
+/// A pattern's Rate typed in, as the stepper counts it (0 = Follow, then 1/1 … 1/32T): "Follow" (in
 /// either language), or a Rate as [`crate::rate::parse`] reads it.
 fn parse_rate(text: &str) -> Option<i64> {
     let follow = crate::i18n::Lang::ALL

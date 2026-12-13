@@ -983,8 +983,8 @@ mod tests {
         assert_eq!(a.effective_rate(1), 1);
         a.set_rate(Some(3));
         assert_eq!((a.rate(), a.effective_rate(1)), (Some(3), 3));
-        a.set_rate(Some(9));
-        assert_eq!(a.rate(), Some(5)); // clamped to 3×
+        a.set_rate(Some(12));
+        assert_eq!(a.rate(), Some(8)); // clamped to 1/32T
         a.set_rate(Some(0));
 
         // Copy / Paste.

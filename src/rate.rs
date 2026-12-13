@@ -1,32 +1,46 @@
-//! Rate: how many pattern steps go in a sixteenth of the host, and the bar grid that follows.
+//! Rate: how long a pattern step is, as a note value, and the bar grid that follows.
 //!
 //! The audio thread counts in *steps*: pattern steps, numbered from a fixed point in the song.
-//! At Rate 1 a step is a sixteenth, at Rate 2 a thirty-second, at Rate ½ an eighth, at 1.5 a
-//! sixteenth triplet and at 3 a thirty-second triplet. Every Rate puts a whole, even number of
-//! steps in a host bar (4, 8, 16, 24, 32, 48), so steps always start
-//! on the bar start and odd/even (the swing) is the same in every bar.
+//! At 1/16 a step is a sixteenth, at 1/32 a thirty-second, at 1/8 an eighth, at 1/16T a
+//! sixteenth triplet, and so on from 1/1 (a whole bar) to 1/32T. Every Rate puts a whole number
+//! of steps in a host bar (1, 2, 4, 8, 12, 16, 24, 32, 48), so steps always start on the bar
+//! start. Swing counts its off-beats from the bar start (see `trigger_pos` in the plugin), so it
+//! is the same in every bar at every Rate; at 1/1 every step starts a bar and nothing swings.
 //!
 //! [`Bars`] maps host positions to steps: from the bar where Rate last changed, steps run at the
 //! current Rate. A Rate change takes effect at a bar start, and the step count runs on unbroken
 //! there, so a pattern keeps its place. Pattern changes, Auto-Advance and MIDI control still go
 //! by host bars: [`Bars`] says which step a host bar starts on.
+//!
+//! Until state version 14 Rate was a multiplier of the sixteenth (¼× ½× 1× 1.5× 2× 3×, indexes
+//! 0–5): [`index_before_note_values`] turns those into today's indexes at the same speed.
 
 use crate::pattern::STEPS_PER_BAR;
 
-/// The Rate parameter's values, in order: ¼, ½, 1, 1.5, 2, 3.
-pub const RATES: usize = 6;
-/// Index of 1.5×. Saved Rates from before it existed (state version 11 and older) at this index
-/// or above meant the next Rate up: see [`index_before_one_and_a_half`].
-pub const ONE_AND_A_HALF: i32 = 3;
-/// Default Rate (the index of 1×). Also what older states get, as they have no Rate.
-pub const DEFAULT_RATE: i32 = 2;
+/// The Rate values, slowest first: 1/1, 1/2, 1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32, 1/32T.
+pub const RATES: usize = 9;
+/// Default Rate (the index of 1/16). Also what older states get, as they have no Rate.
+pub const DEFAULT_RATE: i32 = 5;
 /// Steps per host bar for each Rate.
-const STEPS_PER_HOST_BAR: [i64; RATES] = [4, 8, 16, 24, 32, 48];
-const LABELS: [&str; RATES] = ["¼×", "½×", "1×", "1.5×", "2×", "3×"];
+const STEPS_PER_HOST_BAR: [i64; RATES] = [1, 2, 4, 8, 12, 16, 24, 32, 48];
+const LABELS: [&str; RATES] = [
+    "1/1", "1/2", "1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32", "1/32T",
+];
+/// In the corner of an A–H button, where there is little room.
+const SHORT_LABELS: [&str; RATES] = ["1/1", "1/2", "1/4", "1/8", "8T", "16", "16T", "32", "32T"];
+/// Today's index of each Rate before state version 14: ¼× ½× 1× 1.5× 2× 3×.
+const BEFORE_NOTE_VALUES: [i32; 6] = [2, 3, 5, 6, 7, 8];
 
-/// A Rate index saved before 1.5× existed (¼ ½ 1 2 3 = 0–4), as today's index.
+/// A Rate index saved before Rates were note values (¼× ½× 1× 1.5× 2× 3× = 0–5), as today's
+/// index: the same speed.
+pub fn index_before_note_values(old: i32) -> i32 {
+    BEFORE_NOTE_VALUES[old.clamp(0, BEFORE_NOTE_VALUES.len() as i32 - 1) as usize]
+}
+
+/// A Rate index saved before 1.5× existed (¼ ½ 1 2 3 = 0–4), as the index of the multipliers
+/// that followed (¼ ½ 1 1.5 2 3 = 0–5). Older still than [`index_before_note_values`].
 pub fn index_before_one_and_a_half(old: i32) -> i32 {
-    if old >= ONE_AND_A_HALF {
+    if old >= 3 {
         old + 1
     } else {
         old
@@ -35,28 +49,62 @@ pub fn index_before_one_and_a_half(old: i32) -> i32 {
 
 /// Steps per host bar at Rate `index` (clamped into range).
 pub fn steps_per_bar(index: i32) -> i64 {
-    STEPS_PER_HOST_BAR[index.clamp(0, RATES as i32 - 1) as usize]
+    STEPS_PER_HOST_BAR[clamped(index)]
 }
 
-/// "¼×", "½×", "1×", "1.5×", "2×", "3×".
+fn clamped(index: i32) -> usize {
+    index.clamp(0, RATES as i32 - 1) as usize
+}
+
+/// "1/1" … "1/32T".
 pub fn label(index: i32) -> &'static str {
-    LABELS[index.clamp(0, RATES as i32 - 1) as usize]
+    LABELS[clamped(index)]
 }
 
-/// Rate index from a label, with or without the "×" ("2", "2x", "1/2", "0.5" …).
+/// The short form, for the corner of an A–H button: "1/8", "8T", "16", "16T" ….
+pub fn short_label(index: i32) -> &'static str {
+    SHORT_LABELS[clamped(index)]
+}
+
+/// Rate index from text: a note value ("1/16", "1/8T", "1/8t", or the short "16", "16T"), or a
+/// multiplier of the sixteenth as Rate was shown before ("2×", "2x", "0.5x", "1/2x").
 pub fn parse(text: &str) -> Option<i32> {
-    let text = text.trim().trim_end_matches(['×', 'x', 'X']).trim();
-    if let Some(i) = LABELS.iter().position(|l| l.trim_end_matches('×') == text) {
-        return Some(i as i32);
-    }
-    let value: f64 = match text.split_once('/') {
-        Some((a, b)) => a.trim().parse::<f64>().ok()? / b.trim().parse::<f64>().ok()?,
-        None => text.replace(',', ".").parse().ok()?,
+    let text = text.trim();
+    let by_steps = |steps: f64| {
+        STEPS_PER_HOST_BAR
+            .iter()
+            .position(|&s| (s as f64 - steps).abs() < 1e-6)
+            .map(|i| i as i32)
     };
-    STEPS_PER_HOST_BAR
+    let number = |text: &str| -> Option<f64> {
+        match text.split_once('/') {
+            Some((a, b)) => Some(a.trim().parse::<f64>().ok()? / b.trim().parse::<f64>().ok()?),
+            None => text.trim().replace(',', ".").parse().ok(),
+        }
+    };
+    if let Some(multiplier) = text.strip_suffix(['×', 'x', 'X']) {
+        return by_steps(number(multiplier)? * STEPS_PER_BAR as f64);
+    }
+    let upper = text.to_uppercase();
+    if let Some(i) = LABELS
         .iter()
-        .position(|&steps| (steps as f64 / STEPS_PER_BAR as f64 - value).abs() < 1e-6)
-        .map(|i| i as i32)
+        .chain(SHORT_LABELS.iter())
+        .position(|label| *label == upper)
+    {
+        return Some((i % RATES) as i32);
+    }
+    // A note value: 1/16 is 16 steps to a bar; T makes three in the time of two.
+    let (value, triplet) = match upper.strip_suffix('T') {
+        Some(value) => (value, true),
+        None => (upper.as_str(), false),
+    };
+    let fraction = number(value)?;
+    let steps = if value.contains('/') {
+        1.0 / fraction
+    } else {
+        fraction
+    };
+    by_steps(if triplet { steps * 1.5 } else { steps })
 }
 
 /// The bar grid in steps: host bar `bar` starts on step `step`, and from there every host bar
@@ -145,40 +193,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_rate_has_a_whole_even_number_of_steps_per_bar() {
+    fn every_rate_has_a_whole_number_of_steps_per_bar_and_even_from_one_half_on() {
         for i in 0..RATES as i32 {
             let steps = steps_per_bar(i);
-            assert_eq!(steps % 2, 0, "{}", label(i));
+            assert!(steps == 1 || steps % 2 == 0, "{}", label(i));
             assert_eq!(steps as f64, Bars::new(steps).rate() * 16.0);
         }
         assert_eq!(steps_per_bar(DEFAULT_RATE), 16);
+        assert_eq!(label(DEFAULT_RATE), "1/16");
     }
 
     #[test]
-    fn labels_parse_back() {
+    fn labels_and_note_values_parse_back() {
         for i in 0..RATES as i32 {
             assert_eq!(parse(label(i)), Some(i));
+            assert_eq!(parse(short_label(i)), Some(i));
         }
-        assert_eq!(parse("2"), Some(4));
-        assert_eq!(parse("2x"), Some(4));
-        assert_eq!(parse("1/2"), Some(1));
-        assert_eq!(parse("0,25"), Some(0));
-        assert_eq!(parse("1.5"), Some(3));
-        assert_eq!(parse("1,5×"), Some(3));
-        assert_eq!(parse("3/2"), Some(3));
-        assert_eq!(parse("1.25"), None);
+        let steps = |text| parse(text).map(steps_per_bar);
+        assert_eq!(steps("1/8t"), Some(12));
+        assert_eq!(steps(" 16t "), Some(24));
+        assert_eq!(steps("32"), Some(32));
+        assert_eq!(steps("1/4"), Some(4));
+        assert_eq!(steps("4"), Some(4));
+        // The old multipliers still work, with their "×".
+        assert_eq!(steps("2×"), Some(32));
+        assert_eq!(steps("2x"), Some(32));
+        assert_eq!(steps("1/2x"), Some(8));
+        assert_eq!(steps("1,5×"), Some(24));
+        assert_eq!(steps("3x"), Some(48));
+        assert_eq!(parse("1/64"), None);
+        assert_eq!(parse("2/1"), None);
+        assert_eq!(parse("fast"), None);
     }
 
     #[test]
-    fn one_and_a_half_is_sixteenth_triplets_and_three_is_thirty_second_triplets() {
-        // A sixteenth triplet: three in the time of two sixteenths, 24 to a bar.
-        assert_eq!(steps_per_bar(parse("1.5").unwrap()), 24);
-        assert_eq!(steps_per_bar(parse("3").unwrap()), 48);
-        // Rates saved before 1.5× existed (¼ ½ 1 2 3 = 0–4) keep their value.
-        let old: Vec<_> = (0..5)
-            .map(|i| label(index_before_one_and_a_half(i)))
+    fn rates_saved_as_multipliers_keep_their_speed() {
+        // ¼× ½× 1× 1.5× 2× 3× (0–5): 4, 8, 16, 24, 32, 48 steps a bar.
+        let migrated: Vec<_> = (0..6)
+            .map(|i| steps_per_bar(index_before_note_values(i)))
             .collect();
-        assert_eq!(old, ["¼×", "½×", "1×", "2×", "3×"]);
+        assert_eq!(migrated, [4, 8, 16, 24, 32, 48]);
+        let labels: Vec<_> = (0..6).map(|i| label(index_before_note_values(i))).collect();
+        assert_eq!(labels, ["1/4", "1/8", "1/16", "1/16T", "1/32", "1/32T"]);
+        // From before 1.5× (¼ ½ 1 2 3 = 0–4), through both.
+        let oldest: Vec<_> = (0..5)
+            .map(|i| label(index_before_note_values(index_before_one_and_a_half(i))))
+            .collect();
+        assert_eq!(oldest, ["1/4", "1/8", "1/16", "1/32", "1/32T"]);
     }
 
     #[test]

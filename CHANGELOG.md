@@ -10,6 +10,14 @@ New features.
   the row's steps in the shown pattern. Row accents, velocities, ratchets and the row's own
   length go with the steps; the row's name, notes and channel stay. Each action is one Undo
   step. (#6)
+- Rate as note values, for the Rate knob and each pattern's own Rate: 1/1, 1/2, 1/4, 1/8, 1/8T,
+  1/16, 1/16T, 1/32 and 1/32T (new: 1/1, 1/2 and 1/8T). A pattern button shows its own Rate in
+  short ("1/8", "16T"), and the Rate box takes a typed note value. Projects and presets saved
+  with the old Rates (¼× … 3×) load with the note value of the same speed: ¼× is 1/4, ½× 1/8,
+  1× 1/16, 1.5× 1/16T, 2× 1/32, 3× 1/32T. Swing now counts every second step from the bar start,
+  which plays as before at every old Rate; at 1/1 nothing swings. Note: automation or
+  modulation of the Rate knob saved in a project is kept by Bitwig as a position on the knob,
+  not a value, so with more Rates on the knob it lands on a different one: set it again. (#7)
 
 ## 0.4.0 – 2026-12-13
 

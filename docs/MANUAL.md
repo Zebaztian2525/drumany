@@ -152,8 +152,8 @@ From left to right:
 - **A–H** with a grip (Linux, above the pattern buttons): drag it onto Bitwig for all eight
   patterns as one MIDI clip (see [Dragging to Bitwig](#dragging-to-bitwig-linux)).
 - **A–H**: the eight patterns. The note under each button is the note that selects it with MIDI
-  control. A pattern with its own Rate shows it in the corner (here "2" on B, for 2×; hover over
-  the button to see "Rate 2×"). The pattern you see has a frame. The one that plays has a small amber bar at the bottom. A pattern waiting to start blinks softly, and empty patterns are dimmed.
+  control. A pattern with its own Rate shows it in the corner, in short (here "32" on B, for
+  1/32; "16T" would be 1/16T; hover over the button to see "Rate 1/32"). The pattern you see has a frame. The one that plays has a small amber bar at the bottom. A pattern waiting to start blinks softly, and empty patterns are dimmed.
   On Linux you can also drag a pattern button onto Bitwig for a MIDI clip of that pattern.
 - **Playing A**: shown when MIDI control is on, so you can tell what plays even when you look at another pattern. "Playing –" means nothing plays (Gate with no note held).
 - **Length**: how many steps the shown pattern has, 1–32.
@@ -161,10 +161,10 @@ From left to right:
   Every number box with − / + (Length, Rate, Bars, and Start note in the MIDI panel) works
   the same way: click − or +, scroll the mouse wheel over the value, or drag up/down on it
   (hold **Shift** to go slower). Double-click the value to type one: Enter keeps it, Esc cancels,
-  and a value out of range is brought into it. Rate takes "Follow" or a Rate such as 2, 1/2 or
-  1.5; Start note takes a note name such as C1 or D#-2, or a note number.
-- **Rate**: the shown pattern's speed: **Follow** (use the Rate knob in GROOVE) or its own
-  ¼×, ½×, 1×, 1.5×, 2× or 3×.
+  and a value out of range is brought into it. Rate takes "Follow" or a note value such as
+  1/8, 1/16T or just 16T; Start note takes a note name such as C1 or D#-2, or a note number.
+- **Rate**: the shown pattern's step length: **Follow** (use the Rate knob in GROOVE) or its own
+  note value, 1/1 to 1/32T.
 - **Bars** and **In chain**: how long the pattern plays in the chain, and whether it is in the
   chain at all (see [Auto-Advance](#auto-advance-and-the-chain)).
 - **Auto-Advance**: play the chain of patterns automatically.
@@ -358,17 +358,27 @@ Copy A to B and change a few steps: a quick way to make a fill.
 
 ### Rate per pattern
 
-The **Rate** in the pattern row sets the pattern's speed. **Follow** uses the Rate knob in
-GROOVE; ¼×, ½×, 1×, 1.5×, 2× and 3× are the pattern's own. A step is then:
+The **Rate** in the pattern row sets how long the pattern's steps are, as a note value.
+**Follow** uses the Rate knob in GROOVE; the others are the pattern's own. A step is then:
 
-| Rate | One step is | Steps per bar |
-|------|-------------|---------------|
-| ¼×   | a quarter note | 4 |
-| ½×   | an eighth note | 8 |
-| 1×   | a 16th note | 16 |
-| 1.5× | a 16th triplet | 24 |
-| 2×   | a 32nd note | 32 |
-| 3×   | a 32nd triplet | 48 |
+| Rate  | One step is | Steps per bar | On the button |
+|-------|-------------|---------------|---------------|
+| 1/1   | a whole bar | 1  | 1/1 |
+| 1/2   | a half note | 2  | 1/2 |
+| 1/4   | a quarter note | 4 | 1/4 |
+| 1/8   | an eighth note | 8 | 1/8 |
+| 1/8T  | an eighth triplet | 12 | 8T |
+| 1/16  | a 16th note (the default) | 16 | 16 |
+| 1/16T | a 16th triplet | 24 | 16T |
+| 1/32  | a 32nd note | 32 | 32 |
+| 1/32T | a 32nd triplet | 48 | 32T |
+
+Swing delays every second step counted from the bar start, so it is the same in every bar at any
+Rate; at 1/1 every step starts a bar, so nothing swings.
+
+Before 0.5.0 Rate was a speed (¼×, ½×, 1×, 1.5×, 2×, 3×). Projects and presets saved then load
+with the note value of the same speed: ¼× is 1/4, ½× 1/8, 1× 1/16, 1.5× 1/16T, 2× 1/32 and 3×
+1/32T.
 
 Why? A double-time fill, a half-time breakdown or a triplet bar, all in one instance, without
 touching the main pattern. A new Rate always starts at a bar start, so the beat stays on the
@@ -489,7 +499,7 @@ in General MIDI everything is on channel 10, General MIDI's drum channel.
 
 The file also says it is a Drumany export: which version wrote it, which notes it uses, and
 every row's note, accent note, channel and name (in text events, which other programs ignore). So
-it can be imported again: at Rate 1× with Swing straight, **Import** with **Auto** gives back the
+it can be imported again: at Rate 1/16 with Swing straight, **Import** with **Auto** gives back the
 same rows (names, notes, accent notes and channels) and the same steps, ratchets and velocities, whether the
 file uses the rows' notes or General MIDI. The pattern comes back in whole bars, with rows of their
 own length written out; a row accent comes back as the loud velocity it played. Import an A–H
@@ -571,10 +581,10 @@ All knobs: **drag** up/down (hold **Shift** for fine steps), **scroll** the mous
 | Knob | Range | What it does, and why |
 |------|-------|------------------------|
 | **Length** | 1–32 steps | A *cap* on every pattern's length: each pattern plays its own length or this, whichever is shorter (rows of their own length too). 32 means no cap. Why: shorten all patterns at once, live, or make odd-length loops (see the recipes). |
-| **Rate** | ¼× ½× 1× 1.5× 2× 3× | Speed for the patterns set to Follow: ¼× = quarter notes, ½× = 8ths, 1× = 16ths, 1.5× = 16th triplets, 2× = 32nds, 3× = 32nd triplets. A change starts at the next bar. |
+| **Rate** | 1/1 1/2 1/4 1/8 1/8T 1/16 1/16T 1/32 1/32T | Step length for the patterns set to Follow, as a note value: 1/16 = 16ths (the default), 1/8T = 8th triplets, 1/32 = 32nds, and so on (see [Rate per pattern](#rate-per-pattern)). A change starts at the next bar. |
 | **Velocity** | 1–127 | Velocity Normal: the velocity of ordinary steps. |
 | **Accent** | 1–127 | Velocity Accent: the velocity of accented steps. |
-| **Swing** | 50–75 % | Delays every second step. 50 % is straight, 66.7 % a triplet feel, 75 % a dotted feel. It follows the steps at any Rate. |
+| **Swing** | 50–75 % | Delays every second step. 50 % is straight, 66.7 % a triplet feel, 75 % a dotted feel. It follows the steps at any Rate (except 1/1, a step per bar, which doesn't swing). |
 | **Humanize** | 0–100 % | Small random differences per hit: velocity up to ±20, and up to 15 ms later. Never early, so the beat doesn't rush. |
 | **Drift** | 0–100 % | A slow, shared wave over about two bars: velocity up to ±25 and up to 15 ms later. Feels like a drummer pushing and relaxing, where Humanize feels like small hand differences. |
 | **Chaos** | 0–100 % | Leaves out up to 30 % of the steps and adds ghost notes (soft hits, velocity 30–50) on up to 15 % of the empty steps of the snare and hi-hat rows. Accented steps are never left out. |
@@ -621,12 +631,12 @@ The accented hits now play the real accent samples, as on the original machine, 
 
 Let a section of the song run at double speed, without a second device.
 
-1. Copy pattern **A** to **B**, then set B's **Rate** to **2×**.
+1. Copy pattern **A** to **B**, then set B's **Rate** to **1/32** (with A at 1/16).
 2. Turn on **MIDI control**, choose **Latch** and **Bar**.
 3. In a note clip on the drum track, put a C-2 note where the song starts (pattern A), a C#-2 note where the double-time part starts (B), and a C-2 note where it ends.
 
 Drumany switches at the bar starts, and B plays twice as fast for exactly that part. The same
-trick works with ½× for a half-time breakdown.
+trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
 
 ---
 
