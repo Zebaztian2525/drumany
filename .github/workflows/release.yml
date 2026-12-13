@@ -107,6 +107,9 @@ jobs:
       - uses: softprops/action-gh-release@v3
         with:
           files: release/*.zip
+          # Put before the generated notes.
+          body: |
+            Download the zip for your system: Drumany-${{ github.ref_name }}-linux.zip, -windows.zip or -macos.zip. The 'Source code' files are only the code, not the plugin.
           generate_release_notes: true
           # A pre-release while the version is 0.x (or the tag has a suffix such as -beta.1):
           # Windows and macOS are not tested on real machines yet.
