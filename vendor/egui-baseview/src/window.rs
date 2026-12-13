@@ -420,6 +420,51 @@ where
     }
 
     fn on_event(&mut self, _window: &mut Window, event: Event) -> EventStatus {
+        // Drumany: files dragged over the window and dropped on it, as egui's `hovered_files`
+        // (kept until the drag leaves or drops) and `dropped_files` (one frame).
+        if let baseview::Event::Mouse(drag) = &event {
+            let files = |data: &baseview::DropData| match data {
+                baseview::DropData::Files(paths) => paths.clone(),
+                baseview::DropData::None => Vec::new(),
+            };
+            let handled = match drag {
+                baseview::MouseEvent::DragEntered { data, .. }
+                | baseview::MouseEvent::DragMoved { data, .. } => {
+                    self.egui_input.hovered_files = files(data)
+                        .into_iter()
+                        .map(|path| egui::HoveredFile {
+                            path: Some(path),
+                            ..Default::default()
+                        })
+                        .collect();
+                    true
+                }
+                baseview::MouseEvent::DragLeft => {
+                    self.egui_input.hovered_files.clear();
+                    true
+                }
+                baseview::MouseEvent::DragDropped { data, .. } => {
+                    self.egui_input.hovered_files.clear();
+                    self.egui_input.dropped_files.extend(files(data).into_iter().map(|path| {
+                        egui::DroppedFile {
+                            name: path
+                                .file_name()
+                                .map(|name| name.to_string_lossy().into_owned())
+                                .unwrap_or_default(),
+                            path: Some(path),
+                            ..Default::default()
+                        }
+                    }));
+                    true
+                }
+                _ => false,
+            };
+            if handled {
+                self.egui_ctx.request_repaint();
+                return EventStatus::AcceptDrop(baseview::DropEffect::Copy);
+            }
+        }
+
         match &event {
             baseview::Event::Mouse(event) => match event {
                 baseview::MouseEvent::CursorMoved {

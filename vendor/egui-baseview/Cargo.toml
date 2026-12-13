@@ -1,5 +1,6 @@
-# Drumany: a copy of egui-baseview rev ec70c3f (MIT, see LICENSE). The only change: in
-# src/window.rs, mouse events set `command` from Cmd on macOS (upstream: from Ctrl everywhere).
+# Drumany: a copy of egui-baseview rev ec70c3f (MIT, see LICENSE). Two changes, in src/window.rs:
+# mouse events set `command` from Cmd on macOS (upstream: from Ctrl everywhere), and files dragged
+# onto the window reach egui (`hovered_files`, `dropped_files`; upstream ignores them).
 [package]
 name = "egui-baseview"
 version = "0.5.0"

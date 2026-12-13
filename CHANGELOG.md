@@ -2,6 +2,17 @@
 
 All notable changes to Drumany are listed here.
 
+## 0.3.0 (unreleased)
+
+New features.
+
+- Drag a .mid file onto Drumany's window to import it, from Bitwig's browser or the file
+  manager: the import panel opens in the file's folder with the file chosen and previewed, the
+  same as choosing it after **Import**. While you drag, the window shows **Drop to import**.
+  Other kinds of file aren't imported; of several files, the first is taken. On Linux this
+  needed X11 drag and drop in baseview, which Drumany now carries a copy of (see
+  `vendor/README.md`). (#2)
+
 ## 0.2.0
 
 New features. Includes the fixes of 0.1.1.

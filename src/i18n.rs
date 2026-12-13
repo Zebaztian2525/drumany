@@ -146,6 +146,13 @@ pub struct Text {
     pub row_length_tooltip: &'static str,
     pub channel_tooltip: &'static str,
     pub family_colours: &'static str,
+    /// Over the window while a file is dragged on it.
+    pub drop_hint: &'static str,
+    pub drop_not_midi_hint: &'static str,
+    /// A dropped file that isn't a .mid file (its name).
+    pub drop_not_midi: fn(&str) -> String,
+    /// Several files dropped: how many after the first were left out.
+    pub drop_ignored: fn(usize) -> String,
     pub family_colours_tip: &'static str,
     pub blank_row_tooltip: &'static str,
     pub no_pad_tooltip: &'static str,
@@ -353,6 +360,16 @@ Right-click: ratchets 1–4.",
     accent_note_tooltip: "Accent note: played instead of the row's note on accent steps. \
 – = none. Scroll or drag to change, double-click to remove.",
     family_colours: "Colours",
+    drop_hint: "Drop to import",
+    drop_not_midi_hint: "Only .mid files can be imported",
+    drop_not_midi: |name| format!("Not a .mid file, nothing imported: {name}"),
+    drop_ignored: |n| {
+        if n == 1 {
+            "Took the first file; 1 other was ignored".into()
+        } else {
+            format!("Took the first file; {n} others were ignored")
+        }
+    },
     family_colours_tip: "Lit steps in their row's drum family colour (kick, snare, hi-hat, tom, \
                          cymbal, percussion), as the colour strip. Off: all orange. For every \
                          Drumany.",
@@ -588,6 +605,16 @@ accent.\nShift+klick: raden slutar här \
     accent_note_tooltip: "Accent-not: spelas i stället för radens not på accentsteg. – = ingen. \
 Mushjul eller dra ändrar, dubbelklick tar bort.",
     family_colours: "Färger",
+    drop_hint: "Släpp för att importera",
+    drop_not_midi_hint: "Bara .mid-filer kan importeras",
+    drop_not_midi: |name| format!("Ingen .mid-fil, inget importerat: {name}"),
+    drop_ignored: |n| {
+        if n == 1 {
+            "Tog den första filen; 1 till ignorerades".into()
+        } else {
+            format!("Tog den första filen; {n} till ignorerades")
+        }
+    },
     family_colours_tip: "Tända steg i radens trumfamiljs färg (kick, virvel, hihat, tom, cymbal, \
                          slagverk), som färgremsan. Av: alla orange. För alla Drumany.",
     channel_tooltip: "Radens MIDI-kanal (alla mönster), 1–16. Mushjul eller dra ändrar, \

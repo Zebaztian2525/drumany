@@ -388,6 +388,13 @@ Why? Play patterns live from a keyboard or pad controller, or write the song str
 
 Click **Import** to open the browser. It starts in the folder you used last.
 
+You can also drag a `.mid` file onto Drumany's window, from Bitwig's browser or from your file
+manager. While you drag, a frame goes round the window and **Drop to import** shows in the middle.
+Let go, and the panel opens in the file's folder with the file chosen and previewed, as if you had
+clicked it; carry on from step 2. Only `.mid` files are imported: for anything else the frame says
+**Only .mid files can be imported**, and nothing changes. Drop one file at a time; of several,
+Drumany takes the first and says how many it left out.
+
 1. Click a folder to open it ("..", at the top, goes up one level). Click a `.mid` file to see
    what it contains. Double-click a file to import it right away.
 2. **Mode** says how the file's notes are turned into rows:
@@ -631,6 +638,7 @@ trick works with ½× for a half-time breakdown.
 | Length / Rate / Bars / Start note | Double-click the value | Type a value (Enter keeps it, Esc cancels) |
 | Knob | Drag (Shift: fine) / scroll | Change the value |
 | Knob | Double-click | Reset to default |
+| Window | Drag a `.mid` file onto it | Open it in the import panel, chosen and previewed |
 | Import browser | Click / double-click a file | Preview / import right away |
 | Import browser | Star | Favorite on/off |
 | Import browser | Favorites | All favorites, from every folder |

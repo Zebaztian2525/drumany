@@ -118,6 +118,13 @@ pub(crate) const BUTTON_FONT_SIZE: f32 = 11.0;
 const VALUE_FONT_SIZE: f32 = 11.0;
 /// Space between the import status text and the MIDI settings.
 const MIDI_SETTINGS_GAP: f32 = 16.0;
+/// The frame around the window while a file is dragged over it: inset and width.
+const DROP_FRAME_INSET: f32 = 2.0;
+const DROP_FRAME_WIDTH: f32 = 2.0;
+/// "Drop to import": text size and the room around it.
+const DROP_HINT_FONT_SIZE: f32 = 15.0;
+const DROP_HINT_PADDING_X: f32 = 18.0;
+const DROP_HINT_PADDING_Y: f32 = 10.0;
 /// Space between a row name and its M button.
 const NAME_PADDING: f32 = 6.0;
 
@@ -215,6 +222,17 @@ pub(crate) fn draw_editor(
     });
     editor_ui.history.begin(&params.pattern);
     shortcuts(ui, &params.pattern, &mut editor_ui.history);
+    // Files dropped on the window: a .mid opens in the import panel.
+    let dropped: Vec<std::path::PathBuf> = ui.input(|i| {
+        i.raw
+            .dropped_files
+            .iter()
+            .filter_map(|f| f.path.clone())
+            .collect()
+    });
+    if !dropped.is_empty() {
+        editor_ui.import.open_dropped(&dropped);
+    }
     let window = ui.max_rect();
     let s = (window.width() / WIDTH as f32).min(window.height() / HEIGHT as f32);
     ui.painter().rect_filled(window, 0.0, BACKGROUND);
@@ -298,6 +316,7 @@ pub(crate) fn draw_editor(
     }
     let controls = panel(ui, groove_panel, s, t().groove_panel);
     draw_controls(ui, controls, s, params, setter);
+    drop_hint(ui, window, s);
 
     // What changed this frame (or, when the button goes up, this drag) is a step in the history.
     let input = ui.input(|i| history::FrameInput {
@@ -385,6 +404,49 @@ fn family_colours_button(ui: &egui::Ui, strip: Rect, s: f32) -> f32 {
     }
     crate::help::tip_at(ui, rect, "family-colours", t().family_colours_tip);
     rect.left()
+}
+
+/// While files are dragged over the window: a frame around it and "Drop to import" in the middle
+/// (in the warning colour, "Only .mid files…", when the first file isn't one).
+fn drop_hint(ui: &egui::Ui, window: Rect, s: f32) {
+    let first = ui.input(|i| i.raw.hovered_files.first().map(|f| f.path.clone()));
+    let Some(first) = first else {
+        return;
+    };
+    let midi = first.as_deref().is_none_or(import_panel::is_midi_file);
+    let (text, color) = if midi {
+        (t().drop_hint, BLUE)
+    } else {
+        (t().drop_not_midi_hint, crate::theme::WARNING_TEXT)
+    };
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        Id::new("drop-hint"),
+    ));
+    let radius = CornerRadius::same((PANEL_RADIUS as f32 * s).round() as u8);
+    painter.rect_stroke(
+        window.shrink(DROP_FRAME_INSET * s),
+        radius,
+        Stroke::new(DROP_FRAME_WIDTH * s, color),
+        egui::StrokeKind::Inside,
+    );
+    let galley = painter.layout_no_wrap(
+        text.to_owned(),
+        FontId::proportional(DROP_HINT_FONT_SIZE * s),
+        color,
+    );
+    let label = Rect::from_center_size(
+        window.center(),
+        galley.size() + Vec2::new(2.0 * DROP_HINT_PADDING_X, 2.0 * DROP_HINT_PADDING_Y) * s,
+    );
+    painter.rect(
+        label,
+        radius,
+        PANEL,
+        Stroke::new(1.0_f32, color),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(label.center() - galley.size() / 2.0, galley, color);
 }
 
 /// A rounded panel with a thin frame and its title centred at the top, in the Masterbus UI style.
@@ -1560,6 +1622,49 @@ mod tests {
                 draw_editor(ui, &params, &setter, Some(4), &mut editor_ui)
             });
         }
+        // A file dragged over the window: a .mid file, and one that isn't (with the message
+        // after the last drop: one that wasn't a .mid file, or the first of several).
+        for (file, lang, hovering, last_drop) in [
+            ("drop.ppm", Lang::En, "beat.mid", &["/x/loop.wav"][..]),
+            ("drop-sv.ppm", Lang::Sv, "beat.mid", &["/x/loop.wav"]),
+            (
+                "drop-wav.ppm",
+                Lang::En,
+                "loop.wav",
+                &["/x/a.mid", "/x/b.mid", "/x/c.mid"],
+            ),
+            (
+                "drop-wav-sv.ppm",
+                Lang::Sv,
+                "loop.wav",
+                &["/x/a.mid", "/x/b.mid", "/x/c.mid"],
+            ),
+        ] {
+            i18n::set_lang(lang);
+            let mut import = ImportUi::default();
+            let paths: Vec<std::path::PathBuf> = last_drop.iter().map(Into::into).collect();
+            import.open_dropped(&paths);
+            import.close_for_test();
+            let mut editor_ui = EditorUi {
+                patterns: PatternBarUi::new(&params.pattern),
+                velocity_row: None,
+                name_edit: None,
+                import,
+                pads: PadsUi::default(),
+                paint: None,
+                press_modifiers: egui::Modifiers::NONE,
+                history: History::default(),
+            };
+            crate::preview::render_hovering(
+                min_w,
+                min_h,
+                visuals(),
+                fonts(),
+                &dir.join(file),
+                &[hovering],
+                |ui| draw_editor(ui, &params, &setter, Some(4), &mut editor_ui),
+            );
+        }
     }
 
     /// Every text at the smallest size, in `lang`, with the most shown: MIDI control on (the
@@ -2217,6 +2322,93 @@ mod tests {
         // Undo goes back to 16.
         ui.history.undo(pattern);
         assert_eq!(pattern.channel(1), MAX_CHANNEL);
+    }
+
+    /// One frame in which `files` are dropped on the window.
+    fn drop_files(
+        ctx: &egui::Context,
+        params: &Arc<DrumanyParams>,
+        editor_ui: &mut EditorUi,
+        files: &[std::path::PathBuf],
+    ) {
+        let host = crate::preview::NoHost;
+        let setter = ParamSetter::new(&host);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(WIDTH as f32, HEIGHT as f32),
+            )),
+            dropped_files: files
+                .iter()
+                .map(|path| egui::DroppedFile {
+                    path: Some(path.clone()),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    draw_editor(ui, params, &setter, Some(3), editor_ui)
+                });
+        });
+    }
+
+    #[test]
+    fn a_dropped_mid_file_opens_in_the_import_panel_and_imports_as_one_undo_step() {
+        i18n::set_lang(Lang::En);
+        let (ctx, params, mut ui) = empty_editor();
+        let none = egui::Modifiers::NONE;
+        let midi = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/midi");
+        let beat = midi.join("gm-1bar.mid");
+
+        // Something else first: only a message, the grid stays.
+        drop_files(&ctx, &params, &mut ui, &[midi.join("loop.wav")]);
+        assert!(!ui.import.is_open());
+        assert_eq!(
+            ui.import.chosen_for_test(),
+            (
+                None,
+                Some("Not a .mid file, nothing imported: loop.wav".into())
+            )
+        );
+
+        // Three files: the first opens, chosen, in its folder; the others are left out.
+        drop_files(
+            &ctx,
+            &params,
+            &mut ui,
+            &[beat.clone(), midi.join("waltz-3-4.mid"), midi.join("a.wav")],
+        );
+        assert!(ui.import.is_open());
+        assert_eq!(
+            ui.import.chosen_for_test(),
+            (
+                Some(beat.clone()),
+                Some("Took the first file; 2 others were ignored".into())
+            )
+        );
+        assert_eq!(crate::config::last_import_dir(), Some(midi.clone()));
+
+        // "Import", as after choosing it in the panel: one Undo step.
+        let before = crate::history::Snapshot::of(&params.pattern);
+        frame(&ctx, &params, &mut ui, vec![], none);
+        click(&ctx, &params, &mut ui, Id::new("import-go"), none, none);
+        assert!(!ui.import.is_open());
+        assert_ne!(
+            crate::history::Snapshot::of(&params.pattern),
+            before,
+            "imported"
+        );
+        assert_eq!(ui.history.undo_label(), Some("Import gm-1bar.mid"));
+        ui.history.undo(&params.pattern);
+        assert_eq!(crate::history::Snapshot::of(&params.pattern), before);
+
+        // A single .mid file: no message about others.
+        drop_files(&ctx, &params, &mut ui, std::slice::from_ref(&beat));
+        assert_eq!(ui.import.chosen_for_test(), (Some(beat), None));
     }
 
     #[test]

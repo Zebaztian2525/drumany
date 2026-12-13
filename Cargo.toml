@@ -1,6 +1,6 @@
 [package]
 name = "drumany"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 authors = ["Jan Ekbom"]
 license = "MIT"
@@ -25,6 +25,10 @@ serde_json = "1.0.157"
 # nih_plug_egui with egui's built-in fonts really off (see vendor/nih_plug_egui/Cargo.toml).
 [patch."https://github.com/robbert-vdh/nih-plug.git"]
 nih_plug_egui = { path = "vendor/nih_plug_egui" }
+
+# baseview with X11 drag and drop (dropped files on Linux; see vendor/README.md).
+[patch."https://github.com/RustAudio/baseview.git"]
+baseview = { path = "vendor/baseview" }
 
 # egui-baseview with Cmd+click as `command` on macOS (see vendor/egui-baseview/Cargo.toml).
 [patch."https://github.com/BillyDM/egui-baseview.git"]

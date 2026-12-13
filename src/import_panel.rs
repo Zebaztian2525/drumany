@@ -3,6 +3,9 @@
 //! bar N, one or two bars) and a preview of what the import will do. An import (with the match to
 //! the kit after it) is one step in the editor's Undo history ([`crate::history`]).
 //!
+//! A .mid file dropped on the window opens the same panel with that file chosen
+//! ([`ImportUi::open_dropped`]).
+//!
 //! Everything here runs on the GUI thread: files are read and parsed here, and the result is
 //! written to the pattern through its normal lock-free setters.
 
@@ -260,6 +263,34 @@ impl ImportUi {
         self.browser = None;
     }
 
+    /// Files dropped on the window: the first one opens in the panel, chosen and previewed, as if
+    /// picked after "Import". Not a .mid file: only a message.
+    pub fn open_dropped(&mut self, paths: &[PathBuf]) {
+        match drop_action(paths) {
+            DropAction::Nothing => {}
+            DropAction::NotMidi(name) => self.status = Some((t().drop_not_midi)(&name)),
+            DropAction::Import { path, ignored } => {
+                let mut browser =
+                    Browser::open(path.parent().map(Path::to_path_buf).unwrap_or_default());
+                browser.selected = Some(Selected::load(path));
+                self.browser = Some(browser);
+                self.export = None;
+                self.status = (ignored > 0).then(|| (t().drop_ignored)(ignored));
+            }
+        }
+    }
+
+    /// Tests: the file chosen in the open panel, and the toolbar's message.
+    #[cfg(test)]
+    pub fn chosen_for_test(&self) -> (Option<PathBuf>, Option<String>) {
+        let chosen = self
+            .browser
+            .as_ref()
+            .and_then(|browser| browser.selected.as_ref())
+            .map(|selected| selected.path.clone());
+        (chosen, self.status.clone())
+    }
+
     /// Did an import just happen? Once per import.
     pub fn take_imported(&mut self) -> bool {
         std::mem::take(&mut self.imported)
@@ -456,6 +487,29 @@ fn short_dir(dir: &Path) -> String {
             format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display())
         }
         _ => dir.display().to_string(),
+    }
+}
+
+/// What dropping `paths` on the window does.
+#[derive(Debug, PartialEq)]
+pub(crate) enum DropAction {
+    /// Nothing was dropped.
+    Nothing,
+    /// The first file isn't a .mid file (its name).
+    NotMidi(String),
+    /// Open the first file; `ignored` others came with it.
+    Import { path: PathBuf, ignored: usize },
+}
+
+/// The first file is the one: a .mid file opens, anything else only gets a message.
+pub(crate) fn drop_action(paths: &[PathBuf]) -> DropAction {
+    match paths {
+        [] => DropAction::Nothing,
+        [first, ..] if is_midi_file(first) => DropAction::Import {
+            path: first.clone(),
+            ignored: paths.len() - 1,
+        },
+        [first, ..] => DropAction::NotMidi(file_name(first)),
     }
 }
 
@@ -1113,6 +1167,52 @@ mod tests {
     use crate::bitwig::{Pad, Reply};
     use crate::midi_import::{BarRange, Hit, MidiFile};
     use crate::pad_names::PadsUi;
+
+    #[test]
+    fn a_drop_takes_the_first_file_if_it_is_a_mid_file() {
+        let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(drop_action(&[]), DropAction::Nothing);
+        assert_eq!(
+            drop_action(&paths(&["/a/Beat.MID"])),
+            DropAction::Import {
+                path: "/a/Beat.MID".into(),
+                ignored: 0
+            }
+        );
+        assert_eq!(
+            drop_action(&paths(&["/a/b.midi", "/a/c.mid", "/a/d.wav"])),
+            DropAction::Import {
+                path: "/a/b.midi".into(),
+                ignored: 2
+            }
+        );
+        // The first one decides, even with a .mid file after it.
+        assert_eq!(
+            drop_action(&paths(&["/a/loop.wav", "/a/c.mid"])),
+            DropAction::NotMidi("loop.wav".into())
+        );
+        assert_eq!(
+            drop_action(&paths(&["/a/Folder"])),
+            DropAction::NotMidi("Folder".into())
+        );
+    }
+
+    #[test]
+    fn a_dropped_file_that_cannot_be_read_shows_its_error_in_the_panel() {
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        let mut import = ImportUi::default();
+        import.open_dropped(&[PathBuf::from("/no/such/folder/beat.mid")]);
+        let browser = import.browser.as_ref().expect("open");
+        let selected = browser.selected.as_ref().expect("chosen");
+        assert!(selected
+            .file
+            .as_ref()
+            .is_err_and(|e| e.starts_with("Could not open the file")));
+        assert!(
+            browser.list_error.is_some(),
+            "the folder isn't there either"
+        );
+    }
 
     #[test]
     fn undoing_an_import_undoes_the_match_to_the_kit_after_it_too() {

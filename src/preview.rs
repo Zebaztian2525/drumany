@@ -40,6 +40,19 @@ pub fn render(
     visuals: egui::Visuals,
     fonts: egui::FontDefinitions,
     path: &Path,
+    draw: impl FnMut(&mut egui::Ui),
+) {
+    render_hovering(width, height, visuals, fonts, path, &[], draw);
+}
+
+/// [`render`] with `hovering` files dragged over the window.
+pub fn render_hovering(
+    width: u32,
+    height: u32,
+    visuals: egui::Visuals,
+    fonts: egui::FontDefinitions,
+    path: &Path,
+    hovering: &[&str],
     mut draw: impl FnMut(&mut egui::Ui),
 ) {
     let ctx = egui::Context::default();
@@ -50,6 +63,13 @@ pub fn render(
             Pos2::ZERO,
             egui::vec2(width as f32, height as f32),
         )),
+        hovered_files: hovering
+            .iter()
+            .map(|file| egui::HoveredFile {
+                path: Some(file.into()),
+                ..Default::default()
+            })
+            .collect(),
         ..Default::default()
     };
     let mut textures: HashMap<TextureId, Texture> = HashMap::new();

@@ -20,7 +20,7 @@ Bitwig's transport.
   or at once)
 - Groove: Swing, Humanize, Drift and Chaos, with a Seed so the same settings always play the
   same way
-- MIDI import with a file browser, favorites, General MIDI or Bitwig note layouts, and
+- MIDI import with a file browser (or drag a .mid file onto the window), favorites, General MIDI or Bitwig note layouts, and
   splitting long files across patterns
 - MIDI export of one pattern or A–H, with the rows' notes or General MIDI, and swing baked in or
   straight
