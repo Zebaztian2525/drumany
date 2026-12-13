@@ -18,6 +18,7 @@ const LAST_IMPORT_DIR: &str = "last_import_dir";
 const LAST_EXPORT_DIR: &str = "last_export_dir";
 const LANGUAGE: &str = "language";
 const HELP_TIPS: &str = "help_tips";
+const FAMILY_COLOURS: &str = "family_colours";
 const FAVORITES: &str = "favorites";
 
 /// The user's home folder (`/` if there is none).
@@ -163,6 +164,17 @@ pub fn set_help_tips(on: bool) {
     write(HELP_TIPS, on.into());
 }
 
+/// Whether lit steps take their family's colour, if saved.
+#[cfg_attr(test, allow(dead_code))]
+pub fn family_colours() -> Option<bool> {
+    read().get(FAMILY_COLOURS).and_then(Value::as_bool)
+}
+
+#[cfg_attr(test, allow(dead_code))]
+pub fn set_family_colours(on: bool) {
+    write(FAMILY_COLOURS, on.into());
+}
+
 /// The favorite MIDI files (full paths), in the order they were starred.
 pub fn favorites() -> Vec<PathBuf> {
     read()
@@ -195,6 +207,7 @@ mod tests {
     fn settings_round_trip_and_keep_each_other() {
         set_language("SV");
         set_help_tips(false);
+        set_family_colours(true);
         let paths = [PathBuf::from("/a/b.mid"), PathBuf::from("/c/d e.mid")];
         set_favorites(&paths);
         assert_eq!(favorites(), paths);
@@ -203,6 +216,7 @@ mod tests {
         assert!(favorites().is_empty());
         assert_eq!(language().as_deref(), Some("SV"));
         assert_eq!(help_tips(), Some(false));
+        assert_eq!(family_colours(), Some(true));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! "Get pad names", "Match by name" and "Undo" in the GRID panel's title strip: rows that
+//! "Get pad names" and "Match by name" in the GRID panel's title strip: rows that
 //! mirror the Drum Machine on the track selected in Bitwig, through the Drumany Helper script
 //! (see [`crate::bitwig`]; the rules are in [`crate::kit`]). Also the match after a MIDI import.
 //!
@@ -121,9 +121,9 @@ impl PadsUi {
         pads
     }
 }
-
-/// The buttons and status in the title strip `strip` (the panel's own title is in the middle).
-pub fn draw(ui: &egui::Ui, strip: Rect, s: f32, pads: &mut PadsUi) {
+/// The buttons and status in the title strip `strip` (the panel's own title is in the middle); the
+/// status stops at `right`.
+pub fn draw(ui: &egui::Ui, strip: Rect, s: f32, right: f32, pads: &mut PadsUi) {
     let height = BUTTON_HEIGHT * s;
     // Each button as wide as its text needs, in either language.
     let button = |x: f32, label: &str| {
@@ -163,8 +163,9 @@ pub fn draw(ui: &egui::Ui, strip: Rect, s: f32, pads: &mut PadsUi) {
         pads.status.clone()
     };
     if let Some(status) = status {
-        let area =
-            strip.with_min_x((strip.center().x + TITLE_ROOM / 2.0 * s).max(x + BUTTON_GAP * s));
+        let area = strip
+            .with_min_x((strip.center().x + TITLE_ROOM / 2.0 * s).max(x + BUTTON_GAP * s))
+            .with_max_x(right);
         ui.painter().with_clip_rect(area).text(
             Pos2::new(area.left(), area.center().y),
             Align2::LEFT_CENTER,

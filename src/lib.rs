@@ -8,6 +8,7 @@ mod config;
 mod editor;
 mod export_panel;
 mod export_tag;
+mod family_colours;
 mod groove;
 mod help;
 mod history;

@@ -145,6 +145,8 @@ pub struct Text {
     pub accent_note_tooltip: &'static str,
     pub row_length_tooltip: &'static str,
     pub channel_tooltip: &'static str,
+    pub family_colours: &'static str,
+    pub family_colours_tip: &'static str,
     pub blank_row_tooltip: &'static str,
     pub no_pad_tooltip: &'static str,
     pub language_tooltip: &'static str,
@@ -350,6 +352,10 @@ Right-click: ratchets 1–4.",
     note_tooltip: "The row's note. Scroll or drag to change, double-click to reset.",
     accent_note_tooltip: "Accent note: played instead of the row's note on accent steps. \
 – = none. Scroll or drag to change, double-click to remove.",
+    family_colours: "Colours",
+    family_colours_tip: "Lit steps in their row's drum family colour (kick, snare, hi-hat, tom, \
+                         cymbal, percussion), as the colour strip. Off: all orange. For every \
+                         Drumany.",
     channel_tooltip: "MIDI channel of the row (all patterns), 1–16. Scroll or drag to change, \
                       double-click for channel 1.",
     row_length_tooltip: "Row length. – = follows the pattern. Scroll to change, double-click to \
@@ -581,6 +587,9 @@ accent.\nShift+klick: raden slutar här \
     note_tooltip: "Radens not. Mushjul eller dra ändrar, dubbelklick återställer.",
     accent_note_tooltip: "Accent-not: spelas i stället för radens not på accentsteg. – = ingen. \
 Mushjul eller dra ändrar, dubbelklick tar bort.",
+    family_colours: "Färger",
+    family_colours_tip: "Tända steg i radens trumfamiljs färg (kick, virvel, hihat, tom, cymbal, \
+                         slagverk), som färgremsan. Av: alla orange. För alla Drumany.",
     channel_tooltip: "Radens MIDI-kanal (alla mönster), 1–16. Mushjul eller dra ändrar, \
                       dubbelklick ger kanal 1.",
     row_length_tooltip: "Radlängd. – = följer mönstret. Mushjul ändrar, dubbelklick återställer, \

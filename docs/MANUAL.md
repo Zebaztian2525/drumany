@@ -189,9 +189,12 @@ The grid is where the beat lives.
 
 - **Get pad names** and **Match by name** (top left) fetch names from your Drum Machine. A
   status line appears to the right of the title; hover over it for the details.
+- **Colours** (top right): lit steps in their row's drum family colour, as the colour strip, in
+  muted tones, so kicks, snares and hi-hats are easy to tell apart. Off (the default), every lit
+  step is orange. Like the language, it applies to every Drumany.
 - **Accent**, the top lane: an accented step makes *every* row that plays on it louder.
 - **The rows**: up to 16 sounds. Each row has:
-  - a **colour strip**, chosen from the name (kick, snare, hi-hat, tom, cymbal, percussion), so you can find your way at a glance. The row's lit steps have the same family colour, in a muted tone;
+  - a **colour strip**, chosen from the name (kick, snare, hi-hat, tom, cymbal, percussion), so you can find your way at a glance. With **Colours** on, the row's lit steps have the same family colour, in a muted tone;
   - its **name**. Double-click to rename it. A name is shown in **red** when your kit has no pad for it; a row shown as "–" is empty and plays nothing;
   - **M** (mute) and **S** (solo). They apply to the row in all patterns. When any row is soloed, only soloed rows play;
   - **V** opens the row's velocity lane;
@@ -639,5 +642,6 @@ trick works with ½× for a half-time breakdown.
 | Undo / Redo arrows (↶ ↷) | Click | Take back / bring back the last change (hover: which) |
 | Window | Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y (⌘ on macOS) | Undo / Redo, if the window gets the keys |
 | ? | Click | Help tips on / off (for every Drumany) |
+| Colours (GRID) | Click | Lit steps in family colours / all orange (for every Drumany) |
 | EN / SV | Click | Language (for every Drumany) |
 | Window corner | Drag | Resize |

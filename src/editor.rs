@@ -67,6 +67,8 @@ const PANEL_RADIUS: u8 = 6;
 const PANEL_TITLE_FONT_SIZE: f32 = 12.0;
 /// The EN / SV buttons in the top right corner.
 const LANGUAGE_BUTTON_WIDTH: f32 = 24.0;
+/// Room on each side of "Colours" in the GRID title strip.
+const FAMILY_COLOURS_PADDING: f32 = 8.0;
 /// Between the "?" (help tips) button and EN.
 const HELP_BUTTON_GAP: f32 = 8.0;
 const LANGUAGE_BUTTON_HEIGHT: f32 = 15.0;
@@ -168,6 +170,7 @@ pub fn create(
             // The language every Drumany uses, from the config file.
             i18n::load();
             crate::help::load();
+            crate::family_colours::load();
             ctx.set_visuals(visuals());
             ctx.set_fonts(fonts());
         },
@@ -283,7 +286,14 @@ pub(crate) fn draw_editor(
             Pos2::new(grid_area.left(), grid_panel.top()),
             Pos2::new(grid_area.right(), grid_area.top()),
         );
-        pad_names::draw(ui, strip, s, &mut editor_ui.pads);
+        let colours_left = family_colours_button(ui, strip, s);
+        pad_names::draw(
+            ui,
+            strip,
+            s,
+            colours_left - BUTTON_GAP * s,
+            &mut editor_ui.pads,
+        );
         draw_grid(ui, grid_area, s, params, playhead, editor_ui);
     }
     let controls = panel(ui, groove_panel, s, t().groove_panel);
@@ -357,6 +367,24 @@ fn language_buttons(ui: &egui::Ui, panel: Rect, s: f32) {
         crate::help::tip_at(ui, rect, ("language", lang.code()), t().language_tooltip);
         x += width + BUTTON_GAP * s;
     }
+}
+
+/// "Colours" at the right end of the GRID title strip: lit steps in their row's family colour
+/// (lit) or all orange, for every Drumany. Returns its left edge.
+fn family_colours_button(ui: &egui::Ui, strip: Rect, s: f32) -> f32 {
+    let height = LANGUAGE_BUTTON_HEIGHT * s;
+    let text = t().family_colours;
+    let width = crate::widgets::text_width(ui, s, text) + 2.0 * FAMILY_COLOURS_PADDING * s;
+    let rect = Rect::from_min_size(
+        Pos2::new(strip.right() - width, strip.center().y - height / 2.0),
+        Vec2::new(width, height),
+    );
+    let on = crate::family_colours::on();
+    if crate::widgets::text_button(ui, s, "family-colours", rect, text, on, true) {
+        crate::family_colours::set(!on);
+    }
+    crate::help::tip_at(ui, rect, "family-colours", t().family_colours_tip);
+    rect.left()
 }
 
 /// A rounded panel with a thin frame and its title centred at the top, in the Masterbus UI style.
@@ -691,8 +719,8 @@ fn draw_grid(
         channel_display(ui, channel_rect, s, pattern, row);
         let row_length = slot.played_row_length(row, cap);
         let row_current = current(row_length);
-        // Lit steps in the row's family colour, as its strip.
-        let lit = Family::of(&pattern.name(row)).step_color();
+        // Lit steps: orange, or (an option) the row's family colour, as its strip.
+        let lit = crate::family_colours::lit_step(&pattern.name(row));
 
         for step in 0..NUM_STEPS {
             let rect = step_rect(y, step);
@@ -1786,6 +1814,7 @@ mod tests {
             "GRID",
             "Copy",
             "Get pad names",
+            "Colours",
             "Cancel",
             "Favorites",
             "Favorites from every folder",
@@ -1803,6 +1832,7 @@ mod tests {
             "RUTNÄT",
             "Kopiera",
             "Hämta padnamn",
+            "Färger",
             "Avbryt",
             "Favoriter",
             "Favoriter från alla mappar",
@@ -2187,6 +2217,31 @@ mod tests {
         // Undo goes back to 16.
         ui.history.undo(pattern);
         assert_eq!(pattern.channel(1), MAX_CHANNEL);
+    }
+
+    #[test]
+    fn the_colours_button_turns_family_colours_on_and_off() {
+        let (ctx, params, mut ui) = empty_editor();
+        let none = egui::Modifiers::NONE;
+        assert!(!crate::family_colours::on(), "off by default");
+        click(
+            &ctx,
+            &params,
+            &mut ui,
+            Id::new("family-colours"),
+            none,
+            none,
+        );
+        assert!(crate::family_colours::on());
+        click(
+            &ctx,
+            &params,
+            &mut ui,
+            Id::new("family-colours"),
+            none,
+            none,
+        );
+        assert!(!crate::family_colours::on());
     }
 
     #[test]

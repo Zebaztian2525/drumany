@@ -14,7 +14,7 @@ Bitwig's transport.
 - Eight patterns A–H, each with its own length and Rate (¼× to 3×, including 16th and 32nd
   triplets)
 - Polymeter: any row can loop on its own length
-- A MIDI channel per row, and lit steps coloured by drum family
+- A MIDI channel per row, and (optionally) lit steps coloured by drum family
 - Auto-Advance: chain patterns into a song structure, counted from the song start
 - MIDI control: switch patterns from a keyboard or a clip (Gate or Latch, on the bar, the step
   or at once)
