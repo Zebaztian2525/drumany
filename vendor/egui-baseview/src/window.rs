@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::time::Instant;
 
 use baseview::{
@@ -73,6 +74,24 @@ impl OpenSettings {
 }
 
 /// Handles an egui-baseview application
+/// Where [`start_file_drag`] leaves its files for the window.
+fn drag_id() -> egui::Id {
+    egui::Id::new("egui-baseview start file drag")
+}
+
+/// Start dragging `paths` out of the window, to drop them on another window or application
+/// (Drumany). Call it while the primary button is down, for instance once the pointer has moved a
+/// little since the press; the drag starts after this frame and follows the pointer until the
+/// button is released. Does nothing where baseview can't drag out (see [`file_drag_supported`]).
+pub fn start_file_drag(ctx: &egui::Context, paths: Vec<PathBuf>) {
+    ctx.data_mut(|data| data.insert_temp(drag_id(), paths));
+}
+
+/// Can files be dragged out of the window here? For now only on Linux (X11).
+pub fn file_drag_supported() -> bool {
+    cfg!(target_os = "linux")
+}
+
 pub struct EguiWindow<State, U>
 where
     State: 'static + Send,
@@ -322,6 +341,12 @@ where
         );
 
         (self.user_update)(&self.egui_ctx, &mut queue, state);
+
+        // Drumany: a drag of files out of the window, asked for with `start_file_drag`.
+        let drag = self.egui_ctx.data_mut(|data| data.remove_temp::<Vec<PathBuf>>(drag_id()));
+        if let Some(paths) = drag {
+            window.start_drag(baseview::DropData::Files(paths));
+        }
 
         if self.close_requested {
             window.close();

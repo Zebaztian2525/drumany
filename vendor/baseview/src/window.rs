@@ -110,6 +110,27 @@ impl<'a> Window<'a> {
         self.window.focus()
     }
 
+    /// Start dragging `data` out of the window, to drop it on another window or application.
+    ///
+    /// Call this while the left mouse button is down, for instance when the pointer has moved a
+    /// little since the press. The drag follows the pointer until the button is released, and the
+    /// window keeps getting the pointer's events as usual meanwhile (positions may be outside
+    /// the window).
+    ///
+    /// Only [`DropData::Files`] can be dragged. Returns `false` when no drag can start: for now
+    /// only X11 supports dragging out.
+    pub fn start_drag(&mut self, data: crate::DropData) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.window.start_drag(data)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = data;
+            false
+        }
+    }
+
     /// If provided, then an OpenGL context will be created for this window. You'll be able to
     /// access this context through [crate::Window::gl_context].
     #[cfg(feature = "opengl")]

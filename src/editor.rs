@@ -13,6 +13,7 @@ use crate::history::{self, History};
 use crate::i18n::{self, t, Lang};
 use crate::import_panel::{self, ImportUi, TOOLBAR_HEIGHT};
 use crate::knob::{self, knob};
+use crate::midi_export::Which;
 use crate::pad_names::{self, PadsUi};
 use crate::pattern::{
     note_name, Pattern, Slot, DEFAULT_NOTES, MAX_CHANNEL, MAX_NAME_CHARS, NUM_ROWS, NUM_STEPS,
@@ -118,6 +119,13 @@ pub(crate) const BUTTON_FONT_SIZE: f32 = 11.0;
 const VALUE_FONT_SIZE: f32 = 11.0;
 /// Space between the import status text and the MIDI settings.
 const MIDI_SETTINGS_GAP: f32 = 16.0;
+/// The A–H drag handle: room on each side, the grip's dots (two columns, spacing, radius) and the
+/// room between the grip and "A–H".
+const DRAG_HANDLE_PADDING: f32 = 6.0;
+const DRAG_GRIP_COLUMNS: usize = 2;
+const DRAG_GRIP_SPACING: f32 = 4.0;
+const DRAG_GRIP_DOT: f32 = 1.0;
+const DRAG_GRIP_GAP: f32 = 4.0;
 /// The frame around the window while a file is dragged over it: inset and width.
 const DROP_FRAME_INSET: f32 = 2.0;
 const DROP_FRAME_WIDTH: f32 = 2.0;
@@ -178,6 +186,7 @@ pub fn create(
             i18n::load();
             crate::help::load();
             crate::family_colours::load();
+            crate::drag_out::clean_up();
             ctx.set_visuals(visuals());
             ctx.set_fonts(fonts());
         },
@@ -255,7 +264,7 @@ pub(crate) fn draw_editor(
     let patterns = panel(ui, pattern_panel, s, t().pattern_panel);
     language_buttons(ui, pattern_panel, s);
     // (The A–H control notes go under the buttons, in the room below them.)
-    pattern_bar::draw(
+    let mut drag = pattern_bar::draw(
         ui,
         patterns.with_max_y(patterns.top() + TOOLBAR_HEIGHT * s),
         s,
@@ -263,7 +272,19 @@ pub(crate) fn draw_editor(
         playhead.is_some(),
         &mut editor_ui.patterns,
         &mut editor_ui.history,
-    );
+    )
+    .map(Which::Pattern);
+    if crate::drag_out::supported()
+        && drag_all_handle(ui, pattern_panel, s, &mut editor_ui.patterns.drag_started)
+    {
+        drag = Some(Which::All);
+    }
+    // A pattern dragged out: its MIDI file, onto Bitwig.
+    if let Some(which) = drag {
+        if let Err(error) = crate::drag_out::start(ui.ctx(), params, which) {
+            editor_ui.import.set_status(error);
+        }
+    }
 
     // MIDI import on the left, MIDI control on the right.
     let midi = panel(ui, midi_panel, s, t().midi_panel);
@@ -386,6 +407,66 @@ fn language_buttons(ui: &egui::Ui, panel: Rect, s: f32) {
         crate::help::tip_at(ui, rect, ("language", lang.code()), t().language_tooltip);
         x += width + BUTTON_GAP * s;
     }
+}
+
+/// The handle at the left of the PATTERN title strip: a grip and "A–H", dragged onto Bitwig for
+/// every pattern as one MIDI clip (Linux). Returns whether a press on it has just become a drag.
+fn drag_all_handle(ui: &egui::Ui, panel: Rect, s: f32, started: &mut bool) -> bool {
+    let height = LANGUAGE_BUTTON_HEIGHT * s;
+    let text = t().drag_all;
+    let grip = DRAG_GRIP_COLUMNS as f32 * DRAG_GRIP_SPACING * s;
+    let text_width = crate::widgets::text_width(ui, s, text);
+    let width =
+        DRAG_HANDLE_PADDING * s + grip + DRAG_GRIP_GAP * s + text_width + DRAG_HANDLE_PADDING * s;
+    let rect = Rect::from_min_size(
+        Pos2::new(
+            panel.left() + PANEL_PADDING * s,
+            panel.top() + (PANEL_HEADER * s - height) / 2.0,
+        ),
+        Vec2::new(width, height),
+    );
+    let response = ui.interact(rect, Id::new("drag-all"), Sense::click_and_drag());
+    let response = crate::help::tip(response, t().drag_all_tip);
+    if response.hovered() || response.is_pointer_button_down_on() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    }
+    let painter = ui.painter();
+    let fill = if response.hovered() {
+        BUTTON_HOVER
+    } else {
+        crate::theme::BUTTON_OFF
+    };
+    painter.rect_filled(rect, corner_radius(s), fill);
+    // Two columns of three dots.
+    let grip_left = rect.left() + DRAG_HANDLE_PADDING * s;
+    for column in 0..DRAG_GRIP_COLUMNS {
+        for row in -1..=1 {
+            painter.circle_filled(
+                Pos2::new(
+                    grip_left + (column as f32 + 0.5) * DRAG_GRIP_SPACING * s,
+                    rect.center().y + row as f32 * DRAG_GRIP_SPACING * s,
+                ),
+                DRAG_GRIP_DOT * s,
+                crate::widgets::DIM_TEXT,
+            );
+        }
+    }
+    let text_left = grip_left + grip + DRAG_GRIP_GAP * s;
+    let drawn = painter.text(
+        Pos2::new(text_left, rect.center().y),
+        Align2::LEFT_CENTER,
+        text,
+        FontId::proportional(BUTTON_FONT_SIZE * s),
+        TEXT,
+    );
+    crate::widgets::log_text(
+        text,
+        rect.with_min_x(text_left)
+            .with_max_x(text_left + text_width + 1.0),
+        drawn,
+        true,
+    );
+    crate::drag_out::starts(ui, &response, started)
 }
 
 /// "Colours" at the right end of the GRID title strip: lit steps in their row's family colour
@@ -2190,6 +2271,73 @@ mod tests {
             release,
         );
         frame(ctx, params, editor_ui, vec![], release);
+    }
+
+    /// A press on `id`'s centre, moves by each offset in turn (one frame each), then a release.
+    fn press_move_release(
+        ctx: &egui::Context,
+        params: &Arc<DrumanyParams>,
+        editor_ui: &mut EditorUi,
+        id: Id,
+        moves: &[Vec2],
+    ) {
+        let none = egui::Modifiers::NONE;
+        let start = ctx.read_response(id).expect("widget drawn").rect.center();
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: none,
+        };
+        let events = vec![egui::Event::PointerMoved(start), button(start, true)];
+        frame(ctx, params, editor_ui, events, none);
+        let mut pos = start;
+        for offset in moves {
+            pos = start + *offset;
+            frame(
+                ctx,
+                params,
+                editor_ui,
+                vec![egui::Event::PointerMoved(pos)],
+                none,
+            );
+        }
+        frame(ctx, params, editor_ui, vec![button(pos, false)], none);
+        frame(ctx, params, editor_ui, vec![], none);
+    }
+
+    #[test]
+    fn a_pattern_button_dragged_past_the_click_distance_drags_its_midi_file() {
+        i18n::set_lang(Lang::En);
+        let (ctx, params, mut ui) = empty_editor();
+        crate::drag_out::take_started();
+        let file = |name: &str| crate::drag_out::folder().join(name);
+        let c = Id::new(("pattern", 2));
+
+        // A little movement: still a click, which shows C.
+        press_move_release(&ctx, &params, &mut ui, c, &[Vec2::new(3.0, 2.0)]);
+        assert!(crate::drag_out::take_started().is_empty());
+        assert_eq!(ui.patterns.shown, 2);
+
+        // Further: one drag of "Drumany D.mid", however far it goes on; no click.
+        let d = Id::new(("pattern", 3));
+        let moves = [3.0, 8.0, 40.0, 300.0].map(|x| Vec2::new(x, 0.0));
+        press_move_release(&ctx, &params, &mut ui, d, &moves);
+        assert_eq!(crate::drag_out::take_started(), [file("Drumany D.mid")]);
+        assert!(file("Drumany D.mid").is_file());
+        assert_eq!(ui.patterns.shown, 2, "a drag doesn't show D");
+
+        // The handle: A–H in one file.
+        let moves = [Vec2::new(0.0, 20.0)];
+        press_move_release(&ctx, &params, &mut ui, Id::new("drag-all"), &moves);
+        assert_eq!(crate::drag_out::take_started(), [file("Drumany A–H.mid")]);
+
+        // A plain click again: only a click.
+        let none = egui::Modifiers::NONE;
+        click(&ctx, &params, &mut ui, Id::new(("pattern", 5)), none, none);
+        assert!(crate::drag_out::take_started().is_empty());
+        assert_eq!(ui.patterns.shown, 5);
+        let _ = std::fs::remove_dir_all(crate::drag_out::folder());
     }
 
     #[test]

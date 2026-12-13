@@ -20,7 +20,7 @@ use x11rb::wrapper::ConnectionExt as _;
 
 use super::XcbConnection;
 use crate::{
-    Event, MouseCursor, Size, WindowEvent, WindowHandler, WindowInfo, WindowOpenOptions,
+    DropData, Event, MouseCursor, Size, WindowEvent, WindowHandler, WindowInfo, WindowOpenOptions,
     WindowScalePolicy,
 };
 
@@ -101,6 +101,8 @@ pub(crate) struct WindowInner {
     mouse_cursor: Cell<MouseCursor>,
 
     pub(crate) close_requested: Cell<bool>,
+    /// A drag out of the window asked for by the handler, started by the event loop.
+    pub(crate) drag_requested: Cell<Option<DropData>>,
 
     #[cfg(feature = "opengl")]
     gl_context: Option<GlContext>,
@@ -288,6 +290,7 @@ impl<'a> Window<'a> {
             mouse_cursor: Cell::new(MouseCursor::default()),
 
             close_requested: Cell::new(false),
+            drag_requested: Cell::new(None),
 
             #[cfg(feature = "opengl")]
             gl_context,
@@ -324,6 +327,16 @@ impl<'a> Window<'a> {
         }
 
         self.inner.mouse_cursor.set(mouse_cursor);
+    }
+
+    pub fn start_drag(&mut self, data: DropData) -> bool {
+        match &data {
+            DropData::Files(paths) if !paths.is_empty() => {
+                self.inner.drag_requested.set(Some(data));
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn close(&mut self) {

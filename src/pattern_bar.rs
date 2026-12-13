@@ -7,6 +7,8 @@
 //!   blinks softly until it starts, empty ones are dimmed.
 //! - Click: show (and edit) that pattern. Without Auto-Advance or MIDI control it is also queued:
 //!   it starts at the next bar (or right away while the transport is stopped).
+//! - Drag (Linux): the pattern as a MIDI clip, onto Bitwig ([`crate::drag_out`]); `draw` says
+//!   which pattern to drag, the editor writes the file and starts the drag.
 //! - Under each button its control note. With MIDI control on, "Playing" shows the playing
 //!   pattern, or "–" when Gate has no note held.
 //!
@@ -58,6 +60,8 @@ pub struct PatternBarUi {
     clipboard: Option<SlotState>,
     /// The playing pattern last frame, to follow changes ("Follow playback").
     last_playing: usize,
+    /// The press on A–H or the A–H handle has become a drag (until the button is up).
+    pub drag_started: bool,
 }
 
 impl PatternBarUi {
@@ -66,6 +70,7 @@ impl PatternBarUi {
             shown: pattern.playing(),
             clipboard: None,
             last_playing: pattern.playing(),
+            drag_started: false,
         }
     }
 
@@ -98,6 +103,8 @@ fn sized_button(
     (clicked, button.right())
 }
 
+/// The PATTERN row. Returns the pattern to drag out, when a press on its button has just become
+/// a drag.
 pub fn draw(
     ui: &egui::Ui,
     rect: Rect,
@@ -106,7 +113,8 @@ pub fn draw(
     running: bool,
     bar: &mut PatternBarUi,
     history: &mut History,
-) {
+) -> Option<usize> {
+    let mut drag = None;
     let h = rect.height();
     let playing = pattern.playing();
     let queued = pattern.queued();
@@ -123,9 +131,21 @@ pub fn draw(
             Vec2::new(PATTERN_BUTTON_WIDTH * s, h),
         );
         x = button.right() + GAP * s;
-        let mut response = ui.interact(button, Id::new(("pattern", p)), Sense::click());
+        // (A drag needs the press followed past the click distance: Linux only.)
+        let sense = if crate::drag_out::supported() {
+            Sense::click_and_drag()
+        } else {
+            Sense::click()
+        };
+        let mut response = ui.interact(button, Id::new(("pattern", p)), sense);
         if let Some(rate) = pattern.slot(p).rate() {
             response = response.on_hover_text(format!("{} {}", t().rate, crate::rate::label(rate)));
+        }
+        if crate::drag_out::supported() {
+            response = help::tip(response, t().pattern_drag_tip);
+            if crate::drag_out::starts(ui, &response, &mut bar.drag_started) {
+                drag = Some(p);
+            }
         }
         if response.clicked() {
             bar.shown = p;
@@ -397,6 +417,7 @@ pub fn draw(
     }
 
     debug_assert!(bar.shown < NUM_PATTERNS);
+    drag
 }
 
 /// "Follow" or "2×".

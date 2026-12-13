@@ -280,6 +280,11 @@ impl ImportUi {
         }
     }
 
+    /// Show `text` next to Import and Export (what went wrong elsewhere, such as a drag).
+    pub fn set_status(&mut self, text: String) {
+        self.status = Some(text);
+    }
+
     /// Tests: the file chosen in the open panel, and the toolbar's message.
     #[cfg(test)]
     pub fn chosen_for_test(&self) -> (Option<PathBuf>, Option<String>) {

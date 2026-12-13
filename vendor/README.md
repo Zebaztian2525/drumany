@@ -28,13 +28,15 @@ Check: `cargo tree -i epaint_default_fonts` finds nothing.
 From [egui-baseview](https://github.com/BillyDM/egui-baseview), rev
 `ec70c3fe6b2f070dcacbc22924431edbe24bd1c0` (MIT), the one nih_plug_egui uses.
 
-Why: Cmd+click on macOS, and files dropped on the window.
+Why: Cmd+click on macOS, files dropped on the window, and dragging files out of it.
 
 - Cmd+click: egui-baseview sets egui's `command` modifier from Ctrl in every mouse event, on every
   system. On macOS Cmd is the command key (and Ctrl+click is a right-click), so Cmd+click arrived
   as a plain click and row accents couldn't be set.
 - Dropped files: baseview reports files dragged over and dropped on the window, but
   egui-baseview ignores those events, so egui never saw them.
+- Dragging out: an egui app has no way to reach baseview's window, where a drag out starts
+  (baseview's `Window::start_drag`, added in the copy of baseview below).
 
 Changes:
 
@@ -45,14 +47,22 @@ Changes:
   `hovered_files` (cleared by `DragLeft` and `DragDropped`), `DragDropped` adds the files to
   `dropped_files`, and these events answer `AcceptDrop(Copy)` (the source needs that to allow
   the drop on Windows and macOS).
+- `src/window.rs` and `src/lib.rs`: `start_file_drag(ctx, paths)` leaves the paths in egui's
+  context data; after the app's update in each frame the window takes them and calls baseview's
+  `Window::start_drag`. `file_drag_supported()` says where that works (Linux). In egui's context
+  rather than in `Queue` because nih_plug_egui doesn't hand `Queue` to the plugin.
 
 ## baseview
 
 From [baseview](https://github.com/RustAudio/baseview), rev
 `9a0b42c09d712777b2edb4c5e0cb6baf21e988f0` (MIT or Apache-2.0), the one egui-baseview uses.
 
-Why: dropping files on the window on Linux. This baseview takes dropped files on Windows and macOS
-but not on X11; baseview added that later, in
+Why: dropping files on the window on Linux, and dragging files out of it. Two changes.
+
+### 1. Dropping files on the window (X11)
+
+This baseview takes dropped files on Windows and macOS but not on X11; baseview added that later,
+in
 [PR #187](https://github.com/RustAudio/baseview/pull/187) (merged June 2026, as
 `b5f536e`), on top of a much newer baseview with large changes in between, so Drumany takes only
 that change instead of a newer baseview.
@@ -75,6 +85,37 @@ Change: PR #187's X11 drag and drop, taken as it was merged:
 Checked on Linux in Bitwig: a `.mid` file dropped from Bitwig's browser and from the file manager
 arrives with its path.
 
+### 2. Dragging files out of the window (X11), Drumany's own
+
+Why: dragging a pattern onto Bitwig as a MIDI clip. baseview can't start a drag on any system
+yet (its [issue #348](https://github.com/RustAudio/baseview/issues/348)), and no crate with a
+fitting license does it for a plain X11 window: the `drag` crate needs GTK on Linux, which a
+plugin can't bring along. So this is written here from the
+[XDND spec](https://www.freedesktop.org/wiki/Specifications/XDND/) (version 5), as the source side
+of the target code above, and in baseview's own style so it could be offered upstream.
+
+- API, `src/window.rs`: `Window::start_drag(&mut self, data: DropData) -> bool`. Call it while the
+  left button is down; only `DropData::Files`. Returns `false` where it doesn't work: everywhere
+  but X11 for now. The window keeps getting the pointer's events during the drag.
+- `src/x11/window.rs`: `start_drag` leaves the data in `WindowInner::drag_requested` (like
+  `close_requested`); the event loop starts it right after the handler returns.
+- New, `src/x11/drag_source.rs`: the drag. It owns `XdndSelection` and grabs the pointer; under
+  the pointer, the first window from the top with `XdndAware` (or its `XdndProxy`) is the target,
+  never our own window. It sends `XdndEnter` (type `text/uri-list`), `XdndPosition` (action copy,
+  one at a time, each waiting for `XdndStatus`) and `XdndLeave`; the cursor shows whether the
+  target takes the drop. On release over a target that takes it: `XdndDrop`, then it answers the
+  target's `SelectionRequest` with `file://` URIs (and `TARGETS`) until `XdndFinished`. Every
+  wait has a deadline (2 s for a status after the release, 10 s to finish), so a target that
+  stops answering can't hold the drag. Not handled: Escape (release the button instead), and
+  more than one type.
+- `src/x11/event_loop.rs`: pointer moves and the left button's release also go to the drag
+  (and on to the handler, as before); `XdndStatus`, `XdndFinished` and `SelectionRequest` go to
+  it; the time of the latest pointer event is kept for starting it; deadlines are checked each
+  frame.
+- `src/x11/xcb_connection.rs`: the atoms `XdndProxy` and `TARGETS`; `src/x11/mod.rs`: the module.
+- Test: `cargo test -p baseview --lib` (the `file://` URIs). The drag itself can only be tried
+  by hand: drag a pattern onto Bitwig's timeline on Linux.
+
 ## When updating nih-plug
 
 These copies don't follow nih-plug: an update of nih-plug in `Cargo.lock` leaves them as they
@@ -88,5 +129,6 @@ are. So, when nih-plug is updated:
 3. Update the revs here and in the comment at the top of each copy's `Cargo.toml`.
 4. Check: `cargo tree -i epaint_default_fonts` finds nothing, the glyph test
    (`open_sans_has_the_special_characters_we_use`) passes, on a Mac Cmd+click sets a row
-   accent, and on Linux a `.mid` file dropped on the window opens in the import panel.
+   accent, and on Linux a `.mid` file dropped on the window opens in the import panel and a
+   pattern dragged onto Bitwig's timeline makes a MIDI clip.
 5. Regenerate `THIRD_PARTY_LICENSES` (see `about.toml`).

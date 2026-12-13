@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 mod bitwig;
 mod config;
+mod drag_out;
 mod editor;
 mod export_panel;
 mod export_tag;

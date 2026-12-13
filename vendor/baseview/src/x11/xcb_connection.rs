@@ -37,6 +37,8 @@ x11rb::atom_manager! {
         XdndActionLink,
         XdndActionAsk,
         XdndTypeList,
+        XdndProxy,
+        TARGETS,
         TextUriList: b"text/uri-list",
         None: b"None",
     }

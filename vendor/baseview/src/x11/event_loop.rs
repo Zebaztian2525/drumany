@@ -1,4 +1,5 @@
 use crate::x11::drag_n_drop::DragNDropState;
+use crate::x11::drag_source::DragSource;
 use crate::x11::keyboard::{convert_key_press_event, convert_key_release_event, key_mods};
 use crate::x11::{ParentHandle, Window, WindowInner};
 use crate::{
@@ -21,6 +22,9 @@ pub(super) struct EventLoop {
     event_loop_running: bool,
 
     drag_n_drop: DragNDropState,
+    /// A drag out of the window, and the time of the latest event with one (for starting it).
+    drag_source: DragSource,
+    last_time: x11rb::protocol::xproto::Timestamp,
 }
 
 impl EventLoop {
@@ -35,6 +39,8 @@ impl EventLoop {
             frame_interval: Duration::from_millis(15),
             event_loop_running: false,
             drag_n_drop: DragNDropState::NoCurrentSession,
+            drag_source: DragSource::default(),
+            last_time: x11rb::CURRENT_TIME,
             new_physical_size: None,
         }
     }
@@ -48,6 +54,7 @@ impl EventLoop {
 
         while let Some(event) = self.window.xcb_connection.conn.poll_for_event()? {
             self.handle_xcb_event(event);
+            self.start_requested_drag();
         }
 
         if let Some(size) = self.new_physical_size.take() {
@@ -87,6 +94,8 @@ impl EventLoop {
             let next_frame = last_frame + self.frame_interval;
             if Instant::now() >= next_frame {
                 self.handler.on_frame(&mut crate::Window::new(Window { inner: &self.window }));
+                self.start_requested_drag();
+                self.drag_source.check_timeouts(&self.window);
                 last_frame = Instant::max(next_frame, Instant::now() - self.frame_interval);
             }
 
@@ -193,9 +202,17 @@ impl EventLoop {
                     {
                         // TODO: log warning
                     }
+                } else if event.type_ == self.window.xcb_connection.atoms.XdndStatus {
+                    self.drag_source.status(&self.window, &event);
+                } else if event.type_ == self.window.xcb_connection.atoms.XdndFinished {
+                    self.drag_source.finished(&event);
                 } else if event.type_ == self.window.xcb_connection.atoms.XdndLeave {
                     self.drag_n_drop.handle_leave_event(&self.window, &mut *self.handler, &event);
                 }
+            }
+
+            XEvent::SelectionRequest(event) => {
+                self.drag_source.selection_request(&self.window, &event);
             }
 
             XEvent::SelectionNotify(event) => {
@@ -224,6 +241,8 @@ impl EventLoop {
             // mouse
             ////
             XEvent::MotionNotify(event) => {
+                self.last_time = event.time;
+                self.drag_source.motion(&self.window, event.root_x, event.root_y, event.time);
                 let physical_pos = PhyPoint::new(event.event_x as i32, event.event_y as i32);
                 let logical_pos = physical_pos.to_logical(&self.window.window_info);
 
@@ -263,6 +282,7 @@ impl EventLoop {
 
             XEvent::ButtonPress(event) => match event.detail {
                 4..=7 => {
+                    self.last_time = event.time;
                     self.handler.on_event(
                         &mut crate::Window::new(Window { inner: &self.window }),
                         Event::Mouse(MouseEvent::WheelScrolled {
@@ -278,6 +298,7 @@ impl EventLoop {
                     );
                 }
                 detail => {
+                    self.last_time = event.time;
                     let button_id = mouse_id(detail);
                     self.handler.on_event(
                         &mut crate::Window::new(Window { inner: &self.window }),
@@ -290,6 +311,10 @@ impl EventLoop {
             },
 
             XEvent::ButtonRelease(event) => {
+                self.last_time = event.time;
+                if event.detail == 1 {
+                    self.drag_source.release(&self.window, event.time);
+                }
                 if !(4..=7).contains(&event.detail) {
                     let button_id = mouse_id(event.detail);
                     self.handler.on_event(
@@ -320,6 +345,13 @@ impl EventLoop {
             }
 
             _ => {}
+        }
+    }
+
+    /// Start the drag the handler asked for, if any.
+    fn start_requested_drag(&mut self) {
+        if let Some(data) = self.window.drag_requested.take() {
+            self.drag_source.start(&self.window, data, self.last_time);
         }
     }
 

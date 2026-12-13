@@ -146,6 +146,11 @@ pub struct Text {
     pub row_length_tooltip: &'static str,
     pub channel_tooltip: &'static str,
     pub family_colours: &'static str,
+    /// A–H (Linux): dragging a pattern out.
+    pub pattern_drag_tip: &'static str,
+    /// The handle that drags A–H out, and its help tip.
+    pub drag_all: &'static str,
+    pub drag_all_tip: &'static str,
     /// Over the window while a file is dragged on it.
     pub drop_hint: &'static str,
     pub drop_not_midi_hint: &'static str,
@@ -360,6 +365,11 @@ Right-click: ratchets 1–4.",
     accent_note_tooltip: "Accent note: played instead of the row's note on accent steps. \
 – = none. Scroll or drag to change, double-click to remove.",
     family_colours: "Colours",
+    pattern_drag_tip: "Drag onto Bitwig's timeline or a launcher slot: a MIDI clip of this \
+        pattern.",
+    drag_all: "A–H",
+    drag_all_tip: "Drag onto Bitwig's timeline or a launcher slot: A–H as one MIDI clip, 2 bars \
+        for each pattern in turn.",
     drop_hint: "Drop to import",
     drop_not_midi_hint: "Only .mid files can be imported",
     drop_not_midi: |name| format!("Not a .mid file, nothing imported: {name}"),
@@ -605,6 +615,11 @@ accent.\nShift+klick: raden slutar här \
     accent_note_tooltip: "Accent-not: spelas i stället för radens not på accentsteg. – = ingen. \
 Mushjul eller dra ändrar, dubbelklick tar bort.",
     family_colours: "Färger",
+    pattern_drag_tip: "Dra till Bitwigs tidslinje eller en launcher-slot: ett MIDI-klipp med \
+        mönstret.",
+    drag_all: "A–H",
+    drag_all_tip: "Dra till Bitwigs tidslinje eller en launcher-slot: A–H som ett MIDI-klipp, 2 \
+        takter per mönster i följd.",
     drop_hint: "Släpp för att importera",
     drop_not_midi_hint: "Bara .mid-filer kan importeras",
     drop_not_midi: |name| format!("Ingen .mid-fil, inget importerat: {name}"),
