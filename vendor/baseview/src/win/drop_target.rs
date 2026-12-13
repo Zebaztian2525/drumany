@@ -10,14 +10,19 @@ use winapi::shared::ntdef::{HRESULT, ULONG};
 use winapi::shared::windef::POINTL;
 use winapi::shared::winerror::{E_NOINTERFACE, E_UNEXPECTED, S_OK};
 use winapi::shared::wtypes::DVASPECT_CONTENT;
-use winapi::um::objidl::{IDataObject, FORMATETC, STGMEDIUM, TYMED_HGLOBAL};
+use winapi::um::combaseapi::CoTaskMemFree;
+use winapi::um::objidl::{
+    IDataObject, IEnumFORMATETC, DATADIR_GET, FORMATETC, STGMEDIUM, TYMED_HGLOBAL,
+};
 use winapi::um::oleidl::{
     IDropTarget, IDropTargetVtbl, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE,
     DROPEFFECT_NONE, DROPEFFECT_SCROLL,
 };
 use winapi::um::shellapi::{DragQueryFileW, HDROP};
 use winapi::um::unknwnbase::{IUnknown, IUnknownVtbl};
+use winapi::um::winbase::{GlobalLock, GlobalSize, GlobalUnlock};
 use winapi::um::winuser::CF_HDROP;
+use winapi::um::winuser::{GetClipboardFormatNameW, RegisterClipboardFormatW};
 use winapi::Interface;
 
 use crate::{DropData, DropEffect, Event, EventStatus, MouseEvent, PhyPoint, Point};
@@ -93,6 +98,76 @@ pub(super) unsafe fn paths_of(hdrop: HDROP) -> Vec<std::path::PathBuf> {
     paths
 }
 
+/// Drumany: the formats the drag's source offers, for the log (when it doesn't give `CF_HDROP`).
+unsafe fn log_formats(data_object: &IDataObject) {
+    let mut enumerator: *mut IEnumFORMATETC = null_mut();
+    let hresult = data_object.EnumFormatEtc(DATADIR_GET, &mut enumerator);
+    if hresult != S_OK || enumerator.is_null() {
+        drop_log::log_hresult("EnumFormatEtc", hresult);
+        return;
+    }
+    let mut formats = Vec::new();
+    // A limit, in case a source repeats itself.
+    while formats.len() < 64 {
+        let mut format: FORMATETC = std::mem::zeroed();
+        let mut fetched = 0;
+        if (*enumerator).Next(1, &mut format, &mut fetched) != S_OK || fetched == 0 {
+            break;
+        }
+        if !format.ptd.is_null() {
+            CoTaskMemFree(format.ptd as *mut _);
+        }
+        formats.push(format!("{} (tymed {})", format_name(format.cfFormat), format.tymed));
+    }
+    (*enumerator).Release();
+    drop_log::log(&format!("source offers: {}", formats.join(", ")));
+}
+
+/// A clipboard format's name: the registered name, or the number of a standard one.
+unsafe fn format_name(format: u16) -> String {
+    let mut buffer = [0u16; 128];
+    let length = GetClipboardFormatNameW(format as u32, buffer.as_mut_ptr(), buffer.len() as i32);
+    if length > 0 {
+        String::from_utf16_lossy(&buffer[..length as usize])
+    } else if format as u32 == CF_HDROP {
+        "CF_HDROP".to_owned()
+    } else {
+        format!("#{format}")
+    }
+}
+
+/// The older single-file format "FileNameW", which some sources give instead of `CF_HDROP`.
+unsafe fn file_name_of(data_object: &IDataObject) -> Option<std::path::PathBuf> {
+    let name: Vec<u16> = "FileNameW\0".encode_utf16().collect();
+    let format = FORMATETC {
+        cfFormat: RegisterClipboardFormatW(name.as_ptr()) as u16,
+        ptd: null_mut(),
+        dwAspect: DVASPECT_CONTENT,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL,
+    };
+    let mut medium = STGMEDIUM { tymed: 0, u: null_mut(), pUnkForRelease: null_mut() };
+    let hresult = data_object.GetData(&format, &mut medium);
+    if hresult != S_OK {
+        drop_log::log_hresult("GetData(FileNameW)", hresult);
+        return None;
+    }
+    let global = *(*medium.u).hGlobal();
+    let chars = GlobalLock(global) as *const u16;
+    let path = if chars.is_null() {
+        None
+    } else {
+        let size = GlobalSize(global) / 2;
+        let text = std::slice::from_raw_parts(chars, size);
+        let length = text.iter().position(|&c| c == 0).unwrap_or(size);
+        GlobalUnlock(global);
+        Some(OsString::from_wide(&text[..length]).into())
+    };
+    ReleaseStgMedium(&mut medium);
+    drop_log::log(&format!("GetData(FileNameW) = {path:?}"));
+    path.filter(|p: &std::path::PathBuf| !p.as_os_str().is_empty())
+}
+
 /// Drumany: what a drop effect is called, for the log.
 fn effect_name(effect: DWORD) -> &'static str {
     match effect {
@@ -166,7 +241,11 @@ impl DropTarget {
             let hresult = data_object.GetData(&format, &mut medium);
             if hresult != S_OK {
                 drop_log::log_hresult("GetData(CF_HDROP)", hresult);
-                self.drop_data = DropData::None;
+                log_formats(data_object);
+                self.drop_data = match file_name_of(data_object) {
+                    Some(path) => DropData::Files(vec![path]),
+                    None => DropData::None,
+                };
                 return;
             }
 

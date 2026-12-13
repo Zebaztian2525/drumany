@@ -41,6 +41,10 @@ fn hresult_name(hr: HRESULT) -> &'static str {
         0x8004_0100 => "(DRAGDROP_E_INVALIDHWND)",
         0x8007_000E => "(E_OUTOFMEMORY: OLE not initialized as single-threaded?)",
         0x8000_FFFF => "(E_UNEXPECTED)",
+        0x8000_4005 => "(E_FAIL)",
+        0x8004_0064 => "(DV_E_FORMATETC: the source doesn't offer this format)",
+        0x8007_06BE => "(RPC_S_CALL_FAILED: the call to the drag's source failed)",
+        0x8007_06BA => "(RPC_S_SERVER_UNAVAILABLE: the drag's source is gone)",
         _ => "",
     }
 }

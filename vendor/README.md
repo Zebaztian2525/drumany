@@ -138,7 +138,9 @@ thread multithreaded, both fail.
   succeeded.
 - `src/win/drop_target.rs`: the log lines; the paths of an `HDROP` in `paths_of` (shared with
   `WM_DROPFILES`); the `STGMEDIUM` from `GetData` is released (it leaked).
-- `Cargo.toml`: winapi features `processthreadsapi` and `objidlbase`.
+  When the source doesn't give `CF_HDROP`, the formats it offers are logged and the older
+  single-file format `FileNameW` is tried instead.
+- `Cargo.toml`: winapi features `processthreadsapi`, `objidlbase` and `winbase`.
 
 ## When updating nih-plug
 
