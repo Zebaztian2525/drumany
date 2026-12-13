@@ -192,12 +192,11 @@ The grid is where the beat lives.
 
 - **Get pad names** and **Match by name** (top left) fetch names from your Drum Machine. A
   status line appears to the right of the title; hover over it for the details.
-- **Colours** (top right): lit steps in their row's drum family colour, as the colour strip, in
-  muted tones, so kicks, snares and hi-hats are easy to tell apart. Off (the default), every lit
-  step is orange. Like the language, it applies to every Drumany.
+- **Colours** (top right) opens the colours panel: lit steps in their row's drum family colour,
+  and your own colour per family (see [Family colours](#family-colours)).
 - **Accent**, the top lane: an accented step makes *every* row that plays on it louder.
 - **The rows**: up to 16 sounds. Each row has:
-  - a **colour strip**, chosen from the name (kick, snare, hi-hat, tom, cymbal, percussion), so you can find your way at a glance. With **Colours** on, the row's lit steps have the same family colour, in a muted tone;
+  - a **colour strip**, chosen from the name (kick, snare, hi-hat, tom, cymbal, percussion), so you can find your way at a glance. With **Steps in family colours** on, the row's lit steps have the same family colour (see [Family colours](#family-colours));
   - its **name**. Double-click to rename it. A name is shown in **red** when your kit has no pad for it; a row shown as "–" is empty and plays nothing;
   - **M** (mute) and **S** (solo). They apply to the row in all patterns. When any row is soloed, only soloed rows play;
   - **V** opens the row's velocity lane;
@@ -211,6 +210,23 @@ The grid is where the beat lives.
 While the transport runs, a discreet playhead marks the current step: an empty step gets a little lighter, a lit step gets a thin grey frame. Rows with their own length have their own playhead.
 
 Row names can be up to 32 characters. A name that doesn't fit ends in "…"; hover over it to see it whole.
+
+### Family colours
+
+![The colours panel](images/colours.png)
+
+Click **Colours** at the top right of the GRID panel to open the colours panel:
+
+- **Steps in family colours**: lit steps take their row's family colour, so kicks, snares and
+  hi-hats are easy to tell apart. Off (the default), every lit step is orange.
+- One line per family (kick; snare and clap; hi-hat; tom; cymbal and ride; percussion; other):
+  click the swatch to pick your own colour. It is used at once for the family's colour strips
+  and, with Steps in family colours on, its lit steps. Drumany's own colours have a muted tone
+  for lit steps; a colour you pick is used as it is for both.
+- **Reset** gives every family Drumany's own colours again.
+
+Close the panel with **Esc**, a click outside it, or **Colours** again. Like the language, the
+colours apply to every Drumany, and are kept for next time.
 
 ### GROOVE
 
@@ -703,6 +719,6 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
 | Undo / Redo arrows (↶ ↷) | Click | Take back / bring back the last change (hover: which) |
 | Window | Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y (⌘ on macOS) | Undo / Redo, if the window gets the keys |
 | ? | Click | Help tips on / off (for every Drumany) |
-| Colours (GRID) | Click | Lit steps in family colours / all orange (for every Drumany) |
+| Colours (GRID) | Click | Open / close the colours panel: family colours on lit steps, own colours per family (for every Drumany) |
 | EN / SV | Click | Language (for every Drumany) |
 | Window corner | Drag | Resize |

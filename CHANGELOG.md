@@ -18,6 +18,10 @@ New features.
   which plays as before at every old Rate; at 1/1 nothing swings. Note: automation or
   modulation of the Rate knob saved in a project is kept by Bitwig as a position on the knob,
   not a value, so with more Rates on the knob it lands on a different one: set it again. (#7)
+- Own family colours: **Colours** in the GRID panel now opens a small panel with Steps in
+  family colours (the on/off from before), a swatch per drum family that opens a colour picker,
+  and Reset. A colour you pick is used for the family's strips and lit steps, saved in
+  config.json for every Drumany. (#8)
 
 ## 0.4.0 – 2026-12-13
 

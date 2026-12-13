@@ -152,6 +152,36 @@ pub enum Family {
 }
 
 impl Family {
+    /// Every family, in the order the colours panel lists them.
+    pub const ALL: [Family; 7] = [
+        Family::Kick,
+        Family::Snare,
+        Family::HiHat,
+        Family::Tom,
+        Family::Cymbal,
+        Family::Percussion,
+        Family::Other,
+    ];
+
+    /// The family's name in the config file.
+    pub fn key(self) -> &'static str {
+        match self {
+            Family::Kick => "kick",
+            Family::Snare => "snare",
+            Family::HiHat => "hihat",
+            Family::Tom => "tom",
+            Family::Cymbal => "cymbal",
+            Family::Percussion => "percussion",
+            Family::Other => "other",
+        }
+    }
+
+    /// Its place in [`Family::ALL`].
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The built-in colour of its strip (see [`crate::family_colours`] for the user's own).
     pub fn color(self) -> Color32 {
         match self {
             Family::Kick => FAMILY_KICK,

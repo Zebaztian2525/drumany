@@ -159,6 +159,14 @@ pub struct Text {
     /// Several files dropped: how many after the first were left out.
     pub drop_ignored: fn(usize) -> String,
     pub family_colours_tip: &'static str,
+    /// The colours panel: family colours on lit steps (on/off), each family's name in the order
+    /// of `Family::ALL`, Reset, and their help tips.
+    pub colours_steps: &'static str,
+    pub colours_steps_tip: &'static str,
+    pub family_names: [&'static str; 7],
+    pub colour_pick_tip: &'static str,
+    pub colours_reset: &'static str,
+    pub colours_reset_tip: &'static str,
     pub blank_row_tooltip: &'static str,
     pub no_pad_tooltip: &'static str,
     pub language_tooltip: &'static str,
@@ -389,9 +397,23 @@ Right-click: ratchets 1–4.",
             format!("Took the first file; {n} others were ignored")
         }
     },
-    family_colours_tip: "Lit steps in their row's drum family colour (kick, snare, hi-hat, tom, \
-                         cymbal, percussion), as the colour strip. Off: all orange. For every \
-                         Drumany.",
+    family_colours_tip: "Drum family colours: lit steps in family colours or all orange, and \
+                         your own colour per family. For every Drumany.",
+    colours_steps: "Steps in family colours",
+    colours_steps_tip: "Lit steps in their row's family colour, as the strip by the row name. \
+                        Off: all orange.",
+    family_names: [
+        "Kick",
+        "Snare, clap",
+        "Hi-hat",
+        "Tom",
+        "Cymbal, ride",
+        "Percussion",
+        "Other",
+    ],
+    colour_pick_tip: "Click to pick this family's colour, for its strips and lit steps.",
+    colours_reset: "Reset",
+    colours_reset_tip: "Every family back to Drumany's own colours.",
     channel_tooltip: "MIDI channel of the row (all patterns), 1–16. Scroll or drag to change, \
                       double-click for channel 1.",
     row_length_tooltip: "Row length. – = follows the pattern. Scroll to change, double-click to \
@@ -648,8 +670,23 @@ Mushjul eller dra ändrar, dubbelklick tar bort.",
             format!("Tog den första filen; {n} till ignorerades")
         }
     },
-    family_colours_tip: "Tända steg i radens trumfamiljs färg (kick, virvel, hihat, tom, cymbal, \
-                         slagverk), som färgremsan. Av: alla orange. För alla Drumany.",
+    family_colours_tip: "Trumfamiljernas färger: tända steg i familjens färg eller alla orange, \
+                         och en egen färg per familj. För alla Drumany.",
+    colours_steps: "Steg i familjefärger",
+    colours_steps_tip: "Tända steg i radens familjefärg, som remsan vid radnamnet. Av: alla \
+                        orange.",
+    family_names: [
+        "Kick",
+        "Virvel, klapp",
+        "Hihat",
+        "Tom",
+        "Cymbal, ride",
+        "Slagverk",
+        "Övrigt",
+    ],
+    colour_pick_tip: "Klicka för att välja familjens färg, för dess remsor och tända steg.",
+    colours_reset: "Återställ",
+    colours_reset_tip: "Alla familjer tillbaka till Drumanys egna färger.",
     channel_tooltip: "Radens MIDI-kanal (alla mönster), 1–16. Mushjul eller dra ändrar, \
                       dubbelklick ger kanal 1.",
     row_length_tooltip: "Radlängd. – = följer mönstret. Mushjul ändrar, dubbelklick återställer, \

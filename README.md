@@ -15,7 +15,8 @@ Bitwig's transport.
   including 8th, 16th and 32nd triplets)
 - Polymeter: any row can loop on its own length
 - A row menu to copy, paste, move or clear a row's steps
-- A MIDI channel per row, and (optionally) lit steps coloured by drum family
+- A MIDI channel per row, and drum family colours (your own, if you like) on the rows and,
+  optionally, the lit steps
 - Auto-Advance: chain patterns into a song structure, counted from the song start
 - MIDI control: switch patterns from a keyboard or a clip (Gate or Latch, on the bar, the step
   or at once)

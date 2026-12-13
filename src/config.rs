@@ -5,8 +5,8 @@
 //! - Windows: `%APPDATA%\drumany`
 //! - macOS: `~/Library/Application Support/drumany`
 //!
-//! The last import and export folders, the language, help tips on or off and the favorite MIDI
-//! files.
+//! The last import and export folders, the language, help tips on or off, family colours (on or
+//! off, and the user's own colours) and the favorite MIDI files.
 //!
 //! GUI thread only. Reading is tolerant (a missing or broken file means defaults), and writing
 //! keeps keys it doesn't know about. Tests use a settings map in memory instead of the file.
@@ -19,6 +19,7 @@ const LAST_EXPORT_DIR: &str = "last_export_dir";
 const LANGUAGE: &str = "language";
 const HELP_TIPS: &str = "help_tips";
 const FAMILY_COLOURS: &str = "family_colours";
+const OWN_FAMILY_COLOURS: &str = "own_family_colours";
 const FAVORITES: &str = "favorites";
 
 /// The user's home folder (`/` if there is none).
@@ -175,6 +176,49 @@ pub fn set_family_colours(on: bool) {
     write(FAMILY_COLOURS, on.into());
 }
 
+/// The user's own family colours, as saved: family key ("kick") → "#rrggbb". Entries that aren't
+/// such a colour are left out.
+#[cfg_attr(test, allow(dead_code))]
+pub fn own_family_colours() -> Vec<(String, [u8; 3])> {
+    read()
+        .get(OWN_FAMILY_COLOURS)
+        .and_then(Value::as_object)
+        .map(|colours| {
+            colours
+                .iter()
+                .filter_map(|(key, value)| Some((key.clone(), parse_hex(value.as_str()?)?)))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Save the user's own family colours (family key, colour); none removes the key.
+#[cfg_attr(test, allow(dead_code))]
+pub fn set_own_family_colours(colours: &[(&str, [u8; 3])]) {
+    if colours.is_empty() {
+        let mut map = read();
+        if map.remove(OWN_FAMILY_COLOURS).is_some() {
+            save(map);
+        }
+        return;
+    }
+    let colours: Map<String, Value> = colours
+        .iter()
+        .map(|&(key, [r, g, b])| (key.to_owned(), format!("#{r:02x}{g:02x}{b:02x}").into()))
+        .collect();
+    write(OWN_FAMILY_COLOURS, Value::Object(colours));
+}
+
+/// "#rrggbb" (or "rrggbb") as its three bytes.
+fn parse_hex(text: &str) -> Option<[u8; 3]> {
+    let hex = text.trim().trim_start_matches('#');
+    if hex.len() != 6 || !hex.is_ascii() {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    Some([byte(0)?, byte(2)?, byte(4)?])
+}
+
 /// The favorite MIDI files (full paths), in the order they were starred.
 pub fn favorites() -> Vec<PathBuf> {
     read()
@@ -217,6 +261,36 @@ mod tests {
         assert_eq!(language().as_deref(), Some("SV"));
         assert_eq!(help_tips(), Some(false));
         assert_eq!(family_colours(), Some(true));
+    }
+
+    #[test]
+    fn own_family_colours_are_saved_as_hex_and_bad_ones_are_skipped() {
+        assert!(own_family_colours().is_empty());
+        set_language("SV");
+        set_own_family_colours(&[("kick", [0x12, 0xab, 0xff]), ("tom", [0, 0, 0])]);
+        assert_eq!(
+            read()[OWN_FAMILY_COLOURS],
+            serde_json::json!({"kick": "#12abff", "tom": "#000000"})
+        );
+        let mut saved = own_family_colours();
+        saved.sort();
+        assert_eq!(
+            saved,
+            [
+                ("kick".into(), [0x12, 0xab, 0xff]),
+                ("tom".into(), [0, 0, 0])
+            ]
+        );
+        // Edited by hand: what can't be read is left out.
+        write(
+            OWN_FAMILY_COLOURS,
+            serde_json::json!({"kick": "12ABFF", "snare": "#12345", "hihat": 7, "tom": "#gg0000"}),
+        );
+        assert_eq!(own_family_colours(), [("kick".into(), [0x12, 0xab, 0xff])]);
+        // None: the key goes, the rest stays.
+        set_own_family_colours(&[]);
+        assert!(!read().contains_key(OWN_FAMILY_COLOURS));
+        assert_eq!(language().as_deref(), Some("SV"));
     }
 
     #[test]

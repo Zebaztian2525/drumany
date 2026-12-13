@@ -146,6 +146,8 @@ pub(crate) struct EditorUi {
     name_edit: Option<NameEdit>,
     /// The row menu's Copy steps, for Paste steps (in any row, any pattern).
     row_clipboard: Option<crate::pattern::RowSteps>,
+    /// The colours panel (see [`crate::colours_panel`]) is open.
+    colours_open: bool,
     import: ImportUi,
     /// Pad names from Bitwig.
     pads: PadsUi,
@@ -190,6 +192,7 @@ pub fn create(
             velocity_row: None,
             name_edit: None,
             row_clipboard: None,
+            colours_open: false,
             import: ImportUi::default(),
             pads: PadsUi::default(),
             paint: None,
@@ -340,15 +343,16 @@ pub(crate) fn draw_editor(
             Pos2::new(grid_area.left(), grid_panel.top()),
             Pos2::new(grid_area.right(), grid_area.top()),
         );
-        let colours_left = family_colours_button(ui, strip, s);
+        let colours = family_colours_button(ui, strip, s, &mut editor_ui.colours_open);
         pad_names::draw(
             ui,
             strip,
             s,
-            colours_left - BUTTON_GAP * s,
+            colours.left() - BUTTON_GAP * s,
             &mut editor_ui.pads,
         );
         draw_grid(ui, grid_area, s, params, playhead, editor_ui);
+        crate::colours_panel::show(ui, s, colours, &mut editor_ui.colours_open);
     }
     let controls = panel(ui, groove_panel, s, t().groove_panel);
     draw_controls(ui, controls, s, params, setter);
@@ -484,9 +488,9 @@ fn drag_all_handle(ui: &egui::Ui, panel: Rect, s: f32, started: &mut bool) -> bo
     crate::drag_out::starts(ui, &response, started)
 }
 
-/// "Colours" at the right end of the GRID title strip: lit steps in their row's family colour
-/// (lit) or all orange, for every Drumany. Returns its left edge.
-fn family_colours_button(ui: &egui::Ui, strip: Rect, s: f32) -> f32 {
+/// "Colours" at the right end of the GRID title strip: opens and closes the colours panel (lit
+/// while open). Returns where it is.
+fn family_colours_button(ui: &egui::Ui, strip: Rect, s: f32, open: &mut bool) -> Rect {
     let height = LANGUAGE_BUTTON_HEIGHT * s;
     let text = t().family_colours;
     let width = crate::widgets::text_width(ui, s, text) + 2.0 * FAMILY_COLOURS_PADDING * s;
@@ -494,12 +498,11 @@ fn family_colours_button(ui: &egui::Ui, strip: Rect, s: f32) -> f32 {
         Pos2::new(strip.right() - width, strip.center().y - height / 2.0),
         Vec2::new(width, height),
     );
-    let on = crate::family_colours::on();
-    if crate::widgets::text_button(ui, s, "family-colours", rect, text, on, true) {
-        crate::family_colours::set(!on);
+    if crate::widgets::text_button(ui, s, "family-colours", rect, text, *open, true) {
+        *open = !*open;
     }
     crate::help::tip_at(ui, rect, "family-colours", t().family_colours_tip);
-    rect.left()
+    rect
 }
 
 /// While files are dragged over the window: a frame around it and "Drop to import" in the middle
@@ -1010,6 +1013,13 @@ fn paint_by_drag(
     paint: &mut Option<Paint>,
 ) -> bool {
     let (events, down) = ui.input(|i| (i.events.clone(), i.pointer.primary_down()));
+    // A press on something in front of the grid (the colours panel, a colour picker, a menu) is
+    // that thing's, not a step's.
+    let in_front = |pos: Pos2| {
+        ui.ctx()
+            .layer_id_at(pos)
+            .is_some_and(|layer| layer != ui.layer_id())
+    };
     let cell_at = |pos: Pos2| {
         cells
             .iter()
@@ -1027,7 +1037,9 @@ fn paint_by_drag(
             } => {
                 *paint = None;
                 // Shift + click sets the row length instead.
-                let Some((lane, step)) = cell_at(pos).filter(|_| !modifiers.shift) else {
+                let Some((lane, step)) =
+                    cell_at(pos).filter(|_| !modifiers.shift && !in_front(pos))
+                else {
                     continue;
                 };
                 let mut new = Paint {
@@ -1220,8 +1232,11 @@ fn row_name(
         Pos2::new(rect.left(), rect.center().y - strip_h / 2.0),
         Vec2::new(FAMILY_STRIP_WIDTH * s, strip_h),
     );
-    ui.painter()
-        .rect_filled(strip, CornerRadius::same(1), Family::of(&name).color());
+    ui.painter().rect_filled(
+        strip,
+        CornerRadius::same(1),
+        crate::family_colours::strip(Family::of(&name)),
+    );
     let rect = rect.with_min_x(strip.right() + FAMILY_STRIP_GAP * s);
 
     if let Some(edit) = name_edit.as_mut().filter(|edit| edit.row == row) {
@@ -1811,6 +1826,7 @@ mod tests {
                 velocity_row,
                 name_edit: None,
                 row_clipboard: None,
+                colours_open: false,
                 import,
                 // The longest message: no reply from Bitwig (start size); a match (smallest).
                 pads: PadsUi::preview(velocity_row.is_none() && width == WIDTH, &params.pattern),
@@ -1822,6 +1838,34 @@ mod tests {
                 draw_editor(ui, &params, &setter, Some(4), &mut editor_ui)
             });
         }
+        // The colours panel at the smallest size, family colours on and an own colour for toms.
+        crate::family_colours::set(true);
+        crate::family_colours::set_own(
+            crate::theme::Family::Tom,
+            Some(egui::Color32::from_rgb(0x2a, 0x9d, 0xd8)),
+        );
+        for (file, lang) in [("colours.ppm", Lang::En), ("colours-sv.ppm", Lang::Sv)] {
+            i18n::set_lang(lang);
+            let mut import = ImportUi::default();
+            import.close_for_test();
+            let mut editor_ui = EditorUi {
+                patterns: PatternBarUi::new(&params.pattern),
+                velocity_row: None,
+                name_edit: None,
+                row_clipboard: None,
+                colours_open: true,
+                import,
+                pads: PadsUi::default(),
+                paint: None,
+                press_modifiers: egui::Modifiers::NONE,
+                history: History::default(),
+            };
+            crate::preview::render(min_w, min_h, visuals(), fonts(), &dir.join(file), |ui| {
+                draw_editor(ui, &params, &setter, Some(4), &mut editor_ui)
+            });
+        }
+        crate::family_colours::reset();
+        crate::family_colours::set(false);
         // A file dragged over the window: a .mid file, and one that isn't (with the message
         // after the last drop: one that wasn't a .mid file, or the first of several).
         for (file, lang, hovering, last_drop) in [
@@ -1850,6 +1894,7 @@ mod tests {
                 velocity_row: None,
                 name_edit: None,
                 row_clipboard: None,
+                colours_open: false,
                 import,
                 pads: PadsUi::default(),
                 paint: None,
@@ -1883,10 +1928,13 @@ mod tests {
         Export(bool),
         /// The import browser on a file Auto can't place (false) or a Drumany export (true).
         ImportFile(bool),
+        /// The grid with the colours panel open.
+        Colours,
     }
 
-    const EVERY_PANEL: [Shown; 8] = [
+    const EVERY_PANEL: [Shown; 9] = [
         Shown::Grid,
+        Shown::Colours,
         Shown::Import(false),
         Shown::Import(true),
         Shown::Favorites,
@@ -1907,7 +1955,7 @@ mod tests {
         match shown {
             Shown::Import(_) => {}
             Shown::ImportFile(tagged) => import_ui.open_file_for_test(tagged),
-            Shown::Grid => import_ui.close_for_test(),
+            Shown::Grid | Shown::Colours => import_ui.close_for_test(),
             Shown::Favorites => import_ui.open_favorites_for_test(),
             Shown::Export(exists) => {
                 import_ui.close_for_test();
@@ -1921,6 +1969,7 @@ mod tests {
             velocity_row: None,
             name_edit: None,
             row_clipboard: None,
+            colours_open: matches!(shown, Shown::Colours),
             import,
             pads: PadsUi::preview(false, &params.pattern),
             paint: None,
@@ -2247,7 +2296,14 @@ mod tests {
             ("import.ppm", None, "import"),
             ("export.ppm", None, "export"),
             ("favorites.ppm", None, "favorites"),
+            ("colours.ppm", None, "colours"),
         ] {
+            // The colours panel: family colours on, an own (lighter) blue for cymbals.
+            crate::family_colours::set(panel == "colours");
+            crate::family_colours::set_own(
+                crate::theme::Family::Cymbal,
+                (panel == "colours").then(|| egui::Color32::from_rgb(0x3f, 0xb0, 0xe0)),
+            );
             let mut import = ImportUi::default();
             if panel == "import" {
                 import.open_example_for_test();
@@ -2263,6 +2319,7 @@ mod tests {
                 velocity_row,
                 name_edit: None,
                 row_clipboard: None,
+                colours_open: panel == "colours",
                 import,
                 pads: PadsUi::default(),
                 paint: None,
@@ -2759,28 +2816,112 @@ mod tests {
     }
 
     #[test]
-    fn the_colours_button_turns_family_colours_on_and_off() {
+    fn colours_opens_a_panel_that_turns_family_colours_on_and_closes_with_esc_or_outside() {
         let (ctx, params, mut ui) = empty_editor();
         let none = egui::Modifiers::NONE;
+        let id = |name: &str| Id::new(name);
         assert!(!crate::family_colours::on(), "off by default");
-        click(
-            &ctx,
-            &params,
-            &mut ui,
-            Id::new("family-colours"),
-            none,
-            none,
+        click(&ctx, &params, &mut ui, id("family-colours"), none, none);
+        assert!(ui.colours_open, "Colours opens the panel");
+        assert!(
+            !crate::family_colours::on(),
+            "and changes nothing by itself"
         );
-        assert!(crate::family_colours::on());
-        click(
-            &ctx,
-            &params,
-            &mut ui,
-            Id::new("family-colours"),
-            none,
-            none,
-        );
+        // On and off in the panel. Clicks there land on the panel, never on a step under it.
+        let slot = params.pattern.slot(0);
+        let before = slot.snapshot();
+        click(&ctx, &params, &mut ui, id("colours-steps"), none, none);
+        assert!(crate::family_colours::on() && ui.colours_open);
+        click(&ctx, &params, &mut ui, id("colours-steps"), none, none);
         assert!(!crate::family_colours::on());
+        click(&ctx, &params, &mut ui, id("colours-reset"), none, none);
+        assert_eq!(slot.snapshot(), before, "no step under the panel changed");
+
+        // Esc closes it, Colours opens it again, a press outside closes it.
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: none,
+        };
+        frame(&ctx, &params, &mut ui, vec![key(egui::Key::Escape)], none);
+        assert!(!ui.colours_open);
+        click(&ctx, &params, &mut ui, id("family-colours"), none, none);
+        assert!(ui.colours_open);
+        let outside = Pos2::new(20.0, HEIGHT as f32 - 20.0);
+        let press = egui::Event::PointerButton {
+            pos: outside,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: none,
+        };
+        frame(
+            &ctx,
+            &params,
+            &mut ui,
+            vec![egui::Event::PointerMoved(outside), press],
+            none,
+        );
+        assert!(!ui.colours_open);
+        // And Colours closes it too.
+        click(&ctx, &params, &mut ui, id("family-colours"), none, none);
+        click(&ctx, &params, &mut ui, id("family-colours"), none, none);
+        assert!(!ui.colours_open);
+    }
+
+    #[test]
+    fn a_swatch_opens_a_picker_and_esc_closes_the_picker_before_the_panel() {
+        use crate::theme::Family;
+        let (ctx, params, mut ui) = empty_editor();
+        let none = egui::Modifiers::NONE;
+        ui.colours_open = true;
+        // An egui Area takes the pointer from its second frame on.
+        frame(&ctx, &params, &mut ui, vec![], none);
+        frame(&ctx, &params, &mut ui, vec![], none);
+        let swatch = crate::colours_panel::swatch_id(Family::Tom);
+        click(&ctx, &params, &mut ui, swatch, none, none);
+        let picker = swatch.with("picker");
+        assert!(ctx.memory(|mem| mem.is_popup_open(picker)));
+        // The picker lies over the steps: a press in it is the picker's, and no step under it
+        // changes. Presses a little apart along its bottom edge, so some land on a step's cell.
+        frame(&ctx, &params, &mut ui, vec![], none);
+        let area = ctx
+            .memory(|mem| mem.area_rect(picker))
+            .expect("picker shown");
+        let slot = params.pattern.slot(0);
+        let before = slot.snapshot();
+        for k in 0..4 {
+            let inside = area.left_bottom() + Vec2::new(3.0 + 7.0 * k as f32, -3.0);
+            let button = |pressed| egui::Event::PointerButton {
+                pos: inside,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: none,
+            };
+            frame(
+                &ctx,
+                &params,
+                &mut ui,
+                vec![egui::Event::PointerMoved(inside), button(true)],
+                none,
+            );
+            frame(&ctx, &params, &mut ui, vec![button(false)], none);
+        }
+        assert_eq!(slot.snapshot(), before);
+        assert!(ctx.memory(|mem| mem.is_popup_open(picker)));
+        let esc = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: none,
+        };
+        frame(&ctx, &params, &mut ui, vec![esc.clone()], none);
+        assert!(!ctx.memory(|mem| mem.is_popup_open(picker)));
+        assert!(ui.colours_open, "the first Esc only closes the picker");
+        frame(&ctx, &params, &mut ui, vec![esc], none);
+        assert!(!ui.colours_open);
     }
 
     #[test]
@@ -2793,6 +2934,7 @@ mod tests {
             velocity_row: None,
             name_edit: None,
             row_clipboard: None,
+            colours_open: false,
             import: ImportUi::default(),
             pads: PadsUi::default(),
             paint: None,
@@ -2841,6 +2983,7 @@ mod tests {
             velocity_row: None,
             name_edit: None,
             row_clipboard: None,
+            colours_open: false,
             import: ImportUi::default(),
             pads: PadsUi::default(),
             paint: None,
