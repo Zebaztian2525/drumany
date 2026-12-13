@@ -2,7 +2,7 @@
 
 All notable changes to Drumany are listed here.
 
-## 0.3.0 (unreleased)
+## 0.3.0 – 2026-12-13
 
 New features.
 
