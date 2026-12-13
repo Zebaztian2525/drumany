@@ -42,6 +42,9 @@ Linux: tested with Bitwig Studio 6.1. Windows and macOS: beta – built automati
 yet tested on real machines. Feedback is very welcome via
 [GitHub Issues](https://github.com/Zebaztian2525/drumany/issues).
 
+To hear about new versions, use GitHub's **Watch** button at the top of this page: **Watch →
+Custom → Releases** (you need a GitHub account).
+
 ## Installation in short
 
 1. Copy `Drumany.clap` to your CLAP folder:
