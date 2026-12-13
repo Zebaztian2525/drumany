@@ -38,10 +38,10 @@ Get the latest version from the [Releases page](https://github.com/Zebaztian2525
 There is a zip for Linux, Windows and macOS (universal: Intel and Apple Silicon), each with
 `Drumany.clap` and the Drumany Helper script.
 
-Linux: tested with Bitwig Studio 6.1. Windows: dragging a `.mid` file onto the window is
-tested on Windows 11 with Bitwig; the rest is beta. macOS: beta – built automatically but not
-yet tested on a real machine. Feedback is very welcome via
-[GitHub Issues](https://github.com/Zebaztian2525/drumany/issues).
+Linux: tested with Bitwig Studio 6.1. Windows: dragging a `.mid` file onto the window and
+dragging patterns out onto Bitwig are tested on Windows 11 with Bitwig; the rest is beta.
+macOS: beta – built automatically but not yet tested on a real machine. Feedback is very
+welcome via [GitHub Issues](https://github.com/Zebaztian2525/drumany/issues).
 
 To hear about new versions, use GitHub's **Watch** button at the top of this page: **Watch →
 Custom → Releases** (you need a GitHub account).

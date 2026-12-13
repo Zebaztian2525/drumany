@@ -56,10 +56,10 @@ stops.
 Download the zip for your system from the
 [Releases page](https://github.com/Zebaztian2525/drumany/releases) and unpack it.
 
-> Linux: tested with Bitwig Studio 6.1. Windows: dragging a `.mid` file onto the window is
-> tested on Windows 11 with Bitwig; the rest is beta. macOS: beta – built automatically but not
-> yet tested on a real machine. Feedback is very welcome via
-> [GitHub Issues](https://github.com/Zebaztian2525/drumany/issues).
+> Linux: tested with Bitwig Studio 6.1. Windows: dragging a `.mid` file onto the window and
+> dragging patterns out onto Bitwig are tested on Windows 11 with Bitwig; the rest is beta.
+> macOS: beta – built automatically but not yet tested on a real machine. Feedback is very
+> welcome via [GitHub Issues](https://github.com/Zebaztian2525/drumany/issues).
 
 Drumany is a CLAP plugin: one file (on macOS, a bundle that looks like a file) called `Drumany.clap`. Copy it
 to the CLAP folder for your system:

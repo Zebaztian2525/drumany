@@ -2,11 +2,13 @@
 
 All notable changes to Drumany are listed here.
 
-## Unreleased
+## 0.6.0 – 2026-12-13
+
+New feature.
 
 - Windows: drag a pattern A–H, or the grip A–H, out of Drumany onto Bitwig's timeline or a
   launcher slot for a MIDI clip, as on Linux (OLE drag and drop, the pattern as a temporary
-  `.mid` file). macOS still waits. (#5)
+  `.mid` file). Tested on Windows 11 with Bitwig. macOS still waits. (#5)
 
 ## 0.5.1 – 2026-12-13
 
