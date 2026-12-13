@@ -82,3 +82,6 @@ the plugin are in [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).
 - [egui](https://github.com/emilk/egui), the user interface
 - [midly](https://github.com/negamartin/midly), for reading and writing MIDI files
 - [Open Sans](https://fonts.google.com/specimen/Open+Sans), the font
+- [Bitwig Studio](https://www.bitwig.com), for taking Linux seriously as a platform for music, and for the controller API that Drumany Helper uses
+- [CLAP](https://github.com/free-audio/clap), the open plugin standard created by Bitwig and u-he
+- [baseview](https://github.com/RustAudio/baseview), the window layer that Drumany builds on for drag and drop
