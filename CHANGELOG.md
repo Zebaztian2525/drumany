@@ -2,6 +2,17 @@
 
 All notable changes to Drumany are listed here.
 
+## Unreleased
+
+- Windows: dragging a `.mid` file onto the window from Explorer is tested on Windows 11 with
+  Bitwig and works. Drumany now always answers the drag with an effect the source allows, and
+  if the window can't take drags the usual way, it still takes the drop (without the frame
+  while dragging).
+- Windows: a log for when a drop does nothing: create an empty file `drumany-drop.log` in
+  `%TEMP%` and Drumany writes what it sees to it (see Tips & troubleshooting in the manual).
+- Test builds: GitHub Actions builds a Windows zip to try out (no release) from branches named
+  `test/...`.
+
 ## 0.5.0 – 2026-12-13
 
 New features.

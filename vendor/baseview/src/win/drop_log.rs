@@ -1,6 +1,8 @@
 //! Drumany: a small log of how dropping files on the window is set up and what arrives, in
 //! `%TEMP%\drumany-drop.log`, to find out why a drop does nothing on someone's machine.
-//! Appends; each window opened starts with a line naming the process and thread.
+//! Only written if that file already exists: create an empty one to turn the log on, delete it
+//! to turn it off. Appends; each window opened starts with a line naming the build, process and
+//! thread.
 
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -9,11 +11,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use winapi::shared::ntdef::HRESULT;
 use winapi::um::processthreadsapi::{GetCurrentProcessId, GetCurrentThreadId};
 
-/// Appends one line (with the time in seconds since 1970) to the log. Errors are ignored: the log
-/// must never stop the plugin.
+/// Appends one line (with the time in seconds since 1970) to the log, if the file exists. Errors
+/// are ignored: the log must never stop the plugin.
 pub(super) fn log(line: &str) {
     let path = std::env::temp_dir().join("drumany-drop.log");
-    let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) else {
+    let Ok(mut file) = OpenOptions::new().append(true).open(path) else {
         return;
     };
     let seconds = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);

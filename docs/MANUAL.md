@@ -56,8 +56,9 @@ stops.
 Download the zip for your system from the
 [Releases page](https://github.com/Zebaztian2525/drumany/releases) and unpack it.
 
-> Linux: tested with Bitwig Studio 6.1. Windows and macOS: beta – built automatically but not
-> yet tested on real machines. Feedback is very welcome via
+> Linux: tested with Bitwig Studio 6.1. Windows: dragging a `.mid` file onto the window is
+> tested on Windows 11 with Bitwig; the rest is beta. macOS: beta – built automatically but not
+> yet tested on a real machine. Feedback is very welcome via
 > [GitHub Issues](https://github.com/Zebaztian2525/drumany/issues).
 
 Drumany is a CLAP plugin: one file (on macOS, a bundle that looks like a file) called `Drumany.clap`. Copy it
@@ -680,6 +681,12 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
   **Undo** right away, or import into a new Drumany.
 - **Pattern clicks don't switch the pattern.** Auto-Advance or MIDI control is on: they decide
   what plays, and a click only shows the pattern.
+- **Windows: a dropped `.mid` file does nothing.** Drag it from Explorer on the same computer.
+  In a virtual machine, a file dragged in from the host often never arrives (the virtual
+  machine's drag and drop doesn't hand it over): copy it into the virtual machine first. To see
+  what happens, create an empty file `drumany-drop.log` in `%TEMP%` (type `%TEMP%` in
+  Explorer's address bar), try again and look in the file; delete it to stop the log. Please
+  attach it to a [GitHub issue](https://github.com/Zebaztian2525/drumany/issues).
 
 ---
 

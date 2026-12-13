@@ -119,12 +119,13 @@ of the target code above, and in baseview's own style so it could be offered ups
 
 ### 3. Dropping files on the window (Windows): log and fallback, Drumany's own
 
-Why: on Windows 11 (Bitwig, in VirtualBox) a dropped `.mid` did nothing. baseview called
+Why: on Windows 11 (Bitwig, in VirtualBox) a dropped `.mid` did nothing at first. baseview called
 `OleInitialize` and `RegisterDragDrop` without looking at the results, so if they failed nothing
 said so. OLE drag and drop needs a single-threaded apartment; if the host has already made the
 thread multithreaded, both fail.
 
-- New, `src/win/drop_log.rs`: appends lines to `%TEMP%\drumany-drop.log`: the build (the commit, for a
+- New, `src/win/drop_log.rs`: appends lines to `%TEMP%\drumany-drop.log`, only if that file
+  already exists (an empty one turns the log on): the build (the commit, for a
   GitHub Actions build), process and thread when a window opens, the COM apartment before `OleInitialize`, the results of `OleInitialize`
   and `RegisterDragDrop` (as hex, with the name of the expected ones), and each `DragEnter`, the
   first `DragOver` after it, `DragLeave`, `Drop` and `WM_DROPFILES` with the files and the
