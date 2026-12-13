@@ -45,6 +45,10 @@ yet tested on real machines. Feedback is very welcome via
 To hear about new versions, use GitHub's **Watch** button at the top of this page: **Watch →
 Custom → Releases** (you need a GitHub account).
 
+## Why CLAP only?
+
+Drumany is made for Bitwig Studio, and CLAP is the open plugin standard that Bitwig helped create. CLAP lets Drumany work hand in hand with Bitwig's modulators and runs natively on Linux. Supporting CLAP is also a small way of supporting the companies and open standards that take Linux seriously as a platform for music.
+
 ## Installation in short
 
 1. Copy `Drumany.clap` to your CLAP folder:
