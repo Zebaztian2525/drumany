@@ -2,6 +2,18 @@
 
 All notable changes to Drumany are listed here.
 
+## 0.2.0
+
+New features. Includes the fixes of 0.1.1.
+
+- Step colours per drum family: lit steps take their row's family colour, as the colour strip
+  (kick, snare, hi-hat, tom, cymbal, percussion, other), in muted tones. (#1)
+- MIDI channel per row: a "Ch" box (1–16, default 1) after Note, Acc and L. Each row plays on its
+  own channel, in every pattern; saved with the project (older projects: channel 1 everywhere),
+  part of Undo and Redo, and kept when Match by name moves the row. (#4)
+- MIDI export with the rows' notes writes each row's channel (it was channel 10 for every row);
+  General MIDI export stays on channel 10. Importing a Drumany export brings the channels back.
+
 ## 0.1.1
 
 Bug fixes.

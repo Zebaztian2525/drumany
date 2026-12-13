@@ -35,6 +35,8 @@ pub struct Rows {
     pub notes: [u8; NUM_ROWS],
     pub names: [String; NUM_ROWS],
     pub accent_notes: [Option<u8>; NUM_ROWS],
+    /// MIDI channels, 0–15. A row keeps its channel when it moves; new and blank rows get 1.
+    pub channels: [u8; NUM_ROWS],
     pub mute: u16,
     pub solo: u16,
     pub slots: [SlotState; NUM_PATTERNS],
@@ -46,6 +48,7 @@ impl Rows {
             notes: pattern.notes(),
             names: pattern.names(),
             accent_notes: pattern.accent_notes(),
+            channels: pattern.channels(),
             mute: pattern.mute_mask(),
             solo: pattern.solo_mask(),
             slots: std::array::from_fn(|p| pattern.slot(p).snapshot()),
@@ -57,6 +60,7 @@ impl Rows {
     pub fn write_to(&self, pattern: &Pattern) {
         pattern.set_rows(&self.notes, &self.names);
         pattern.set_accent_notes(&self.accent_notes);
+        pattern.set_channels(&self.channels);
         pattern.set_masks(self.mute, self.solo);
         for (p, slot) in self.slots.iter().enumerate() {
             let mut hits = pattern.slot(p).snapshot();
@@ -362,6 +366,7 @@ fn build(before: &Rows, plans: &[Plan]) -> Rows {
         notes: std::array::from_fn(|row| plans[row].note),
         names: std::array::from_fn(|row| plans[row].name.clone()),
         accent_notes: std::array::from_fn(|row| plans[row].accent_note),
+        channels: std::array::from_fn(|row| plans[row].source.map_or(0, |s| before.channels[s])),
         mute: 0,
         solo: 0,
         slots: before.slots.clone(),
@@ -822,6 +827,32 @@ mod tests {
                 ]
             })
             .collect()
+    }
+
+    #[test]
+    fn a_row_keeps_its_channel_when_the_match_moves_it() {
+        let pattern = rows(&[("Snare", 50), ("Kick", 51), ("Shaker", 52)]);
+        pattern.slot(0).set_step(0, 0, true);
+        pattern.slot(0).set_step(1, 4, true);
+        pattern.slot(0).set_step(2, 2, true);
+        pattern.set_channel(0, 4);
+        pattern.set_channel(1, 1);
+        pattern.set_channel(2, 9);
+        let pads: Vec<Pad> = [(36, "Kick"), (38, "Snare"), (42, "HH Closed")]
+            .iter()
+            .map(|&(note, name)| Pad {
+                note,
+                name: name.into(),
+            })
+            .collect();
+        apply_match(&pattern, &pads);
+        // In note order: Kick, Snare, then the new hi-hat; the shaker (no pad) in red after them.
+        assert_eq!(
+            pattern.names()[..4],
+            ["Kick", "Snare", "HH Closed", "Shaker"]
+        );
+        assert_eq!(pattern.channels()[..4], [1, 4, 0, 9]);
+        assert!(pattern.channels()[4..].iter().all(|&c| c == 0));
     }
 
     #[test]

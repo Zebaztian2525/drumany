@@ -11,8 +11,8 @@
 //! - Muted (or not soloed) and blank rows are left out.
 //!
 //! The shown pattern is exported for as many whole bars as it takes to play it once; A–H for two
-//! bars each, A first. Timing is 4/4 at 120 BPM, 960 ticks per quarter note, everything on MIDI
-//! channel 10.
+//! bars each, A first. Timing is 4/4 at 120 BPM, 960 ticks per quarter note. With the rows' notes
+//! each row is on its own MIDI channel; in General MIDI everything is on channel 10, the drums.
 //!
 //! At Rate 1× with straight timing, importing the file again (Bitwig mode, all its bars) gives
 //! back the same steps, ratchets and velocities on the same rows; A–H come back with "Split across
@@ -32,8 +32,8 @@ const TICKS_PER_QUARTER: u16 = 960;
 const TICKS_PER_SIXTEENTH: f64 = TICKS_PER_QUARTER as f64 / 4.0;
 /// 120 BPM.
 const MICROSECONDS_PER_QUARTER: u32 = 500_000;
-/// MIDI channel 10 (counted from 0): drums.
-const CHANNEL: u8 = 9;
+/// MIDI channel 10 (counted from 0): General MIDI's drums.
+const GM_CHANNEL: u8 = 9;
 /// Note length as a fraction of the time to the next hit, as the plugin plays.
 const NOTE_LENGTH_FRACTION: f64 = 0.9;
 
@@ -95,6 +95,8 @@ pub struct Note {
     pub length: f64,
     pub note: u8,
     pub velocity: u8,
+    /// MIDI channel, 0–15.
+    pub channel: u8,
 }
 
 /// Pattern `p`'s Rate (its own or the parameter's) in steps per bar.
@@ -162,9 +164,9 @@ pub fn notes(pattern: &Pattern, settings: &Settings, options: Options) -> Vec<No
                 let Some(plan) = groove.plan(pattern, p, row, step as i64, index, row_index) else {
                     continue;
                 };
-                let note = match options.layout {
-                    Layout::Rows => plan.note,
-                    Layout::Gm => gm[row],
+                let (note, channel) = match options.layout {
+                    Layout::Rows => (plan.note, pattern.channel(row)),
+                    Layout::Gm => (gm[row], GM_CHANNEL),
                 };
                 let interval = gap / plan.hits as f64;
                 for hit in 0..plan.hits {
@@ -174,6 +176,7 @@ pub fn notes(pattern: &Pattern, settings: &Settings, options: Options) -> Vec<No
                         length: interval * NOTE_LENGTH_FRACTION,
                         note,
                         velocity: velocity.round().clamp(1.0, 127.0) as u8,
+                        channel,
                     });
                 }
             }
@@ -188,8 +191,8 @@ pub fn notes(pattern: &Pattern, settings: &Settings, options: Options) -> Vec<No
 pub fn write(pattern: &Pattern, settings: &Settings, options: Options) -> Vec<u8> {
     let ticks = |sixteenths: f64| (sixteenths * TICKS_PER_SIXTEENTH).round().max(0.0) as u64;
     let end = ticks((bars(pattern, settings, options.which) * STEPS_PER_BAR) as f64);
-    // (tick, note-offs first, message)
-    let mut timed: Vec<(u64, bool, MidiMessage)> = Vec::new();
+    // (tick, note-offs first, channel, message)
+    let mut timed: Vec<(u64, bool, u8, MidiMessage)> = Vec::new();
     for note in notes(pattern, settings, options) {
         let on = ticks(note.start);
         let off = ticks(note.start + note.length).max(on + 1);
@@ -197,6 +200,7 @@ pub fn write(pattern: &Pattern, settings: &Settings, options: Options) -> Vec<u8
         timed.push((
             on,
             true,
+            note.channel,
             MidiMessage::NoteOn {
                 key,
                 vel: u7::new(note.velocity),
@@ -205,13 +209,14 @@ pub fn write(pattern: &Pattern, settings: &Settings, options: Options) -> Vec<u8
         timed.push((
             off,
             false,
+            note.channel,
             MidiMessage::NoteOff {
                 key,
                 vel: u7::new(0),
             },
         ));
     }
-    timed.sort_by_key(|&(tick, is_on, _)| (tick, is_on));
+    timed.sort_by_key(|&(tick, is_on, _, _)| (tick, is_on));
 
     let texts = tag(pattern, options.layout).texts();
     let mut track = vec![meta(0, MetaMessage::TrackName(b"Drumany"))];
@@ -227,11 +232,11 @@ pub fn write(pattern: &Pattern, settings: &Settings, options: Options) -> Vec<u8
         meta(0, MetaMessage::TimeSignature(4, 2, 24, 8)),
     ]);
     let mut now = 0;
-    for (tick, _, message) in timed {
+    for (tick, _, channel, message) in timed {
         track.push(TrackEvent {
             delta: u28::new((tick - now) as u32),
             kind: TrackEventKind::Midi {
-                channel: u4::new(CHANNEL),
+                channel: u4::new(channel),
                 message,
             },
         });
@@ -272,6 +277,7 @@ fn tag(pattern: &Pattern, layout: Layout) -> Tag {
                         Layout::Rows => note,
                         Layout::Gm => gm[row],
                     },
+                    channel: pattern.channel(row),
                     name,
                 }
             })
@@ -539,10 +545,48 @@ mod tests {
         slot.set_ratchet(6, 15, 2);
     }
 
+    /// (note, channel 0–15) of every note-on in the file.
+    fn channels_in(bytes: &[u8]) -> Vec<(u8, u8)> {
+        let smf = Smf::parse(bytes).unwrap();
+        smf.tracks[0]
+            .iter()
+            .filter_map(|event| match event.kind {
+                TrackEventKind::Midi {
+                    channel,
+                    message: MidiMessage::NoteOn { key, .. },
+                } => Some((key.as_int(), channel.as_int())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rows_go_out_on_their_channels_and_general_midi_on_channel_10() {
+        let pattern = Pattern::default();
+        bitwig_kit(&pattern);
+        pattern.set_channel(0, 3);
+        pattern.set_channel(2, 9);
+        let rows = channels_in(&write(&pattern, &settings(), STRAIGHT));
+        let row_of = |note: u8| pattern.notes().iter().position(|&n| n == note).unwrap();
+        for (note, channel) in &rows {
+            let row = row_of(*note);
+            assert_eq!(*channel, pattern.channel(row), "note {note}");
+        }
+        assert!(rows.iter().any(|&(_, channel)| channel == 3));
+        let gm = Options {
+            layout: Layout::Gm,
+            ..STRAIGHT
+        };
+        let gm = channels_in(&write(&pattern, &settings(), gm));
+        assert!(!gm.is_empty() && gm.iter().all(|&(_, channel)| channel == 9));
+    }
+
     #[test]
     fn a_drumany_export_imports_back_with_its_own_rows() {
         let pattern = Pattern::default();
         bitwig_kit(&pattern);
+        pattern.set_channel(1, 4);
+        pattern.set_channel(15, 15);
         let file = midi_import::read(&write(&pattern, &settings(), STRAIGHT)).unwrap();
         assert!(file.tag.is_some());
         let imported = midi_import::build(&file, Mode::Auto, &[BarRange::default()]);
@@ -550,6 +594,7 @@ mod tests {
         assert_eq!(imported.notes, pattern.notes());
         assert_eq!(imported.names, pattern.names());
         assert_eq!(imported.accent_notes, Some(pattern.accent_notes()));
+        assert_eq!(imported.channels, Some(pattern.channels()));
         // The accented snare (on its accent note, 50) is back on the snare row.
         assert_same(&pattern, 0, &imported.patterns[0], 16);
         assert_eq!(imported.patterns[0].velocities[1][12], 127);
@@ -576,6 +621,7 @@ mod tests {
         // A label is only used with Auto: Bitwig and General MIDI do as they say.
         let as_gm = midi_import::build(&file, Mode::Gm, &[BarRange::default()]);
         assert_eq!(as_gm.accent_notes, None);
+        assert_eq!(as_gm.channels, None);
         assert_ne!(as_gm.names, pattern.names());
     }
 

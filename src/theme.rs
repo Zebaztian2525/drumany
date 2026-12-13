@@ -119,6 +119,26 @@ pub const FAMILY_PERC: Color32 = rgb(0x7e2677);
 /// Anything else: Bitwig's grey (an unlit S button).
 pub const FAMILY_OTHER: Color32 = rgb(0x5f5f5f);
 
+// Lit steps in each family's colour: the strip colours a little greyer and, for the dark ones,
+// lighter, so a lit step stands clear of the unlit greys (`STEP_OFF`, `STEP_OFF_ALT`) while the
+// row accent frame (`ROW_ACCENT`), the ratchet ticks and the playhead frame stay readable on
+// them. Snares keep the old lit-step orange ([`STEP_ON`]).
+
+/// Lit kick step: a dusty red.
+pub const STEP_KICK: Color32 = rgb(0xa23a4a);
+/// Lit snare, clap or rim step: [`STEP_ON`].
+pub const STEP_SNARE: Color32 = STEP_ON;
+/// Lit hi-hat step: a muted ochre.
+pub const STEP_HIHAT: Color32 = rgb(0x9e8236);
+/// Lit tom step: a muted green.
+pub const STEP_TOM: Color32 = rgb(0x3e8a60);
+/// Lit cymbal step: a muted steel blue.
+pub const STEP_CYMBAL: Color32 = rgb(0x377f9e);
+/// Lit percussion step: a muted plum, lighter than the strip's purple.
+pub const STEP_PERC: Color32 = rgb(0x8a4682);
+/// Lit step of any other row: a mid grey, clearly lighter than an unlit step.
+pub const STEP_OTHER: Color32 = rgb(0x7a7a7a);
+
 /// An instrument family, guessed from a row name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
@@ -141,6 +161,19 @@ impl Family {
             Family::Cymbal => FAMILY_CYMBAL,
             Family::Percussion => FAMILY_PERC,
             Family::Other => FAMILY_OTHER,
+        }
+    }
+
+    /// The colour of a lit step in a row of this family.
+    pub fn step_color(self) -> Color32 {
+        match self {
+            Family::Kick => STEP_KICK,
+            Family::Snare => STEP_SNARE,
+            Family::HiHat => STEP_HIHAT,
+            Family::Tom => STEP_TOM,
+            Family::Cymbal => STEP_CYMBAL,
+            Family::Percussion => STEP_PERC,
+            Family::Other => STEP_OTHER,
         }
     }
 

@@ -65,6 +65,8 @@ const LOOP_RESTART_SLACK: f64 = 1.0;
 struct SoundingNote {
     /// The note that was actually sent, so a note change mid-note still gets the right NoteOff.
     note: u8,
+    /// Its channel, likewise.
+    channel: u8,
     /// Samples from the start of the current block until the NoteOff.
     off_in: u64,
 }
@@ -411,7 +413,7 @@ impl Drumany {
             out(NoteEvent::NoteOff {
                 timing: timing + self.out_offset,
                 voice_id: None,
-                channel: 0,
+                channel: sounding.channel,
                 note: sounding.note,
                 velocity: 0.0,
             });
@@ -449,15 +451,17 @@ impl Drumany {
         offset: u64,
         length: u64,
     ) {
+        let channel = self.params.pattern.channel(row);
         out(NoteEvent::NoteOn {
             timing: offset as u32 + self.out_offset,
             voice_id: None,
-            channel: 0,
+            channel,
             note,
             velocity,
         });
         self.sounding[row] = Some(SoundingNote {
             note,
+            channel,
             off_in: offset + length,
         });
     }
@@ -2237,6 +2241,46 @@ mod engine_tests {
             start += len as i64;
         }
         result
+    }
+
+    #[test]
+    fn a_row_plays_on_its_channel_and_a_change_mid_note_ends_it_on_the_old_one() {
+        let mut plugin = setup();
+        let pattern = &plugin.params.pattern;
+        pattern.set_channel(0, 9);
+        // (sample, on?, channel)
+        let run = |plugin: &mut Drumany, from: i64, to: i64| {
+            let mut events = Vec::new();
+            let transport = BlockTransport {
+                playing: true,
+                pos_beats: Some(from as f64 / (STEP * 4) as f64),
+                tempo: Some(TEMPO),
+                loop_range: None,
+            };
+            plugin.run_block(transport, (to - from) as u64, &[], &mut |e| match e {
+                NoteEvent::NoteOn {
+                    channel, timing, ..
+                } => events.push((from + timing as i64, true, channel)),
+                NoteEvent::NoteOff {
+                    channel, timing, ..
+                } => events.push((from + timing as i64, false, channel)),
+                _ => {}
+            });
+            events
+        };
+        // Block 1 ends while step 0's note sounds; the channel changes before the next block.
+        let first = run(&mut plugin, 0, STEP / 2);
+        assert_eq!(first, [(0, true, 9)]);
+        plugin.params.pattern.set_channel(0, 2);
+        let second = run(&mut plugin, STEP / 2, STEP * 2 - STEP / 4);
+        let ons: Vec<u8> = second.iter().filter(|e| e.1).map(|e| e.2).collect();
+        let offs: Vec<u8> = second.iter().filter(|e| !e.1).map(|e| e.2).collect();
+        assert_eq!(
+            offs.first(),
+            Some(&9),
+            "the note from before ends on its channel"
+        );
+        assert_eq!(ons, [2]);
     }
 
     #[test]

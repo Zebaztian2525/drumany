@@ -144,6 +144,7 @@ pub struct Text {
     pub note_tooltip: &'static str,
     pub accent_note_tooltip: &'static str,
     pub row_length_tooltip: &'static str,
+    pub channel_tooltip: &'static str,
     pub blank_row_tooltip: &'static str,
     pub no_pad_tooltip: &'static str,
     pub language_tooltip: &'static str,
@@ -199,6 +200,7 @@ pub struct Text {
     pub undo_name: fn(&str) -> String,
     pub undo_note: fn(&str) -> String,
     pub undo_accent_note: fn(&str) -> String,
+    pub undo_channel: fn(&str) -> String,
     pub undo_row_length: fn(&str) -> String,
     pub undo_mute: fn(&str) -> String,
     pub undo_solo: fn(&str) -> String,
@@ -348,6 +350,8 @@ Right-click: ratchets 1–4.",
     note_tooltip: "The row's note. Scroll or drag to change, double-click to reset.",
     accent_note_tooltip: "Accent note: played instead of the row's note on accent steps. \
 – = none. Scroll or drag to change, double-click to remove.",
+    channel_tooltip: "MIDI channel of the row (all patterns), 1–16. Scroll or drag to change, \
+                      double-click for channel 1.",
     row_length_tooltip: "Row length. – = follows the pattern. Scroll to change, double-click to \
 reset, Shift+click on a step sets the end.",
     blank_row_tooltip: "Empty row: plays nothing. Double-click and give it a name to use it.",
@@ -417,6 +421,7 @@ note no pad uses; give it a note or a name that is in the kit.",
     undo_name: |row| format!("Name: {row}"),
     undo_note: |row| format!("Note: {row}"),
     undo_accent_note: |row| format!("Acc: {row}"),
+    undo_channel: |row| format!("Ch: {row}"),
     undo_row_length: |row| format!("L: {row}"),
     undo_mute: |row| format!("Mute: {row}"),
     undo_solo: |row| format!("Solo: {row}"),
@@ -576,6 +581,8 @@ accent.\nShift+klick: raden slutar här \
     note_tooltip: "Radens not. Mushjul eller dra ändrar, dubbelklick återställer.",
     accent_note_tooltip: "Accent-not: spelas i stället för radens not på accentsteg. – = ingen. \
 Mushjul eller dra ändrar, dubbelklick tar bort.",
+    channel_tooltip: "Radens MIDI-kanal (alla mönster), 1–16. Mushjul eller dra ändrar, \
+                      dubbelklick ger kanal 1.",
     row_length_tooltip: "Radlängd. – = följer mönstret. Mushjul ändrar, dubbelklick återställer, \
 Shift+klick på ett steg sätter slutet.",
     blank_row_tooltip: "Tom rad: spelar inget. Dubbelklicka och ge den ett namn för att använda \
@@ -649,6 +656,7 @@ kitet.",
     undo_name: |row| format!("Namn: {row}"),
     undo_note: |row| format!("Not: {row}"),
     undo_accent_note: |row| format!("Acc: {row}"),
+    undo_channel: |row| format!("Ch: {row}"),
     undo_row_length: |row| format!("L: {row}"),
     undo_mute: |row| format!("Tysta: {row}"),
     undo_solo: |row| format!("Solo: {row}"),

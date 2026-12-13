@@ -30,6 +30,8 @@ pub const MAX_BARS: u8 = 64;
 pub const MAX_NAME_CHARS: usize = 32;
 /// Stored for "no accent note".
 const NO_ACCENT_NOTE: u8 = 255;
+/// The highest MIDI channel, counted from 0 (channel 16).
+pub const MAX_CHANNEL: u8 = 15;
 
 /// Bitwig Drum Machine pads, starting at C1 (36).
 pub const DEFAULT_NOTES: [u8; NUM_ROWS] = [
@@ -345,6 +347,8 @@ pub struct Pattern {
     names: RwLock<[String; NUM_ROWS]>,
     /// Per row: the note played on accent steps, or [`NO_ACCENT_NOTE`].
     accent_notes: [AtomicU8; NUM_ROWS],
+    /// Per row: the MIDI channel its notes go out on, 0–15 (shown as 1–16).
+    channels: [AtomicU8; NUM_ROWS],
     /// Bit `n`: row `n` has no name, so it is a blank row and plays nothing. Kept in step with
     /// `names` (which the audio thread can't read).
     blank: AtomicU16,
@@ -437,6 +441,7 @@ impl Default for Pattern {
             blank: AtomicU16::new(0),
             ghost_rows: AtomicU16::new(FALLBACK_GHOST_ROWS),
             accent_notes: std::array::from_fn(|_| AtomicU8::new(NO_ACCENT_NOTE)),
+            channels: std::array::from_fn(|_| AtomicU8::new(0)),
             playing: AtomicU8::new(0),
             queued: AtomicI8::new(-1),
             auto_advance: AtomicBool::new(false),
@@ -565,6 +570,25 @@ impl Pattern {
     pub fn set_accent_notes(&self, notes: &[Option<u8>; NUM_ROWS]) {
         for (row, &note) in notes.iter().enumerate() {
             self.set_accent_note(row, note);
+        }
+    }
+
+    /// The MIDI channel `row` plays on, 0–15 (channel 1–16).
+    pub fn channel(&self, row: usize) -> u8 {
+        self.channels[row].load(Ordering::Relaxed)
+    }
+
+    pub fn set_channel(&self, row: usize, channel: u8) {
+        self.channels[row].store(channel.min(MAX_CHANNEL), Ordering::Relaxed);
+    }
+
+    pub fn channels(&self) -> [u8; NUM_ROWS] {
+        std::array::from_fn(|row| self.channel(row))
+    }
+
+    pub fn set_channels(&self, channels: &[u8; NUM_ROWS]) {
+        for (row, &channel) in channels.iter().enumerate() {
+            self.set_channel(row, channel);
         }
     }
 
@@ -730,6 +754,7 @@ impl Pattern {
             version: crate::state::STATE_VERSION,
             notes: self.notes(),
             accent_notes: self.accent_notes(),
+            channels: self.channels(),
             mute: self.mute.load(Ordering::Relaxed),
             solo: self.solo.load(Ordering::Relaxed),
             names: self.names(),
@@ -753,6 +778,7 @@ impl<'a> PersistentField<'a, PatternState> for Pattern {
         }
         self.set_rows(&new_value.notes, &new_value.names);
         self.set_accent_notes(&new_value.accent_notes);
+        self.set_channels(&new_value.channels);
         self.mute.store(new_value.mute, Ordering::Relaxed);
         self.solo.store(new_value.solo, Ordering::Relaxed);
         self.set_playing(new_value.playing as usize);

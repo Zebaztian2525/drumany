@@ -360,6 +360,8 @@ pub struct Imported {
     pub dropped: Vec<Dropped>,
     /// From a Drumany export's label: every row's accent note.
     pub accent_notes: Option<[Option<u8>; NUM_ROWS]>,
+    /// From a Drumany export's label: every row's MIDI channel (0–15).
+    pub channels: Option<[u8; NUM_ROWS]>,
 }
 
 impl Imported {
@@ -521,6 +523,7 @@ pub fn build(file: &MidiFile, mode: Mode, ranges: &[BarRange]) -> Imported {
     Imported {
         mode,
         accent_notes: tag.map(|tag| std::array::from_fn(|row| tag.rows[row].accent)),
+        channels: tag.map(|tag| std::array::from_fn(|row| tag.rows[row].channel)),
         ranges,
         notes: row_notes,
         names,

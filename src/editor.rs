@@ -15,7 +15,7 @@ use crate::import_panel::{self, ImportUi, TOOLBAR_HEIGHT};
 use crate::knob::{self, knob};
 use crate::pad_names::{self, PadsUi};
 use crate::pattern::{
-    note_name, Pattern, Slot, DEFAULT_NOTES, MAX_NAME_CHARS, NUM_ROWS, NUM_STEPS,
+    note_name, Pattern, Slot, DEFAULT_NOTES, MAX_CHANNEL, MAX_NAME_CHARS, NUM_ROWS, NUM_STEPS,
 };
 use crate::pattern_bar::{self, PatternBarUi};
 use crate::DrumanyParams;
@@ -93,6 +93,9 @@ const ACCENT_NOTE_WIDTH: f32 = 32.0;
 const ROW_LENGTH_WIDTH: f32 = 22.0;
 /// Pixels of vertical drag per step on the row length display.
 const ROW_LENGTH_DRAG_PIXELS: f32 = 8.0;
+/// The MIDI channel box ("Ch", 1–16) after L, and the drag per channel.
+const CHANNEL_WIDTH: f32 = 22.0;
+const CHANNEL_DRAG_PIXELS: f32 = 8.0;
 /// Pixels of vertical drag per semitone on the note display.
 const NOTE_DRAG_PIXELS: f32 = 8.0;
 /// Space between the note display and the grid.
@@ -489,6 +492,8 @@ fn draw_grid(
         + button_gap
         + ACCENT_NOTE_WIDTH * s
         + ROW_LENGTH_WIDTH * s
+        + button_gap
+        + CHANNEL_WIDTH * s
         + BUTTONS_TO_GRID * s;
     let groups = (NUM_STEPS / 4) as f32;
     let bars = (NUM_STEPS / STEPS_PER_BAR) as f32;
@@ -575,6 +580,10 @@ fn draw_grid(
                 t().accent_note_heading,
             ),
             (length_x + ROW_LENGTH_WIDTH * s / 2.0, "L"),
+            (
+                length_x + ROW_LENGTH_WIDTH * s + button_gap + CHANNEL_WIDTH * s / 2.0,
+                "Ch",
+            ),
         ] {
             ui.painter().text(
                 Pos2::new(x, center_y),
@@ -675,8 +684,15 @@ fn draw_grid(
             Vec2::new(ROW_LENGTH_WIDTH * s, button_size),
         );
         row_length_display(ui, length_rect, s, slot, row);
+        let channel_rect = Rect::from_min_size(
+            Pos2::new(length_rect.right() + button_gap, button_y),
+            Vec2::new(CHANNEL_WIDTH * s, button_size),
+        );
+        channel_display(ui, channel_rect, s, pattern, row);
         let row_length = slot.played_row_length(row, cap);
         let row_current = current(row_length);
+        // Lit steps in the row's family colour, as its strip.
+        let lit = Family::of(&pattern.name(row)).step_color();
 
         for step in 0..NUM_STEPS {
             let rect = step_rect(y, step);
@@ -692,7 +708,7 @@ fn draw_grid(
             }
             crate::help::tip(response, t().grid_tooltip);
             let on = slot.is_on(row, step);
-            let fill = if on { STEP_ON } else { base_fill(step) };
+            let fill = if on { lit } else { base_fill(step) };
             paint_step(ui, rect, step, fill, on, row_length, row_current);
             if slot.is_row_accent(row, step) {
                 // The row's own accent: a light frame in the accent colour.
@@ -1119,6 +1135,62 @@ fn row_length_display(ui: &egui::Ui, rect: Rect, s: f32, slot: &Slot, row: usize
         },
     );
     crate::help::tip(response, t().row_length_tooltip);
+}
+
+/// The row's MIDI channel, 1–16 (all patterns). Wheel or drag up/down changes it, double-click
+/// returns it to 1. Channel 1 is dimmed, like the other defaults. The audio thread reads it at the
+/// next hit; a sounding note gets its NoteOff on the channel it went out on.
+fn channel_display(ui: &egui::Ui, rect: Rect, s: f32, pattern: &Pattern, row: usize) {
+    let id = Id::new(("channel", row));
+    let response = ui.interact(rect, id, Sense::click_and_drag());
+    let channel = pattern.channel(row);
+    if response.double_clicked() {
+        pattern.set_channel(row, 0);
+    } else {
+        if response.drag_started() {
+            ui.memory_mut(|m| m.data.insert_temp(id, channel as f32));
+        }
+        if response.dragged() {
+            let position: f32 = ui.memory(|m| m.data.get_temp(id)).unwrap_or(channel as f32);
+            let position = (position - response.drag_delta().y / (CHANNEL_DRAG_PIXELS * s))
+                .clamp(0.0, MAX_CHANNEL as f32);
+            ui.memory_mut(|m| m.data.insert_temp(id, position));
+            pattern.set_channel(row, position.round() as u8);
+        }
+        if response.drag_stopped() {
+            ui.memory_mut(|m| m.data.remove::<f32>(id));
+        }
+        if response.hovered() && !response.dragged() {
+            let scroll = ui.input(|i| i.raw_scroll_delta.y);
+            if scroll > 0.0 {
+                pattern.set_channel(row, (channel + 1).min(MAX_CHANNEL));
+            } else if scroll < 0.0 {
+                pattern.set_channel(row, channel.saturating_sub(1));
+            }
+        }
+    }
+    let fill = if response.hovered() || response.dragged() {
+        BUTTON_HOVER
+    } else {
+        BUTTON_OFF
+    };
+    let channel = pattern.channel(row);
+    let painter = ui.painter();
+    painter.rect_filled(rect, corner_radius(s), fill);
+    let text = (channel + 1).to_string();
+    let drawn = painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        &text,
+        FontId::proportional(BUTTON_FONT_SIZE * s),
+        if channel == 0 {
+            crate::theme::DIM_TEXT
+        } else {
+            TEXT
+        },
+    );
+    crate::widgets::log_text(&text, rect, drawn, true);
+    crate::help::tip(response, t().channel_tooltip);
 }
 
 /// The row's MIDI note, e.g. "D#1". Wheel or drag up/down changes it (0–127), double click returns
@@ -2074,6 +2146,47 @@ mod tests {
         assert_eq!(params.pattern.midi_base_note(), 36);
         // A typed value is one step in the history too.
         assert_eq!(ui.history.undo_label(), Some("Rate A"));
+    }
+
+    #[test]
+    fn the_channel_box_scrolls_drags_and_resets_and_each_change_is_a_step() {
+        i18n::set_lang(Lang::En);
+        let (ctx, params, mut ui) = empty_editor();
+        let pattern = &params.pattern;
+        let none = egui::Modifiers::NONE;
+        let id = Id::new(("channel", 1));
+        let center = ctx.read_response(id).expect("Ch drawn").rect.center();
+        // The wheel: up one.
+        let wheel = vec![
+            egui::Event::PointerMoved(center),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: Vec2::new(0.0, 1.0),
+                modifiers: none,
+            },
+        ];
+        frame(&ctx, &params, &mut ui, wheel, none);
+        frame(&ctx, &params, &mut ui, vec![egui::Event::PointerGone], none);
+        assert_eq!(pattern.channel(1), 1);
+        assert_eq!(ui.history.undo_label(), Some("Ch: Snare"));
+        // Dragging far up: channel 16 at most, one step.
+        let steps = ui.history.len().0;
+        let up: Vec<Pos2> = (0..40)
+            .map(|i| center - Vec2::new(0.0, 8.0 * i as f32))
+            .collect();
+        drag(&ctx, &params, &mut ui, &up, none, 4);
+        assert_eq!(pattern.channel(1), MAX_CHANNEL);
+        assert_eq!(ui.history.len().0, steps + 1);
+        // Double-click: back to 1.
+        for _ in 0..30 {
+            frame(&ctx, &params, &mut ui, vec![], none);
+        }
+        click(&ctx, &params, &mut ui, id, none, none);
+        click(&ctx, &params, &mut ui, id, none, none);
+        assert_eq!(pattern.channel(1), 0);
+        // Undo goes back to 16.
+        ui.history.undo(pattern);
+        assert_eq!(pattern.channel(1), MAX_CHANNEL);
     }
 
     #[test]

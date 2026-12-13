@@ -33,6 +33,7 @@ pub struct Snapshot {
     notes: [u8; NUM_ROWS],
     names: [String; NUM_ROWS],
     accent_notes: [Option<u8>; NUM_ROWS],
+    channels: [u8; NUM_ROWS],
     mute: u16,
     solo: u16,
     slots: [SlotState; NUM_PATTERNS],
@@ -44,6 +45,7 @@ impl Snapshot {
             notes: pattern.notes(),
             names: pattern.names(),
             accent_notes: pattern.accent_notes(),
+            channels: pattern.channels(),
             mute: pattern.mute_mask(),
             solo: pattern.solo_mask(),
             slots: std::array::from_fn(|p| pattern.slot(p).snapshot()),
@@ -53,6 +55,7 @@ impl Snapshot {
     fn write_to(&self, pattern: &Pattern) {
         pattern.set_rows(&self.notes, &self.names);
         pattern.set_accent_notes(&self.accent_notes);
+        pattern.set_channels(&self.channels);
         pattern.set_masks(self.mute, self.solo);
         for (p, slot) in self.slots.iter().enumerate() {
             pattern.slot(p).set(slot);
@@ -230,7 +233,8 @@ fn describe(before: &Snapshot, after: &Snapshot) -> String {
     };
     let rows_same = before.notes == after.notes
         && before.names == after.names
-        && before.accent_notes == after.accent_notes;
+        && before.accent_notes == after.accent_notes
+        && before.channels == after.channels;
     let masks_same = before.mute == after.mute && before.solo == after.solo;
     let slots: Vec<usize> = (0..NUM_PATTERNS)
         .filter(|&p| before.slots[p] != after.slots[p])
@@ -258,10 +262,19 @@ fn describe(before: &Snapshot, after: &Snapshot) -> String {
         let accented: Vec<usize> = (0..NUM_ROWS)
             .filter(|&row| before.accent_notes[row] != after.accent_notes[row])
             .collect();
-        match (renamed.as_slice(), renoted.as_slice(), accented.as_slice()) {
-            ([row], [], []) => return (t.undo_name)(&name(*row)),
-            ([], [row], []) => return (t.undo_note)(&name(*row)),
-            ([], [], [row]) => return (t.undo_accent_note)(&name(*row)),
+        let rechanneled: Vec<usize> = (0..NUM_ROWS)
+            .filter(|&row| before.channels[row] != after.channels[row])
+            .collect();
+        match (
+            renamed.as_slice(),
+            renoted.as_slice(),
+            accented.as_slice(),
+            rechanneled.as_slice(),
+        ) {
+            ([row], [], [], []) => return (t.undo_name)(&name(*row)),
+            ([], [row], [], []) => return (t.undo_note)(&name(*row)),
+            ([], [], [row], []) => return (t.undo_accent_note)(&name(*row)),
+            ([], [], [], [row]) => return (t.undo_channel)(&name(*row)),
             _ => {}
         }
     }
@@ -484,6 +497,7 @@ mod tests {
             ("Name: Kick 2", Box::new(|p| p.set_name(0, "Kick 2"))),
             ("Note: Snare", Box::new(|p| p.set_note(1, 50))),
             ("Acc: Snare", Box::new(|p| p.set_accent_note(1, Some(51)))),
+            ("Ch: Snare", Box::new(|p| p.set_channel(1, 9))),
             ("L: HH Closed", Box::new(|p| p.slot(0).set_row_length(2, 7))),
             ("Rate C", Box::new(|p| p.slot(2).set_rate(Some(4)))),
             ("Length A", Box::new(|p| p.slot(0).set_length(12))),

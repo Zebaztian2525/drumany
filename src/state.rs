@@ -38,10 +38,12 @@ use serde_json::{Map, Value};
 /// - 12: Rate 1.5× added between 1× and 2×. A pattern's `rate` is 0 = follow, 1–6 = ¼, ½, 1,
 ///   1.5, 2, 3. Older 4 and 5 (2× and 3×) become 5 and 6; `Plugin::filter_state` moves the Rate
 ///   parameter the same way (see [`older_rate_parameter`]).
+/// - 13: per-row MIDI channel: `channels`, shared by all patterns like `notes`, 1–16. Older states
+///   get channel 1 everywhere.
 ///
 /// Bump this when fields are added or their meaning changes, and add the conversion to
 /// [`migrate`].
-pub const STATE_VERSION: u32 = 12;
+pub const STATE_VERSION: u32 = 13;
 
 /// Added to a pre-version-5 pattern by `Plugin::filter_state`: the Length parameter's value, which
 /// becomes pattern A's own length. (The pattern field can't see the parameters otherwise.)
@@ -162,6 +164,9 @@ pub struct PatternState {
     pub notes: [u8; NUM_ROWS],
     /// Per row: the note played on accent steps instead, or None. Shared by all patterns.
     pub accent_notes: [Option<u8>; NUM_ROWS],
+    /// Per row: the MIDI channel, 0–15 here, saved as 1–16. Shared by all patterns.
+    #[serde(serialize_with = "channels_from_one")]
+    pub channels: [u8; NUM_ROWS],
     /// Bit `n` = row `n`. Shared by all patterns.
     pub mute: u16,
     pub solo: u16,
@@ -197,6 +202,7 @@ impl Default for PatternState {
             version: STATE_VERSION,
             notes: DEFAULT_NOTES,
             accent_notes: [None; NUM_ROWS],
+            channels: [0; NUM_ROWS],
             mute: 0,
             solo: 0,
             names: default_names(),
@@ -239,6 +245,11 @@ impl PatternState {
         read_array(&map, "accent_notes", &mut state.accent_notes, |v| match v {
             Value::Null => Some(None),
             v => v.as_u64().filter(|&n| n <= 127).map(|n| Some(n as u8)),
+        });
+        read_array(&map, "channels", &mut state.channels, |v| {
+            v.as_u64()
+                .filter(|c| (1..=16).contains(c))
+                .map(|c| c as u8 - 1)
         });
         read(&map, "mute", &mut state.mute, |v| {
             v.as_u64().map(|v| v as u16)
@@ -459,7 +470,19 @@ fn migrate(mut map: Map<String, Value>, version: u32) -> Map<String, Value> {
             }
         }
     }
+    if version < 13 {
+        // Version 12 → 13: no MIDI channels. Every row plays on channel 1.
+        map.insert("channels".into(), serde_json::json!(vec![1u8; NUM_ROWS]));
+    }
     map
+}
+
+/// Channels as saved: 1–16.
+fn channels_from_one<S: Serializer>(
+    channels: &[u8; NUM_ROWS],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    channels.map(|c| c + 1).serialize(serializer)
 }
 
 /// For `Plugin::filter_state`: whether the saved pattern field (JSON) is from before 1.5× was
@@ -984,6 +1007,34 @@ mod tests {
         // B at 2× (5) and C at 1.5× (4), stored as index + 1.
         assert_eq!(rates, [0, 5, 4, 1, 0, 0, 0, 0]);
         assert_eq!(crate::rate::label(rates[2] as i32 - 1), "1.5×");
+    }
+
+    #[test]
+    fn version_13_fixture_loads_its_channels_and_older_states_are_on_channel_1() {
+        let (_, state) = load_like_plugin(include_str!("../tests/fixtures/state-version13.json"));
+        // Saved 1–16, kept 0–15.
+        assert_eq!(state.channels[..4], [0, 1, 9, 0]);
+        assert_eq!(state.channels[15], 15);
+        for old in [
+            include_str!("../tests/fixtures/state-version12.json"),
+            include_str!("../tests/fixtures/state-version4.json"),
+            include_str!("../tests/fixtures/state-version1-swing.json"),
+        ] {
+            assert_eq!(load_like_plugin(old).1.channels, [0; NUM_ROWS]);
+        }
+    }
+
+    #[test]
+    fn channels_are_saved_from_1_and_bad_ones_fall_back_to_1() {
+        let mut state = PatternState::default();
+        state.channels[3] = 9;
+        let json = serde_json::to_string(&state).unwrap();
+        assert!(json.contains("\"channels\":[1,1,1,10,1,"), "{json}");
+        let read: PatternState = serde_json::from_str(&json).unwrap();
+        assert_eq!(read.channels, state.channels);
+        let bad = json.replace("[1,1,1,10,1,", "[0,17,\"x\",10,1,");
+        let read: PatternState = serde_json::from_str(&bad).unwrap();
+        assert_eq!(read.channels[..4], [0, 0, 0, 9]);
     }
 
     #[test]

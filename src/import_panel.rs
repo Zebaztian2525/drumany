@@ -205,6 +205,7 @@ impl ImportUi {
                     note: 36 + row as u8,
                     accent: None,
                     file_note: 36 + row as u8,
+                    channel: 0,
                     name: crate::pattern::DEFAULT_NAMES[row].into(),
                 })
                 .collect(),
@@ -1087,6 +1088,9 @@ fn apply(params: &DrumanyParams, shown: usize, import: &mut ImportUi) {
     pattern.set_rows(&imported.notes, &imported.names);
     if let Some(accent_notes) = &imported.accent_notes {
         pattern.set_accent_notes(accent_notes);
+    }
+    if let Some(channels) = &imported.channels {
+        pattern.set_channels(channels);
     }
     for (p, slot) in targets.clone().zip(&imported.patterns) {
         pattern.slot(p).set_hits(slot);

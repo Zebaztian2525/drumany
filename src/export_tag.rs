@@ -1,16 +1,17 @@
 //! The "Drumany export" label in an exported MIDI file: text meta events at the start that say
-//! which version wrote it, which note layout it used, and every row's note, accent note, name and
-//! the note it has in the file. Importing such a file (with Auto) uses the label instead of
+//! which version wrote it, which note layout it used, and every row's note, accent note, MIDI
+//! channel, name and the note it has in the file. Importing such a file (with Auto) uses the label instead of
 //! guessing, so the rows come back exactly as they were.
 //!
 //! ```text
 //! Drumany 0.1.0
 //! Drumany layout: rows                      (or: gm)
-//! Drumany row 1: note 36 accent - file 36 name Kick
-//! Drumany row 5: note 42 accent 50 file 42 name Snare 2
+//! Drumany row 1: note 36 accent - file 36 channel 1 name Kick
+//! Drumany row 5: note 42 accent 50 file 42 channel 3 name Snare 2
 //! ```
 //!
-//! All 16 rows are written; a label that doesn't have all of them is ignored.
+//! All 16 rows are written; a label that doesn't have all of them is ignored. Labels from 0.1
+//! have no channel: every row is on channel 1.
 
 use crate::pattern::NUM_ROWS;
 
@@ -33,6 +34,8 @@ pub struct TagRow {
     pub accent: Option<u8>,
     /// The note this row plays in the file.
     pub file_note: u8,
+    /// The row's MIDI channel, 0–15 (written 1–16).
+    pub channel: u8,
     pub name: String,
 }
 
@@ -46,10 +49,11 @@ impl Tag {
         for (i, row) in self.rows.iter().enumerate() {
             let accent = row.accent.map_or("-".to_owned(), |note| note.to_string());
             texts.push(format!(
-                "{ROW}{}: note {} accent {accent} file {} name {}",
+                "{ROW}{}: note {} accent {accent} file {} channel {} name {}",
                 i + 1,
                 row.note,
                 row.file_note,
+                row.channel + 1,
                 row.name
             ));
         }
@@ -83,7 +87,8 @@ impl Tag {
     }
 }
 
-/// "3: note 38 accent - file 42 name HH Closed" → (3, row).
+/// "3: note 38 accent - file 42 channel 2 name HH Closed" → (3, row). Without "channel N" (0.1):
+/// channel 1.
 fn parse_row(text: &str) -> Option<(usize, TagRow)> {
     let (number, rest) = text.split_once(": ")?;
     let (fields, name) = match rest.split_once(" name ") {
@@ -92,19 +97,29 @@ fn parse_row(text: &str) -> Option<(usize, TagRow)> {
         None => (rest.strip_suffix(" name")?, ""),
     };
     let words: Vec<&str> = fields.split_whitespace().collect();
-    let ["note", note, "accent", accent, "file", file] = words.as_slice() else {
-        return None;
+    let (note, accent, file, channel) = match words.as_slice() {
+        ["note", note, "accent", accent, "file", file] => (*note, *accent, *file, "1"),
+        ["note", note, "accent", accent, "file", file, "channel", channel] => {
+            (*note, *accent, *file, *channel)
+        }
+        _ => return None,
     };
+    let channel = channel
+        .parse::<u8>()
+        .ok()
+        .filter(|c| (1..=16).contains(c))?
+        - 1;
     let note_of = |text: &str| text.parse::<u8>().ok().filter(|&n| n < 128);
     Some((
         number.trim().parse().ok()?,
         TagRow {
             note: note_of(note)?,
-            accent: match *accent {
+            accent: match accent {
                 "-" => None,
                 accent => Some(note_of(accent)?),
             },
             file_note: note_of(file)?,
+            channel,
             name: name.to_owned(),
         },
     ))
@@ -123,6 +138,7 @@ mod tests {
                     note: 36 + i,
                     accent: (i == 4).then_some(50),
                     file_note: 36 + i,
+                    channel: if i == 4 { 2 } else { 0 },
                     name: match i {
                         0 => "Kick".into(),
                         4 => "Snare 2 – åäö name with name in it".into(),
@@ -141,8 +157,9 @@ mod tests {
         assert_eq!(texts[1], "Drumany layout: rows");
         assert_eq!(
             texts[2],
-            "Drumany row 1: note 36 accent - file 36 name Kick"
+            "Drumany row 1: note 36 accent - file 36 channel 1 name Kick"
         );
+        assert!(texts[6].contains(" channel 3 name Snare 2"), "{}", texts[6]);
         assert_eq!(Tag::parse(&texts), Some(tag()));
         let gm = Tag { gm: true, ..tag() };
         assert_eq!(Tag::parse(&gm.texts()), Some(gm));
@@ -150,6 +167,22 @@ mod tests {
         let mut more = vec!["Made with love".to_owned()];
         more.extend(texts.iter().cloned());
         assert_eq!(Tag::parse(&more), Some(tag()));
+    }
+
+    #[test]
+    fn a_label_from_0_1_has_no_channels_so_every_row_is_on_channel_1() {
+        let old: Vec<String> = tag()
+            .texts()
+            .iter()
+            .map(|text| {
+                text.replace(" channel 1 name", " name")
+                    .replace(" channel 3 name", " name")
+            })
+            .collect();
+        assert_eq!(old[2], "Drumany row 1: note 36 accent - file 36 name Kick");
+        let read = Tag::parse(&old).unwrap();
+        assert!(read.rows.iter().all(|row| row.channel == 0));
+        assert_eq!(read.rows[4].name, tag().rows[4].name);
     }
 
     #[test]
@@ -161,6 +194,8 @@ mod tests {
         broken[3] = "Drumany row 2: note 300 accent - file 37 name Snare".into();
         assert_eq!(Tag::parse(&broken), None);
         broken[3] = "Drumany row 17: note 30 accent - file 37 name Snare".into();
+        assert_eq!(Tag::parse(&broken), None);
+        broken[3] = "Drumany row 2: note 30 accent - file 37 channel 17 name Snare".into();
         assert_eq!(Tag::parse(&broken), None);
         assert_eq!(Tag::parse(&[]), None);
     }

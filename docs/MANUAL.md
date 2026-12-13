@@ -191,7 +191,7 @@ The grid is where the beat lives.
   status line appears to the right of the title; hover over it for the details.
 - **Accent**, the top lane: an accented step makes *every* row that plays on it louder.
 - **The rows**: up to 16 sounds. Each row has:
-  - a **colour strip**, chosen from the name (kick, snare, hi-hat, tom, cymbal, percussion), so you can find your way at a glance;
+  - a **colour strip**, chosen from the name (kick, snare, hi-hat, tom, cymbal, percussion), so you can find your way at a glance. The row's lit steps have the same family colour, in a muted tone;
   - its **name**. Double-click to rename it. A name is shown in **red** when your kit has no pad for it; a row shown as "–" is empty and plays nothing;
   - **M** (mute) and **S** (solo). They apply to the row in all patterns. When any row is soloed, only soloed rows play;
   - **V** opens the row's velocity lane;
@@ -199,6 +199,7 @@ The grid is where the beat lives.
   - **Acc**: the row's accent note, or "–" for none (see [Accent notes](#accent-notes));
   - **L**: the row's own length, or "–" when it follows the pattern (see
     [Polymeter](#polymeter-rows-of-their-own-length));
+  - **Ch**: the MIDI channel the row plays on, 1–16 (see [MIDI channels](#midi-channels));
   - its 32 steps. Steps past the pattern's (or row's) length are dimmed.
 
 While the transport runs, a discreet playhead marks the current step: an empty step gets a little lighter, a lit step gets a thin grey frame. Rows with their own length have their own playhead.
@@ -217,13 +218,13 @@ Nine knobs that shape how the pattern is played. They are ordinary Bitwig parame
 changed in the window, one step at a time, up to 100 steps:
 
 - steps, accents (in a row and in the Accent lane), ratchets and velocities;
-- row names, **Note**, **Acc** and **L**, and **M** / **S**;
+- row names, **Note**, **Acc**, **L** and **Ch**, and **M** / **S**;
 - each pattern's Length, Rate, Bars and In chain;
 - **Paste** and **Clear**;
 - a MIDI import (with **Split across patterns** and **Match to kit**: one step);
 - **Get pad names** and **Match by name**.
 
-A whole drag (drawing or erasing steps, a velocity lane, dragging a Note, Acc or L box) is one
+A whole drag (drawing or erasing steps, a velocity lane, dragging a Note, Acc, L or Ch box) is one
 step, and so are mouse-wheel turns on one box close together. Hover over a button to see what it
 will undo or redo ("Undo: Import Groove 09.mid"); a dimmed button has nothing to do. Changing
 something after an Undo clears what Redo could bring back.
@@ -286,6 +287,16 @@ Why? Soft hi-hats between loud ones, or a snare roll that builds, without changi
   default (row 1 = C1, row 2 = C#1, and so on).
 - **Name**: double-click, type, then press **Enter** to keep it or **Escape** to cancel.
 - **An empty row** ("–") plays nothing. Double-click and give it a name to use it.
+
+### MIDI channels
+
+Each row plays on its own MIDI channel, 1 by default (dimmed). Scroll or drag up/down on the
+**Ch** box to change it; double-click it for channel 1. Like the note, the channel belongs to the
+row in all patterns, and it stays with the row when Match by name moves it.
+
+Why? Drum plugins or hardware that take one sound per channel, or sending some rows to another
+instrument: in Bitwig, a Note Receiver on another track can listen to Drumany's track and only
+take one channel.
 
 ### Polymeter: rows of their own length
 
@@ -443,13 +454,14 @@ The file is what Drumany plays, straight from the grid: Velocity Accent on accen
 the step's own velocity), ratchets as separate short notes, rows of their own length written out
 in full, each pattern's Rate and the Length knob. Humanize, Drift and Chaos are not included, and
 muted rows (or rows that aren't soloed) are left out. The shown pattern is exported for as many
-whole bars as it takes to play once. The file is 4/4 at 120 BPM on MIDI channel 10; programs
-that import it at another tempo keep the same bars.
+whole bars as it takes to play once. The file is 4/4 at 120 BPM; programs that import it at
+another tempo keep the same bars. With the rows' notes every row is on its own MIDI channel (**Ch**);
+in General MIDI everything is on channel 10, General MIDI's drum channel.
 
 The file also says it is a Drumany export: which version wrote it, which notes it uses, and
-every row's note, accent note and name (in text events, which other programs ignore). So it can
-be imported again: at Rate 1× with Swing straight, **Import** with **Auto** gives back the same
-rows (names, notes and accent notes) and the same steps, ratchets and velocities, whether the
+every row's note, accent note, channel and name (in text events, which other programs ignore). So
+it can be imported again: at Rate 1× with Swing straight, **Import** with **Auto** gives back the
+same rows (names, notes, accent notes and channels) and the same steps, ratchets and velocities, whether the
 file uses the rows' notes or General MIDI. The pattern comes back in whole bars, with rows of their
 own length written out; a row accent comes back as the loud velocity it played. Import an A–H
 file with **Split across patterns** and 2 bars from bar 1.
@@ -609,6 +621,8 @@ trick works with ½× for a half-time breakdown.
 | Acc box | Double-click | No accent note |
 | L box | Scroll / drag | Set the row length |
 | L box | Double-click | Follow the pattern's length ("–") |
+| Ch box | Scroll / drag | Set the row's MIDI channel (1–16) |
+| Ch box | Double-click | Channel 1 |
 | A–H | Click | Show the pattern (and queue it, without Auto-Advance or MIDI control) |
 | Length / Rate / Bars / Start note | − / +, scroll, or drag up/down on the value (Shift: slower) | Change the value |
 | Length / Rate / Bars / Start note | Double-click the value | Type a value (Enter keeps it, Esc cancels) |
