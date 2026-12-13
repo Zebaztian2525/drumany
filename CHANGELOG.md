@@ -2,18 +2,18 @@
 
 All notable changes to Drumany are listed here.
 
-## 0.4.0 (unreleased)
+## 0.4.0 – 2026-12-13
 
-New features.
+New features. **Dragging out is Linux only for now**: on Windows and macOS this version works as
+0.3.0 (the pattern buttons are only buttons, and there is no grip); use **Export** there.
 
-- Linux: drag a pattern out of Drumany onto Bitwig's timeline or a launcher slot for a MIDI
-  clip of it: a pattern button A–H for that pattern, or the grip **A–H** at the top left of the
-  PATTERN panel for all eight in one clip, two bars each. A plain click on A–H still only shows
-  the pattern; the drag starts when the mouse has moved a little with the button down. The clip
-  is what Export writes with the rows' notes and swing baked in (each row on its channel,
-  Humanize, Drift and Chaos left out), from a temporary file Drumany cleans up itself. Windows
-  and macOS come later. This needed dragging out in baseview, which Drumany adds to its copy
-  (see `vendor/README.md`). (#2)
+- Linux only: drag a pattern out of Drumany onto Bitwig's timeline or a launcher slot for a
+  MIDI clip of it: a pattern button A–H for that pattern, or the grip **A–H** at the top left of
+  the PATTERN panel for all eight in one clip, two bars each. A plain click on A–H still only
+  shows the pattern; the drag starts when the mouse has moved a little with the button down. The
+  clip is what Export writes with the rows' notes and swing baked in (each row on its channel,
+  Humanize, Drift and Chaos left out), from a temporary file Drumany cleans up itself. This
+  needed dragging out in baseview, which Drumany adds to its copy (see `vendor/README.md`). (#2)
 
 ## 0.3.0 – 2026-12-13
 
