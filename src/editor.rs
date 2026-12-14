@@ -181,11 +181,13 @@ pub(crate) struct EditorUi {
     preview_flash: Option<(usize, f64)>,
     /// A straight line being drawn in the velocity lane (Ctrl/⌘ + drag).
     velocity_line: Option<VelocityLine>,
+    /// A plain drag drawing freely in the velocity lane: where the pointer was last frame.
+    velocity_free: Option<Pos2>,
 }
 
 /// A straight line in the open velocity lane, from where the Ctrl/⌘ + drag started to the
 /// pointer. On release every step along it gets the velocity on the line.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct VelocityLine {
     start: Pos2,
     end: Pos2,
@@ -234,6 +236,7 @@ pub fn create(
             history: History::default(),
             preview_flash: None,
             velocity_line: None,
+            velocity_free: None,
         },
         |ctx, _| {
             // The language every Drumany uses, from the config file.
@@ -1043,23 +1046,17 @@ fn draw_grid(
                 Pos2::new(step_x(NUM_STEPS - 1) + cell_w, y + velocity_lane_h),
             );
             let centers: [f32; NUM_STEPS] = std::array::from_fn(|step| step_x(step) + cell_w / 2.0);
-            let line = follow_velocity_line(ui, lane, &centers, slot, row, editor_ui);
+            let drawing = follow_velocity_drag(ui, lane, &centers, slot, row, editor_ui);
+            let line = match drawing {
+                LaneDrag::Line(line) => Some(line),
+                _ => None,
+            };
             for step in 0..NUM_STEPS {
                 let column = Rect::from_min_size(
                     Pos2::new(step_x(step), y),
                     Vec2::new(cell_w, velocity_lane_h),
                 );
-                velocity_bar(
-                    ui,
-                    column,
-                    s,
-                    slot,
-                    row,
-                    step,
-                    normal,
-                    row_length,
-                    line.is_none(),
-                );
+                velocity_bar(ui, column, s, slot, row, step, normal, row_length, drawing);
             }
             if let Some(line) = line {
                 paint_velocity_line(ui, s, lane, line);
@@ -1280,17 +1277,30 @@ fn velocity_line_steps(
         .collect()
 }
 
-/// Ctrl/⌘ + drag in the velocity lane `lane` of `row`: starts, follows and (on release) applies
-/// a straight line. Returns the line while it's being drawn (the bars then don't take the drag).
-/// One Undo step, as a drag is.
-fn follow_velocity_line(
+/// What a drag in the velocity lane is doing, for drawing it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LaneDrag {
+    None,
+    /// A plain drag drawing freely, now at this step.
+    Free(usize),
+    /// Ctrl/⌘ + drag: a straight line, set on release.
+    Line(VelocityLine),
+}
+
+/// Drags in the velocity lane `lane` of `row`, started by a press in it:
+/// - plain: draws freely. Every bar the pointer passes gets the pointer's height; between two
+///   frames the pointer's path is followed as a straight line, so a fast drag skips no bar.
+/// - Ctrl/⌘: a straight line from the press to the pointer, applied on release.
+///
+/// Either is one Undo step, as a drag is.
+fn follow_velocity_drag(
     ui: &egui::Ui,
     lane: Rect,
     centers: &[f32; NUM_STEPS],
     slot: &Slot,
     row: usize,
     editor_ui: &mut EditorUi,
-) -> Option<VelocityLine> {
+) -> LaneDrag {
     let (pressed, down, origin, latest) = ui.input(|i| {
         (
             i.pointer.primary_pressed(),
@@ -1299,27 +1309,52 @@ fn follow_velocity_line(
             i.pointer.latest_pos(),
         )
     });
-    if pressed && editor_ui.press_modifiers.command {
+    let set_along = |from: Pos2, to: Pos2| {
+        for (step, velocity) in velocity_line_steps(lane, centers, from, to) {
+            slot.set_step_velocity(row, step, velocity);
+        }
+    };
+    if pressed {
         if let Some(origin) = origin.filter(|o| lane.contains(*o)) {
-            editor_ui.velocity_line = Some(VelocityLine {
-                start: origin,
-                end: origin,
-            });
+            if editor_ui.press_modifiers.command {
+                editor_ui.velocity_line = Some(VelocityLine {
+                    start: origin,
+                    end: origin,
+                });
+            } else {
+                set_along(origin, origin);
+                editor_ui.velocity_free = Some(origin);
+            }
         }
     }
-    let mut line = editor_ui.velocity_line?;
+
+    if let Some(last) = editor_ui.velocity_free {
+        let now = latest.unwrap_or(last);
+        if now != last {
+            set_along(last, now);
+        }
+        if down {
+            editor_ui.velocity_free = Some(now);
+            let (step, _) = velocity_line_steps(lane, centers, now, now)[0];
+            return LaneDrag::Free(step);
+        }
+        editor_ui.velocity_free = None;
+        return LaneDrag::None;
+    }
+
+    let Some(mut line) = editor_ui.velocity_line else {
+        return LaneDrag::None;
+    };
     if let Some(pointer) = latest {
         line.end = pointer;
     }
     if down {
         editor_ui.velocity_line = Some(line);
-        return Some(line);
+        return LaneDrag::Line(line);
     }
     editor_ui.velocity_line = None;
-    for (step, velocity) in velocity_line_steps(lane, centers, line.start, line.end) {
-        slot.set_step_velocity(row, step, velocity);
-    }
-    None
+    set_along(line.start, line.end);
+    LaneDrag::None
 }
 
 /// The line being drawn, and the velocity at its end.
@@ -1352,9 +1387,10 @@ fn paint_velocity_line(ui: &egui::Ui, s: f32, lane: Rect, line: VelocityLine) {
     );
 }
 
-/// One step's velocity bar. Drag (or click) sets the value from the pointer height, double click
-/// returns it to "follow Velocity Normal" (0), shown faded at the Velocity Normal height. Not
-/// `editable` while a straight line is drawn over the lane.
+/// One step's velocity bar, faded at the Velocity Normal height while it follows Velocity Normal
+/// (0). Double click returns it to that. Clicks and drags that set it are the lane's (see
+/// [`follow_velocity_drag`]); `drawing` says what the lane's drag does, so the bar under a free
+/// drag shows its value and a straight line leaves double clicks alone.
 #[allow(clippy::too_many_arguments)]
 fn velocity_bar(
     ui: &egui::Ui,
@@ -1365,20 +1401,16 @@ fn velocity_bar(
     step: usize,
     normal: u8,
     length: usize,
-    editable: bool,
+    drawing: LaneDrag,
 ) {
     let response = ui.interact(
         column,
         Id::new(("velocity", row, step)),
         Sense::click_and_drag(),
     );
-    let editing = editable && response.is_pointer_button_down_on();
-    if editable && response.double_clicked() {
+    let editing = drawing == LaneDrag::Free(step);
+    if !matches!(drawing, LaneDrag::Line(_)) && response.double_clicked() {
         slot.set_step_velocity(row, step, 0);
-    } else if editing {
-        if let Some(pointer) = response.interact_pointer_pos() {
-            slot.set_step_velocity(row, step, velocity_at(column, pointer.y));
-        }
     }
 
     let velocity = slot.step_velocity(row, step);
@@ -2136,6 +2168,7 @@ mod tests {
                 history: History::default(),
                 preview_flash: None,
                 velocity_line: None,
+                velocity_free: None,
             };
             crate::preview::render(width, height, visuals(), fonts(), &dir.join(file), |ui| {
                 draw_editor(ui, &params, &setter, Some(4), &mut editor_ui)
@@ -2165,6 +2198,7 @@ mod tests {
                 history: History::default(),
                 preview_flash: None,
                 velocity_line: None,
+                velocity_free: None,
             };
             crate::preview::render(min_w, min_h, visuals(), fonts(), &dir.join(file), |ui| {
                 draw_editor(ui, &params, &setter, Some(4), &mut editor_ui)
@@ -2209,6 +2243,7 @@ mod tests {
                 history: History::default(),
                 preview_flash: None,
                 velocity_line: None,
+                velocity_free: None,
             };
             crate::preview::render_hovering(
                 min_w,
@@ -2287,6 +2322,7 @@ mod tests {
             history: History::default(),
             preview_flash: None,
             velocity_line: None,
+            velocity_free: None,
         };
         // Names of 32 characters, too wide: they end in "…" (after the match above).
         params
@@ -2640,6 +2676,7 @@ mod tests {
                 history: History::default(),
                 preview_flash: None,
                 velocity_line: None,
+                velocity_free: None,
             };
             crate::preview::render(WIDTH, HEIGHT, visuals(), fonts(), &dir.join(file), |ui| {
                 draw_editor(ui, &params, &setter, Some(4), &mut editor_ui)
@@ -3258,6 +3295,7 @@ mod tests {
             history: History::default(),
             preview_flash: None,
             velocity_line: None,
+            velocity_free: None,
         };
         frame(&ctx, &params, &mut editor_ui, vec![], egui::Modifiers::NONE);
         let slot = params.pattern.slot(0);
@@ -3310,6 +3348,7 @@ mod tests {
             history: History::default(),
             preview_flash: None,
             velocity_line: None,
+            velocity_free: None,
         };
         frame(&ctx, &params, &mut editor_ui, vec![], egui::Modifiers::NONE);
         (ctx, params, editor_ui)
@@ -3616,19 +3655,78 @@ mod tests {
         assert_eq!(ui.history.undo_label(), Some("Velocity A"));
         ui.history.undo(&params.pattern);
         assert!((0..NUM_STEPS).all(|step| slot.step_velocity(2, step) == 0));
+    }
 
-        // A plain drag works as before: the bar it starts on follows the pointer.
+    #[test]
+    fn a_plain_drag_in_the_velocity_lane_draws_freely_and_skips_no_bar_as_one_undo_step() {
+        i18n::set_lang(Lang::En);
+        let (ctx, params, mut ui) = empty_editor();
+        let slot = params.pattern.slot(0);
+        let none = egui::Modifiers::NONE;
+        click(&ctx, &params, &mut ui, Id::new(("vel", 2)), none, none);
+        frame(&ctx, &params, &mut ui, vec![], none);
+        let at = |step: usize, velocity: f32| {
+            let rect = ctx
+                .read_response(Id::new(("velocity", 2, step)))
+                .expect("velocity bar drawn")
+                .rect;
+            Pos2::new(
+                rect.center().x,
+                rect.bottom() - rect.height() * velocity / 127.0,
+            )
+        };
+        let near = |step: usize, velocity: u8| {
+            let got = slot.step_velocity(2, step);
+            assert!(
+                got.abs_diff(velocity) <= 1,
+                "step {step}: {got}, not {velocity}"
+            );
+        };
+        // Bar by bar: each gets the pointer's height, and the first keeps its own.
+        drag(
+            &ctx,
+            &params,
+            &mut ui,
+            &[at(20, 50.0), at(21, 90.0), at(22, 30.0)],
+            none,
+            1,
+        );
+        near(20, 50);
+        near(21, 90);
+        near(22, 30);
+        assert_eq!(ui.history.undo_label(), Some("Velocity A"));
+        ui.history.undo(&params.pattern);
+        assert!(
+            (0..NUM_STEPS).all(|step| slot.step_velocity(2, step) == 0),
+            "one step"
+        );
+
+        // A fast drag: from step 2 to step 10 in one frame sets every bar between, along the way.
         frame(&ctx, &params, &mut ui, vec![], none);
         drag(
             &ctx,
             &params,
             &mut ui,
-            &[at(20, 50.0), at(21, 90.0)],
+            &[at(2, 10.0), at(10, 90.0)],
             none,
             1,
         );
-        assert!(slot.step_velocity(2, 20).abs_diff(90) <= 1);
-        assert!(ui.velocity_line.is_none());
+        // Along the pointer's path (the gaps between groups of four make it not quite even).
+        near(2, 10);
+        near(10, 90);
+        let between: Vec<u8> = (2..=10).map(|step| slot.step_velocity(2, step)).collect();
+        assert!(
+            between.windows(2).all(|w| w[1] > w[0]),
+            "rising: {between:?}"
+        );
+        assert_eq!(slot.step_velocity(2, 1), 0);
+        assert_eq!(slot.step_velocity(2, 11), 0);
+        assert!(ui.velocity_free.is_none() && ui.velocity_line.is_none());
+        ui.history.undo(&params.pattern);
+        assert!(
+            (0..NUM_STEPS).all(|step| slot.step_velocity(2, step) == 0),
+            "one step"
+        );
     }
 
     #[test]

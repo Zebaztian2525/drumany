@@ -451,8 +451,9 @@ note no pad uses; give it a note or a name that is in the kit.",
                   one (Enter keeps it, Esc cancels).",
     mute_tip: "Mute the row (in every pattern).",
     solo_tip: "Solo: when any row is soloed, only soloed rows play (in every pattern).",
-    velocity_tip: "Open the row's velocity lane: click or drag to set each step's velocity. \
-                   Ctrl+drag (Cmd+drag on macOS): a straight line, set on release.",
+    velocity_tip: "Open the row's velocity lane: click to set a step's velocity, drag to draw \
+                   across the steps. Ctrl+drag (Cmd+drag on macOS): a straight line, set on \
+                   release.",
     preview_tip: "Hear the row: plays its note once, at Velocity Normal, also when stopped or \
                   muted.",
     get_pad_names_tip: "Name every row after the pad on its note, in the Drum Machine on the \
@@ -735,8 +736,9 @@ kitet.",
                   att skriva in ett (Enter sparar, Esc avbryter).",
     mute_tip: "Tysta raden (i alla mönster).",
     solo_tip: "Solo: när någon rad är solo spelar bara solo-raderna (i alla mönster).",
-    velocity_tip: "Öppna radens velocity-fält: klicka eller dra för att ställa varje stegs \
-                   velocity. Ctrl+dra (Cmd+dra på macOS): en rak linje, som sätts när du släpper.",
+    velocity_tip: "Öppna radens velocity-fält: klicka för att ställa ett stegs velocity, dra för \
+                   att rita över stegen. Ctrl+dra (Cmd+dra på macOS): en rak linje, som sätts \
+                   när du släpper.",
     preview_tip: "Lyssna på raden: spelar dess not en gång, med Velocity Normal, även när \
                   transporten står still eller raden är tystad (M).",
     get_pad_names_tip: "Ge varje rad namnet på paden på dess not, i Drum Machine på det \

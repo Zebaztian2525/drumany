@@ -11,7 +11,10 @@ New features, both asked for by a user.
   pattern and isn't an Undo step. (#10)
 - Straight lines in the velocity lane: **Ctrl+drag** (**⌘+drag** on macOS) draws a line from
   where you start to the pointer, shown while you drag; on release, every step along it gets the
-  velocity on the line. One Undo step. A plain drag works as before. (#11)
+  velocity on the line. One Undo step. (#11)
+- A plain drag in the velocity lane draws freely: every bar the pointer passes gets the pointer's
+  height, and a fast drag skips no bar (as drawing in the grid). Before, a drag only changed the
+  bar it started on. One Undo step.
 
 ## 0.6.0 – 2026-12-13
 

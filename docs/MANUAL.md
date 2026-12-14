@@ -309,7 +309,9 @@ Click **V** on a row to open its velocity lane under it.
 
 ![A velocity lane](images/velocity.png)
 
-- **Click or drag** in the lane to set each step's velocity (1–127).
+- **Click** a bar to set its velocity (1–127) from where you click.
+- **Drag** across the lane to draw freely: every bar the pointer passes gets the pointer's height,
+  and none is skipped however fast you move. One Undo step.
 - **Ctrl+drag** (**⌘+drag** on macOS) draws a straight line from where you start to the pointer,
   with the velocity at its end. Let go, and every step along the line gets the velocity on the
   line: a crescendo or a fade in one stroke. One Undo step.
@@ -721,7 +723,7 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
 | M / S | Click | Mute / solo the row (all patterns) |
 | V | Click | Open/close the row's velocity lane |
 | ▶ | Click | Play the row's note once (stopped or muted too) |
-| Velocity lane | Click / drag | Set the step's velocity |
+| Velocity lane | Click / drag | Set the step's velocity; a drag draws freely across the bars |
 | Velocity lane | Ctrl+drag (⌘+drag on macOS) | A straight line; set along it on release |
 | Velocity lane | Double-click | Back to Velocity Normal |
 | Note box | Scroll / drag | Change the row's note |
