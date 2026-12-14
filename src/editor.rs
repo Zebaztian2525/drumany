@@ -53,8 +53,17 @@ const OUT_OF_LENGTH_ALPHA: f32 = 0.35;
 const FOLLOW_GLOBAL_ALPHA: f32 = 0.35;
 /// Velocity bar of a step that is off.
 const STEP_OFF_BAR_ALPHA: f32 = 0.45;
-/// Height of the velocity lane, in drum-row heights.
-const VELOCITY_LANE_ROWS: f32 = 2.0;
+/// Height of the velocity lane, in drum-row heights: what it starts at, and the least and most
+/// that dragging its bottom edge sets. The height is kept in `config.json`.
+pub(crate) const VELOCITY_LANE_ROWS: f32 = 3.0;
+const MIN_VELOCITY_LANE_ROWS: f32 = 1.5;
+const MAX_VELOCITY_LANE_ROWS: f32 = 8.0;
+/// While the velocity lane is open the drum rows shrink to make room, but never below this
+/// (pixels): a lane that would need more room is as high as fits (in the smallest window, about
+/// three rows).
+const MIN_ROW_HEIGHT: f32 = 13.0;
+/// The grip on the velocity lane's bottom edge: how far it reaches up into the lane (points).
+const LANE_GRIP_INTO: f32 = 3.0;
 const CORNER_RADIUS: u8 = 3;
 
 const MARGIN: f32 = 12.0;
@@ -183,6 +192,9 @@ pub(crate) struct EditorUi {
     velocity_line: Option<VelocityLine>,
     /// A plain drag drawing freely in the velocity lane: where the pointer was last frame.
     velocity_free: Option<Pos2>,
+    /// The velocity lane's height in row heights, as last set by dragging its bottom edge (the
+    /// lane is lower if the window has no room for it).
+    velocity_lane_rows: f32,
 }
 
 /// A straight line in the open velocity lane, from where the Ctrl/⌘ + drag started to the
@@ -237,6 +249,7 @@ pub fn create(
             preview_flash: None,
             velocity_line: None,
             velocity_free: None,
+            velocity_lane_rows: crate::config::velocity_lane_rows().unwrap_or(VELOCITY_LANE_ROWS),
         },
         |ctx, _| {
             // The language every Drumany uses, from the config file.
@@ -782,13 +795,27 @@ fn draw_grid(
         / NUM_STEPS as f32;
     // One accent lane + the drum rows (+ the velocity lane, which takes room from the others).
     let lanes = NUM_ROWS as f32 + 1.0;
-    let (velocity_lanes, velocity_gaps) = match editor_ui.velocity_row {
-        Some(_) => (VELOCITY_LANE_ROWS, 1.0),
-        None => (0.0, 0.0),
+    let velocity_gaps = if editor_ui.velocity_row.is_some() {
+        1.0
+    } else {
+        0.0
     };
-    let cell_h = (area.height() - (lanes - 1.0 + velocity_gaps) * cell_gap - ACCENT_GAP * s)
-        / (lanes + velocity_lanes);
-    let velocity_lane_h = cell_h * VELOCITY_LANE_ROWS;
+    // The height the rows and the lane share.
+    let shared = area.height() - (lanes - 1.0 + velocity_gaps) * cell_gap - ACCENT_GAP * s;
+    let velocity_lanes = match editor_ui.velocity_row {
+        Some(_) => velocity_lane_rows(editor_ui.velocity_lane_rows, shared, lanes),
+        None => 0.0,
+    };
+    let cell_h = shared / (lanes + velocity_lanes);
+    let velocity_lane_h = cell_h * velocity_lanes;
+    #[cfg(test)]
+    GRID_LAYOUT.with(|layout| {
+        layout.set(Some(GridLayout {
+            cell_h,
+            velocity_lane_h,
+            area,
+        }))
+    });
     let button_size = button_size_max.min(cell_h);
 
     let step_x = |step: usize| {
@@ -1046,7 +1073,8 @@ fn draw_grid(
                 Pos2::new(step_x(NUM_STEPS - 1) + cell_w, y + velocity_lane_h),
             );
             let centers: [f32; NUM_STEPS] = std::array::from_fn(|step| step_x(step) + cell_w / 2.0);
-            let drawing = follow_velocity_drag(ui, lane, &centers, slot, row, editor_ui);
+            let grip = velocity_lane_grip(ui, lane, cell_gap, shared, lanes, editor_ui);
+            let drawing = follow_velocity_drag(ui, lane, grip, &centers, slot, row, editor_ui);
             let line = match drawing {
                 LaneDrag::Line(line) => Some(line),
                 _ => None,
@@ -1241,6 +1269,78 @@ fn dim_if_outside(color: Color32, step: usize, length: usize) -> Color32 {
     }
 }
 
+/// The velocity lane's height in row heights: `wanted`, within its limits and as much as leaves
+/// every row [`MIN_ROW_HEIGHT`] of the `shared` height (with `lanes` rows, the accent lane
+/// included).
+fn velocity_lane_rows(wanted: f32, shared: f32, lanes: f32) -> f32 {
+    let fits = shared / MIN_ROW_HEIGHT - lanes;
+    wanted
+        .clamp(MIN_VELOCITY_LANE_ROWS, MAX_VELOCITY_LANE_ROWS)
+        .min(fits)
+        .max(1.0)
+}
+
+/// The grid's sizes in the last frame drawn, for tests.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+struct GridLayout {
+    cell_h: f32,
+    velocity_lane_h: f32,
+    area: Rect,
+}
+
+#[cfg(test)]
+thread_local! {
+    static GRID_LAYOUT: std::cell::Cell<Option<GridLayout>> = const { std::cell::Cell::new(None) };
+}
+
+/// The grip on the velocity lane's bottom edge: dragging it sets the lane's height (and the
+/// rows shrink or grow to match). Saved in `config.json` on release. `shared` and `lanes` as
+/// for [`velocity_lane_rows`]; returns the grip's rect, where a press doesn't draw velocities.
+fn velocity_lane_grip(
+    ui: &egui::Ui,
+    lane: Rect,
+    cell_gap: f32,
+    shared: f32,
+    lanes: f32,
+    editor_ui: &mut EditorUi,
+) -> Rect {
+    let grip = Rect::from_min_max(
+        Pos2::new(
+            lane.left(),
+            lane.bottom() - LANE_GRIP_INTO * (cell_gap / CELL_GAP),
+        ),
+        Pos2::new(lane.right(), lane.bottom() + cell_gap),
+    );
+    let response = ui
+        .interact(grip, Id::new("velocity-lane-grip"), Sense::drag())
+        .on_hover_cursor(egui::CursorIcon::ResizeVertical);
+    if response.hovered() || response.dragged() {
+        ui.painter().line_segment(
+            [
+                Pos2::new(lane.left(), lane.bottom() + cell_gap / 2.0),
+                Pos2::new(lane.right(), lane.bottom() + cell_gap / 2.0),
+            ],
+            Stroke::new(1.0_f32, crate::theme::DIM_TEXT),
+        );
+    }
+    if response.dragged() {
+        if let Some(pointer) = response.interact_pointer_pos() {
+            // The lane's height h is rows · shared / (lanes + rows), so rows = lanes · h /
+            // (shared − h).
+            let h = (pointer.y - lane.top()).clamp(1.0, shared - 1.0);
+            let rows = lanes * h / (shared - h);
+            editor_ui.velocity_lane_rows = velocity_lane_rows(rows, shared, lanes);
+        }
+    }
+    if response.drag_stopped() {
+        #[cfg(not(test))]
+        crate::config::set_velocity_lane_rows(editor_ui.velocity_lane_rows);
+    }
+    crate::help::tip(response, t().velocity_lane_grip_tip);
+    grip
+}
+
 /// The velocity at `y` in the velocity lane `lane`: the bottom is 1, the top 127.
 fn velocity_at(lane: Rect, y: f32) -> u8 {
     let fraction = (lane.bottom() - y) / lane.height();
@@ -1296,6 +1396,7 @@ enum LaneDrag {
 fn follow_velocity_drag(
     ui: &egui::Ui,
     lane: Rect,
+    grip: Rect,
     centers: &[f32; NUM_STEPS],
     slot: &Slot,
     row: usize,
@@ -1315,7 +1416,7 @@ fn follow_velocity_drag(
         }
     };
     if pressed {
-        if let Some(origin) = origin.filter(|o| lane.contains(*o)) {
+        if let Some(origin) = origin.filter(|o| lane.contains(*o) && !grip.contains(*o)) {
             if editor_ui.press_modifiers.command {
                 editor_ui.velocity_line = Some(VelocityLine {
                     start: origin,
@@ -2169,6 +2270,7 @@ mod tests {
                 preview_flash: None,
                 velocity_line: None,
                 velocity_free: None,
+                velocity_lane_rows: VELOCITY_LANE_ROWS,
             };
             crate::preview::render(width, height, visuals(), fonts(), &dir.join(file), |ui| {
                 draw_editor(ui, &params, &setter, Some(4), &mut editor_ui)
@@ -2199,6 +2301,7 @@ mod tests {
                 preview_flash: None,
                 velocity_line: None,
                 velocity_free: None,
+                velocity_lane_rows: VELOCITY_LANE_ROWS,
             };
             crate::preview::render(min_w, min_h, visuals(), fonts(), &dir.join(file), |ui| {
                 draw_editor(ui, &params, &setter, Some(4), &mut editor_ui)
@@ -2244,6 +2347,7 @@ mod tests {
                 preview_flash: None,
                 velocity_line: None,
                 velocity_free: None,
+                velocity_lane_rows: VELOCITY_LANE_ROWS,
             };
             crate::preview::render_hovering(
                 min_w,
@@ -2274,10 +2378,13 @@ mod tests {
         ImportFile(bool),
         /// The grid with the colours panel open.
         Colours,
+        /// The grid with the last row's velocity lane open, as high as it may be set.
+        Velocity,
     }
 
-    const EVERY_PANEL: [Shown; 9] = [
+    const EVERY_PANEL: [Shown; 10] = [
         Shown::Grid,
+        Shown::Velocity,
         Shown::Colours,
         Shown::Import(false),
         Shown::Import(true),
@@ -2299,7 +2406,7 @@ mod tests {
         match shown {
             Shown::Import(_) => {}
             Shown::ImportFile(tagged) => import_ui.open_file_for_test(tagged),
-            Shown::Grid | Shown::Colours => import_ui.close_for_test(),
+            Shown::Grid | Shown::Colours | Shown::Velocity => import_ui.close_for_test(),
             Shown::Favorites => import_ui.open_favorites_for_test(),
             Shown::Export(exists) => {
                 import_ui.close_for_test();
@@ -2310,7 +2417,7 @@ mod tests {
         let import = import_ui;
         let mut editor_ui = EditorUi {
             patterns: PatternBarUi::new(&params.pattern),
-            velocity_row: None,
+            velocity_row: matches!(shown, Shown::Velocity).then_some(NUM_ROWS - 1),
             name_edit: None,
             row_clipboard: None,
             colours_open: matches!(shown, Shown::Colours),
@@ -2323,6 +2430,7 @@ mod tests {
             preview_flash: None,
             velocity_line: None,
             velocity_free: None,
+            velocity_lane_rows: MAX_VELOCITY_LANE_ROWS,
         };
         // Names of 32 characters, too wide: they end in "…" (after the match above).
         params
@@ -2400,6 +2508,108 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_velocity_lane_is_three_rows_high_and_as_high_as_fits_in_the_smallest_window() {
+        let (ctx, params, mut ui) = empty_editor();
+        let host = crate::preview::NoHost;
+        let setter = ParamSetter::new(&host);
+        ui.velocity_row = Some(NUM_ROWS - 1);
+        let mut layout_at = |width: f32, height: f32, rows: f32| {
+            ui.velocity_lane_rows = rows;
+            for _ in 0..2 {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, height))),
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(ctx, |ui_| draw_editor(ui_, &params, &setter, None, &mut ui));
+                });
+            }
+            let layout = GRID_LAYOUT.with(|layout| layout.get()).expect("grid drawn");
+            let lane = ctx
+                .read_response(Id::new(("velocity", NUM_ROWS - 1, 0)))
+                .expect("lane drawn")
+                .rect;
+            (layout, lane)
+        };
+        // The start size: three rows, and the rows only a little lower.
+        let (layout, lane) = layout_at(WIDTH as f32, HEIGHT as f32, VELOCITY_LANE_ROWS);
+        assert!((layout.velocity_lane_h / layout.cell_h - 3.0).abs() < 0.01);
+        assert!(
+            lane.bottom() <= layout.area.bottom() + 0.5,
+            "{lane:?} {layout:?}"
+        );
+        // The smallest window: still three rows (it fits), the rows no lower than allowed.
+        let (layout, lane) = layout_at(MIN_WIDTH, MIN_HEIGHT, VELOCITY_LANE_ROWS);
+        assert!(
+            (layout.velocity_lane_h / layout.cell_h - 3.0).abs() < 0.01,
+            "{layout:?}"
+        );
+        assert!(layout.cell_h >= MIN_ROW_HEIGHT - 0.01, "{layout:?}");
+        assert!(lane.bottom() <= layout.area.bottom() + 0.5);
+        // Set as high as it goes: in the smallest window only as high as fits.
+        let (layout, lane) = layout_at(MIN_WIDTH, MIN_HEIGHT, MAX_VELOCITY_LANE_ROWS);
+        assert!((layout.cell_h - MIN_ROW_HEIGHT).abs() < 0.01, "{layout:?}");
+        assert!(layout.velocity_lane_h / layout.cell_h < MAX_VELOCITY_LANE_ROWS);
+        assert!(lane.bottom() <= layout.area.bottom() + 0.5);
+        // In the start size it has room.
+        let (layout, _) = layout_at(WIDTH as f32, HEIGHT as f32, MAX_VELOCITY_LANE_ROWS);
+        assert!((layout.velocity_lane_h / layout.cell_h - MAX_VELOCITY_LANE_ROWS).abs() < 0.01);
+        assert!(layout.cell_h >= MIN_ROW_HEIGHT);
+    }
+
+    #[test]
+    fn dragging_the_velocity_lanes_bottom_edge_sets_its_height_without_drawing() {
+        let (ctx, params, mut ui) = empty_editor();
+        let slot = params.pattern.slot(0);
+        let none = egui::Modifiers::NONE;
+        click(&ctx, &params, &mut ui, Id::new(("vel", 4)), none, none);
+        frame(&ctx, &params, &mut ui, vec![], none);
+        let lane_h = |ctx: &egui::Context| {
+            ctx.read_response(Id::new(("velocity", 4, 0)))
+                .expect("lane drawn")
+                .rect
+                .height()
+        };
+        let before = lane_h(&ctx);
+        // Down by 40 points: higher.
+        press_move_release(
+            &ctx,
+            &params,
+            &mut ui,
+            Id::new("velocity-lane-grip"),
+            &[Vec2::new(0.0, 20.0), Vec2::new(0.0, 40.0)],
+        );
+        frame(&ctx, &params, &mut ui, vec![], none);
+        assert!(
+            ui.velocity_lane_rows > VELOCITY_LANE_ROWS,
+            "{}",
+            ui.velocity_lane_rows
+        );
+        assert!(
+            lane_h(&ctx) > before + 30.0,
+            "{} → {}",
+            before,
+            lane_h(&ctx)
+        );
+        assert!(
+            (0..NUM_STEPS).all(|step| slot.step_velocity(4, step) == 0),
+            "the grip doesn't draw"
+        );
+        // Far up: down to the least height.
+        press_move_release(
+            &ctx,
+            &params,
+            &mut ui,
+            Id::new("velocity-lane-grip"),
+            &[Vec2::new(0.0, -400.0)],
+        );
+        assert_eq!(ui.velocity_lane_rows, MIN_VELOCITY_LANE_ROWS);
+        assert!((0..NUM_STEPS).all(|step| slot.step_velocity(4, step) == 0));
     }
 
     #[test]
@@ -2677,6 +2887,7 @@ mod tests {
                 preview_flash: None,
                 velocity_line: None,
                 velocity_free: None,
+                velocity_lane_rows: VELOCITY_LANE_ROWS,
             };
             crate::preview::render(WIDTH, HEIGHT, visuals(), fonts(), &dir.join(file), |ui| {
                 draw_editor(ui, &params, &setter, Some(4), &mut editor_ui)
@@ -3296,6 +3507,7 @@ mod tests {
             preview_flash: None,
             velocity_line: None,
             velocity_free: None,
+            velocity_lane_rows: VELOCITY_LANE_ROWS,
         };
         frame(&ctx, &params, &mut editor_ui, vec![], egui::Modifiers::NONE);
         let slot = params.pattern.slot(0);
@@ -3349,6 +3561,7 @@ mod tests {
             preview_flash: None,
             velocity_line: None,
             velocity_free: None,
+            velocity_lane_rows: VELOCITY_LANE_ROWS,
         };
         frame(&ctx, &params, &mut editor_ui, vec![], egui::Modifiers::NONE);
         (ctx, params, editor_ui)

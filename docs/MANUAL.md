@@ -130,8 +130,8 @@ The window has four panels. You can resize it from its bottom-right corner; the 
 
 The small **EN / SV** buttons in the top-right corner switch the language between English and
 Swedish. The choice applies to every Drumany on your computer. It is kept in Drumany's settings file,
-not in your project, together with the last import and export folders and your favorite MIDI
-files:
+not in your project, together with the last import and export folders, your favorite MIDI
+files and the velocity lane's height:
 
 - Linux: `~/.config/drumany/config.json`
 - Windows: `%APPDATA%\drumany\config.json`
@@ -316,6 +316,9 @@ Click **V** on a row to open its velocity lane under it.
   with the velocity at its end. Let go, and every step along the line gets the velocity on the
   line: a crescendo or a fade in one stroke. One Undo step.
 - **Double-click** a bar to return it to "follow Velocity Normal", shown faded.
+- **Drag the lane's bottom edge** to make it higher (for finer values) or lower. It starts three
+  rows high; the other rows shrink a little while it is open. Drumany remembers the height for
+  every Drumany on your computer. In a small window the lane is as high as there is room for.
 
 Why? Soft hi-hats between loud ones, or a snare roll that builds, without changing the knobs for the whole pattern.
 
@@ -726,6 +729,7 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
 | Velocity lane | Click / drag | Set the step's velocity; a drag draws freely across the bars |
 | Velocity lane | Ctrl+drag (⌘+drag on macOS) | A straight line; set along it on release |
 | Velocity lane | Double-click | Back to Velocity Normal |
+| Velocity lane, bottom edge | Drag | Make the lane higher or lower (remembered) |
 | Note box | Scroll / drag | Change the row's note |
 | Note box | Double-click | Back to the row's default note |
 | Acc box | Scroll / drag | Set the accent note |

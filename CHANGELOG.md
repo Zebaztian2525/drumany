@@ -15,6 +15,9 @@ New features, both asked for by a user.
 - A plain drag in the velocity lane draws freely: every bar the pointer passes gets the pointer's
   height, and a fast drag skips no bar (as drawing in the grid). Before, a drag only changed the
   bar it started on. One Undo step.
+- The velocity lane is higher, three rows instead of two, for finer values, and you can drag its
+  bottom edge to make it higher or lower; the height is kept in `config.json`. In a small window
+  it is as high as there is room for.
 
 ## 0.6.0 – 2026-12-13
 

@@ -6,7 +6,7 @@
 //! - macOS: `~/Library/Application Support/drumany`
 //!
 //! The last import and export folders, the language, help tips on or off, family colours (on or
-//! off, and the user's own colours) and the favorite MIDI files.
+//! off, and the user's own colours), the favorite MIDI files and the velocity lane's height.
 //!
 //! GUI thread only. Reading is tolerant (a missing or broken file means defaults), and writing
 //! keeps keys it doesn't know about. Tests use a settings map in memory instead of the file.
@@ -21,6 +21,7 @@ const HELP_TIPS: &str = "help_tips";
 const FAMILY_COLOURS: &str = "family_colours";
 const OWN_FAMILY_COLOURS: &str = "own_family_colours";
 const FAVORITES: &str = "favorites";
+const VELOCITY_LANE_ROWS: &str = "velocity_lane_rows";
 
 /// The user's home folder (`/` if there is none).
 pub fn home_dir() -> PathBuf {
@@ -163,6 +164,22 @@ pub fn help_tips() -> Option<bool> {
 #[cfg_attr(test, allow(dead_code))]
 pub fn set_help_tips(on: bool) {
     write(HELP_TIPS, on.into());
+}
+
+/// The velocity lane's height in row heights, if saved.
+pub fn velocity_lane_rows() -> Option<f32> {
+    read()
+        .get(VELOCITY_LANE_ROWS)
+        .and_then(Value::as_f64)
+        .map(|rows| rows as f32)
+        .filter(|rows| rows.is_finite())
+}
+
+#[cfg_attr(test, allow(dead_code))]
+pub fn set_velocity_lane_rows(rows: f32) {
+    // Two decimals are plenty, and keep the file tidy.
+    let rows = (rows as f64 * 100.0).round() / 100.0;
+    write(VELOCITY_LANE_ROWS, rows.into());
 }
 
 /// Whether lit steps take their family's colour, if saved.

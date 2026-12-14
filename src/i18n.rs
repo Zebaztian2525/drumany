@@ -181,6 +181,8 @@ pub struct Text {
     pub velocity_tip: &'static str,
     /// A row's ▶ button.
     pub preview_tip: &'static str,
+    /// The velocity lane's bottom edge.
+    pub velocity_lane_grip_tip: &'static str,
     pub get_pad_names_tip: &'static str,
     pub match_by_name_tip: &'static str,
     pub pattern_length_tip: &'static str,
@@ -454,6 +456,7 @@ note no pad uses; give it a note or a name that is in the kit.",
     velocity_tip: "Open the row's velocity lane: click to set a step's velocity, drag to draw \
                    across the steps. Ctrl+drag (Cmd+drag on macOS): a straight line, set on \
                    release.",
+    velocity_lane_grip_tip: "Drag to make the velocity lane higher or lower.",
     preview_tip: "Hear the row: plays its note once, at Velocity Normal, also when stopped or \
                   muted.",
     get_pad_names_tip: "Name every row after the pad on its note, in the Drum Machine on the \
@@ -739,6 +742,7 @@ kitet.",
     velocity_tip: "Öppna radens velocity-fält: klicka för att ställa ett stegs velocity, dra för \
                    att rita över stegen. Ctrl+dra (Cmd+dra på macOS): en rak linje, som sätts \
                    när du släpper.",
+    velocity_lane_grip_tip: "Dra för att göra velocity-fältet högre eller lägre.",
     preview_tip: "Lyssna på raden: spelar dess not en gång, med Velocity Normal, även när \
                   transporten står still eller raden är tystad (M).",
     get_pad_names_tip: "Ge varje rad namnet på paden på dess not, i Drum Machine på det \
