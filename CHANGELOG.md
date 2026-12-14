@@ -2,6 +2,15 @@
 
 All notable changes to Drumany are listed here.
 
+## 0.8.0 – 2026-12-14
+
+- An on/off button (**⏻**, top left of the PATTERN panel): the same switch as Bitwig's own
+  on/off button for the device (Drumany's Bypass parameter, which can be automated). Off,
+  Drumany ends what it plays, plays nothing of its own and passes every incoming note through
+  (whatever Pass through says, MIDI control's notes too), so a clip on the track plays alone.
+  After dragging a pattern out the status line says so: otherwise the clip and Drumany both
+  play and every note doubles. (#12)
+
 ## 0.7.0 – 2026-12-14
 
 New features, both asked for by a user.

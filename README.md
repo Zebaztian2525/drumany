@@ -29,6 +29,8 @@ Bitwig's transport.
   splitting long files across patterns
 - MIDI export of one pattern or A–H, with the rows' notes or General MIDI, and swing baked in or
   straight; on Linux and Windows, drag a pattern straight onto Bitwig's timeline as a MIDI clip
+- An on/off button that is Bitwig's own on/off for the device: off, a clip on the track plays
+  through Drumany alone
 - With the small Drumany Helper script: rows take the names and notes of the pads in your Drum
   Machine, and kit names are left out of the row names
 - Undo and Redo for every edit in the window, up to 100 steps

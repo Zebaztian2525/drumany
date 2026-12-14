@@ -139,6 +139,11 @@ const DRAG_GRIP_COLUMNS: usize = 2;
 const DRAG_GRIP_SPACING: f32 = 4.0;
 const DRAG_GRIP_DOT: f32 = 1.0;
 const DRAG_GRIP_GAP: f32 = 4.0;
+/// The on/off button's power symbol: its radius and line width, and the gap left open at the
+/// top of the ring (radians either side of straight up).
+const POWER_RADIUS: f32 = 4.2;
+const POWER_LINE: f32 = 1.4;
+const POWER_OPEN: f32 = 0.7;
 /// The frame around the window while a file is dragged over it: inset and width.
 const DROP_FRAME_INSET: f32 = 2.0;
 const DROP_FRAME_WIDTH: f32 = 2.0;
@@ -344,15 +349,27 @@ pub(crate) fn draw_editor(
         &mut editor_ui.history,
     )
     .map(Which::Pattern);
+    let handle_left = power_button(ui, pattern_panel, s, params, setter);
     if crate::drag_out::supported()
-        && drag_all_handle(ui, pattern_panel, s, &mut editor_ui.patterns.drag_started)
+        && drag_all_handle(
+            ui,
+            pattern_panel,
+            handle_left,
+            s,
+            &mut editor_ui.patterns.drag_started,
+        )
     {
         drag = Some(Which::All);
     }
-    // A pattern dragged out: its MIDI file, onto Bitwig.
+    // A pattern dragged out: its MIDI file, onto Bitwig. While Drumany plays, the clip doubles
+    // its notes: say how to hear only the clip.
     if let Some(which) = drag {
-        if let Err(error) = crate::drag_out::start(ui.ctx(), params, which) {
-            editor_ui.import.set_status(error);
+        match crate::drag_out::start(ui.ctx(), params, which) {
+            Err(error) => editor_ui.import.set_status(error),
+            Ok(()) if !params.bypass.value() => editor_ui
+                .import
+                .set_status(t().drag_out_still_plays.to_owned()),
+            Ok(()) => {}
         }
     }
 
@@ -489,7 +506,68 @@ fn language_buttons(ui: &egui::Ui, panel: Rect, s: f32) {
 
 /// The handle at the left of the PATTERN title strip: a grip and "A–H", dragged onto Bitwig for
 /// every pattern as one MIDI clip (Linux, Windows). Returns whether a press on it has just become a drag.
-fn drag_all_handle(ui: &egui::Ui, panel: Rect, s: f32, started: &mut bool) -> bool {
+/// Drumany's on/off button, at the far left of the PATTERN title strip: a power symbol, lit in
+/// the accent colour while Drumany plays, dimmed while it is off. It is the Bypass parameter, so
+/// Bitwig's own on/off button for the device shows and sets the same (and it can be automated).
+/// Returns where the next thing in the strip may start.
+fn power_button(
+    ui: &egui::Ui,
+    panel: Rect,
+    s: f32,
+    params: &DrumanyParams,
+    setter: &ParamSetter,
+) -> f32 {
+    let size = LANGUAGE_BUTTON_HEIGHT * s;
+    let rect = Rect::from_min_size(
+        Pos2::new(
+            panel.left() + PANEL_PADDING * s,
+            panel.top() + (PANEL_HEADER * s - size) / 2.0,
+        ),
+        Vec2::splat(size),
+    );
+    let response = ui.interact(rect, Id::new("power"), Sense::click());
+    let on = !params.bypass.value();
+    if response.clicked() {
+        setter.begin_set_parameter(&params.bypass);
+        setter.set_parameter(&params.bypass, on);
+        setter.end_set_parameter(&params.bypass);
+    }
+    crate::help::tip(response.clone(), t().power_tip);
+    let (fill, symbol) = match (on, response.hovered()) {
+        (true, _) => (crate::theme::ORANGE, crate::theme::BACKGROUND),
+        (false, true) => (BUTTON_HOVER, TEXT),
+        (false, false) => (crate::theme::BUTTON_OFF, crate::widgets::DIM_TEXT),
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, corner_radius(s), fill);
+    paint_power_symbol(painter, rect.center(), s, symbol);
+    // (Drawn, not a letter of the font: logged by name for the layout test.)
+    crate::widgets::log_text("Power", rect, rect, true);
+    rect.right() + BUTTON_GAP * s
+}
+
+/// ⏻: a ring open at the top, and a line down into the opening.
+fn paint_power_symbol(painter: &egui::Painter, center: Pos2, s: f32, color: Color32) {
+    let radius = POWER_RADIUS * s;
+    let stroke = Stroke::new(POWER_LINE * s, color);
+    // Angles from straight up, clockwise.
+    let at = |angle: f32| center + radius * Vec2::new(angle.sin(), -angle.cos());
+    const SEGMENTS: usize = 24;
+    let sweep = std::f32::consts::TAU - 2.0 * POWER_OPEN;
+    let ring = (0..=SEGMENTS)
+        .map(|i| at(POWER_OPEN + sweep * i as f32 / SEGMENTS as f32))
+        .collect();
+    painter.add(egui::Shape::line(ring, stroke));
+    painter.line_segment(
+        [
+            center + Vec2::new(0.0, -radius - 0.6 * s),
+            center + Vec2::new(0.0, -0.1 * radius),
+        ],
+        stroke,
+    );
+}
+
+fn drag_all_handle(ui: &egui::Ui, panel: Rect, left: f32, s: f32, started: &mut bool) -> bool {
     let height = LANGUAGE_BUTTON_HEIGHT * s;
     let text = t().drag_all;
     let grip = DRAG_GRIP_COLUMNS as f32 * DRAG_GRIP_SPACING * s;
@@ -497,10 +575,7 @@ fn drag_all_handle(ui: &egui::Ui, panel: Rect, s: f32, started: &mut bool) -> bo
     let width =
         DRAG_HANDLE_PADDING * s + grip + DRAG_GRIP_GAP * s + text_width + DRAG_HANDLE_PADDING * s;
     let rect = Rect::from_min_size(
-        Pos2::new(
-            panel.left() + PANEL_PADDING * s,
-            panel.top() + (PANEL_HEADER * s - height) / 2.0,
-        ),
+        Pos2::new(left, panel.top() + (PANEL_HEADER * s - height) / 2.0),
         Vec2::new(width, height),
     );
     let response = ui.interact(rect, Id::new("drag-all"), Sense::click_and_drag());
@@ -2406,7 +2481,11 @@ mod tests {
         match shown {
             Shown::Import(_) => {}
             Shown::ImportFile(tagged) => import_ui.open_file_for_test(tagged),
-            Shown::Grid | Shown::Colours | Shown::Velocity => import_ui.close_for_test(),
+            Shown::Grid | Shown::Colours | Shown::Velocity => {
+                import_ui.close_for_test();
+                // The longest status, the tip after a drag out.
+                import_ui.set_status(t().drag_out_still_plays.to_owned());
+            }
             Shown::Favorites => import_ui.open_favorites_for_test(),
             Shown::Export(exists) => {
                 import_ui.close_for_test();
@@ -2610,6 +2689,22 @@ mod tests {
         );
         assert_eq!(ui.velocity_lane_rows, MIN_VELOCITY_LANE_ROWS);
         assert!((0..NUM_STEPS).all(|step| slot.step_velocity(4, step) == 0));
+    }
+
+    #[test]
+    fn the_power_button_switches_drumany_off_through_the_bypass_parameter() {
+        let (ctx, params, mut ui) = empty_editor();
+        assert!(!params.bypass.value());
+        crate::preview::SET.with(|set| set.borrow_mut().clear());
+        let none = egui::Modifiers::NONE;
+        click(&ctx, &params, &mut ui, Id::new("power"), none, none);
+        let set = crate::preview::SET.with(|set| set.take());
+        assert_eq!(set, [("Bypass".to_owned(), 1.0)]);
+        use nih_plug::prelude::{Param, ParamFlags};
+        assert!(
+            params.bypass.flags().contains(ParamFlags::BYPASS),
+            "Bitwig's own on/off"
+        );
     }
 
     #[test]

@@ -151,6 +151,10 @@ every Drumany and is kept in the settings file.
 
 From left to right:
 
+- **⏻** (top left) turns Drumany on (lit orange) and off (dimmed). It is the same switch as
+  Bitwig's own on/off button for the device, and it can be automated. Off, Drumany plays nothing
+  of its own, and every note that comes into it passes through, so a clip on the same track
+  plays alone (see [Dragging to Bitwig](#dragging-to-bitwig-linux-and-windows)).
 - **A–H** with a grip (Linux and Windows, above the pattern buttons): drag it onto Bitwig for all eight
   patterns as one MIDI clip (see [Dragging to Bitwig](#dragging-to-bitwig-linux-and-windows)).
 - **A–H**: the eight patterns. The note under each button is the note that selects it with MIDI
@@ -559,7 +563,7 @@ On Linux and Windows you can skip the file and drag a pattern straight into Bitw
 
 - Press a pattern button **A–H** and drag it out of Drumany's window onto Bitwig's timeline or a
   launcher slot. Let go, and Bitwig makes a MIDI clip of that pattern.
-- To get all eight patterns, drag the grip **A–H** at the top left of the PATTERN panel instead:
+- To get all eight patterns, drag the grip **A–H** at the top of the PATTERN panel instead:
   one clip with A–H in turn, two bars each, as **A–H** in the export panel.
 
 The drag only starts when the mouse has moved a little with the button down, so a plain click on
@@ -570,6 +574,13 @@ The clip has what **Export** writes with **As the rows** and Swing **Baked in**:
 each row on its own channel, Humanize, Drift and Chaos left out. Drumany writes it as a file
 named after the pattern ("Drumany A.mid", "Drumany A–H.mid") in a folder for temporary files, and
 deletes old ones from there itself.
+
+**Turn Drumany off to hear only the clip.** A clip on Drumany's own track goes through Drumany,
+and Drumany keeps playing too, so every note is heard twice. The status line says so after a
+drag. Click **⏻** at the top left of the PATTERN panel (or Bitwig's on/off button for the
+device): switched off, Drumany ends the notes it is playing, plays nothing more of its own and
+lets the clip's notes through, whatever **Pass through** says. Turn it on again to play from
+Drumany.
 
 On macOS dragging out isn't there yet: the pattern buttons are only buttons, and **Export**
 saves the file.
@@ -695,6 +706,9 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
 - **No difference when you change velocity?** Check the drum sound itself: many kits have low
   velocity sensitivity (e.g. "Vel Sens." on Bitwig's drum devices, or the velocity amount in a
   Sampler). Drumany sends the right velocity – the sound decides how much it reacts.
+- **Every note twice?** A clip on the track (one you dragged out, say) and Drumany both play.
+  Turn Drumany off with **⏻** to hear only the clip (see
+  [Dragging to Bitwig](#dragging-to-bitwig-linux-and-windows)).
 - **The wrong drums play.** The rows' notes don't match the kit: use **Match by name**, or set
   each row's **Note**.
 - **A row name is red.** Your kit has no pad for that row, but it has steps, so Drumany kept it.
@@ -741,6 +755,7 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
 | L box | Double-click | Follow the pattern's length ("–") |
 | Ch box | Scroll / drag | Set the row's MIDI channel (1–16) |
 | Ch box | Double-click | Channel 1 |
+| ⏻, PATTERN panel | Click | Drumany on/off (Bitwig's on/off for the device); off, notes pass through |
 | A–H | Click | Show the pattern (and queue it, without Auto-Advance or MIDI control) |
 | A–H (Linux, Windows) | Drag onto Bitwig | A MIDI clip of the pattern |
 | Grip A–H, PATTERN panel (Linux, Windows) | Drag onto Bitwig | One MIDI clip of A–H, 2 bars each |

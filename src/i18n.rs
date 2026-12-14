@@ -183,6 +183,10 @@ pub struct Text {
     pub preview_tip: &'static str,
     /// The velocity lane's bottom edge.
     pub velocity_lane_grip_tip: &'static str,
+    /// The on/off button.
+    pub power_tip: &'static str,
+    /// After a pattern is dragged out while Drumany is on.
+    pub drag_out_still_plays: &'static str,
     pub get_pad_names_tip: &'static str,
     pub match_by_name_tip: &'static str,
     pub pattern_length_tip: &'static str,
@@ -457,6 +461,10 @@ note no pad uses; give it a note or a name that is in the kit.",
                    across the steps. Ctrl+drag (Cmd+drag on macOS): a straight line, set on \
                    release.",
     velocity_lane_grip_tip: "Drag to make the velocity lane higher or lower.",
+    power_tip: "Drumany on/off (the same as Bitwig's on/off button for the device). Off: Drumany \
+                plays nothing of its own and lets every incoming note through, so a clip on \
+                the track plays alone.",
+    drag_out_still_plays: "Drumany still plays – turn it off to hear only the clip.",
     preview_tip: "Hear the row: plays its note once, at Velocity Normal, also when stopped or \
                   muted.",
     get_pad_names_tip: "Name every row after the pad on its note, in the Drum Machine on the \
@@ -743,6 +751,10 @@ kitet.",
                    att rita över stegen. Ctrl+dra (Cmd+dra på macOS): en rak linje, som sätts \
                    när du släpper.",
     velocity_lane_grip_tip: "Dra för att göra velocity-fältet högre eller lägre.",
+    power_tip: "Drumany av/på (samma som Bitwigs av/på-knapp för enheten). Av: Drumany spelar \
+                inget eget och släpper igenom alla inkommande noter, så att ett klipp på spåret \
+                spelar ensamt.",
+    drag_out_still_plays: "Drumany spelar fortfarande – stäng av den för att bara höra klippet.",
     preview_tip: "Lyssna på raden: spelar dess not en gång, med Velocity Normal, även när \
                   transporten står still eller raden är tystad (M).",
     get_pad_names_tip: "Ge varje rad namnet på paden på dess not, i Drum Machine på det \

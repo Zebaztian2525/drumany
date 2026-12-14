@@ -11,6 +11,13 @@ use std::path::Path;
 /// A host stand-in for [`nih_plug::prelude::ParamSetter`]: parameter changes go nowhere.
 pub struct NoHost;
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: what was set through a [`NoHost`] (parameter name, normalized value).
+    pub static SET: std::cell::RefCell<Vec<(String, f32)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 impl GuiContext for NoHost {
     fn plugin_api(&self) -> PluginApi {
         PluginApi::Clap
@@ -19,7 +26,13 @@ impl GuiContext for NoHost {
         false
     }
     unsafe fn raw_begin_set_parameter(&self, _: ParamPtr) {}
-    unsafe fn raw_set_parameter_normalized(&self, _: ParamPtr, _: f32) {}
+    unsafe fn raw_set_parameter_normalized(&self, _param: ParamPtr, _normalized: f32) {
+        #[cfg(test)]
+        SET.with(|set| {
+            set.borrow_mut()
+                .push((_param.name().to_owned(), _normalized))
+        });
+    }
     unsafe fn raw_end_set_parameter(&self, _: ParamPtr) {}
     fn get_state(&self) -> PluginState {
         unimplemented!()

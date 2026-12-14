@@ -582,13 +582,14 @@ pub fn draw_toolbar(ui: &egui::Ui, rect: Rect, s: f32, shown: usize, import: &mu
 
     if let Some(status) = &import.status {
         let area = rect.with_min_x(x + 6.0 * s);
-        ui.painter().with_clip_rect(area).text(
+        let drawn = ui.painter().with_clip_rect(area).text(
             Pos2::new(area.left(), area.center().y),
             Align2::LEFT_CENTER,
             status,
             FontId::proportional(BUTTON_FONT_SIZE * s),
             DIM_TEXT,
         );
+        crate::widgets::log_text(status, area, drawn, false);
     }
 }
 

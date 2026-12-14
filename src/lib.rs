@@ -130,6 +130,11 @@ struct Drumany {
     out_offset: u32,
     /// Per row: a note sounding from its ▶ button (see [`Self::run_previews`]).
     previews: [Option<SoundingNote>; NUM_ROWS],
+    /// The previous block ran switched off (bypassed).
+    bypassed: bool,
+    /// Tests: switched off, standing in for the Bypass parameter (which only a host can set).
+    #[cfg(test)]
+    test_bypass: bool,
 }
 
 /// What the host says about the transport for one block.
@@ -180,6 +185,11 @@ pub struct DrumanyParams {
     /// Seed for all randomness. Same seed, same performance.
     #[id = "seed"]
     pub seed: IntParam,
+    /// Drumany switched off: the CLAP bypass, so it is Bitwig's own on/off button for the device
+    /// too. Off, Drumany plays nothing of its own and passes every incoming note on (see
+    /// [`Drumany::run_bypassed`]).
+    #[id = "bypass"]
+    pub bypass: BoolParam,
 
     /// Editor window size, saved with the host project.
     #[persist = "editor-state"]
@@ -258,6 +268,7 @@ impl Default for DrumanyParams {
             drift: percent_param("Drift"),
             chaos: percent_param("Chaos"),
             seed: IntParam::new("Seed", 0, IntRange::Linear { min: 0, max: 999 }),
+            bypass: BoolParam::new("Bypass", false).make_bypass(),
             editor_state: EguiState::from_size(editor::WIDTH, editor::HEIGHT),
         }
     }
@@ -283,6 +294,9 @@ impl Default for Drumany {
             input: Vec::with_capacity(MAX_INPUT_EVENTS),
             out_offset: 0,
             previews: [None; NUM_ROWS],
+            bypassed: false,
+            #[cfg(test)]
+            test_bypass: false,
         }
     }
 }
@@ -593,6 +607,11 @@ impl Drumany {
         input: &[NoteEvent<()>],
         out: &mut Out,
     ) {
+        if self.switched_off() {
+            self.run_bypassed(input, out);
+            return;
+        }
+        self.bypassed = false;
         self.run_previews(num_samples, out);
         // When the block crosses the loop end, run it in parts: up to the loop end, then from
         // the loop start, so what comes after the restart is at its real position.
@@ -633,6 +652,46 @@ impl Drumany {
                 (Some(_), Some((loop_start, _))) => transport.pos_beats = Some(loop_start),
                 _ => break,
             }
+        }
+    }
+
+    /// Bypass, Drumany's on/off switch, is off.
+    fn switched_off(&self) -> bool {
+        #[cfg(test)]
+        if self.test_bypass {
+            return true;
+        }
+        self.params.bypass.value()
+    }
+
+    /// A block switched off: no notes of Drumany's own, and every incoming event passed on as it
+    /// came, whatever Pass through says and MIDI control's notes too, so a clip on the track
+    /// plays alone (a pattern dragged out to it no longer doubles). On switching off, everything
+    /// sounding (▶ too) ends at the block start and the position, scheduled hits and held control
+    /// notes are forgotten, so switching on again starts afresh. ▶ clicks while off are dropped.
+    fn run_bypassed(&mut self, input: &[NoteEvent<()>], out: &mut Out) {
+        if !self.bypassed {
+            self.out_offset = 0;
+            self.all_notes_off(out, 0);
+            for preview in &mut self.previews {
+                if let Some(sounding) = preview.take() {
+                    out(NoteEvent::NoteOff {
+                        timing: 0,
+                        voice_id: None,
+                        channel: sounding.channel,
+                        note: sounding.note,
+                        velocity: 0.0,
+                    });
+                }
+            }
+            self.reset();
+            self.midi = MidiControl::new(Some(self.current));
+            self.params.pattern.set_silent(false);
+            self.bypassed = true;
+        }
+        self.params.pattern.take_previews();
+        for event in input {
+            out(*event);
         }
     }
 
@@ -1481,6 +1540,53 @@ mod engine_tests {
         plugin.params.pattern.request_preview(3);
         let out = run(&mut plugin, 0, at_step(4.0), true, &[]);
         assert!(!out.is_empty());
+    }
+
+    #[test]
+    fn switched_off_it_ends_its_notes_plays_nothing_and_passes_every_note_on() {
+        let mut plugin = setup();
+        plugin.params.pattern.set_midi_thru(false);
+        // Playing: notes of its own.
+        let out = run(&mut plugin, 0, at_step(2.0) + 100, true, &[]);
+        assert!(!played(&out).is_empty());
+
+        // Off: the sounding note ends at once, nothing of its own, and incoming notes pass on
+        // although Pass through is off (MIDI control's notes too).
+        plugin.params.pattern.set_midi_control(true);
+        plugin.test_bypass = true;
+        plugin.params.pattern.request_preview(1);
+        let from = at_step(2.0) + 512;
+        let incoming = [(from + 10, note_on(60)), (from + 600, note_on(0))];
+        let out = run(&mut plugin, from, from + at_step(8.0), true, &incoming);
+        assert_eq!(
+            out[0],
+            (from, Out::Off),
+            "the sounding note ends at the block start"
+        );
+        assert!(played(&out).is_empty(), "nothing of its own: {out:?}");
+        let thru: Vec<i64> = out
+            .iter()
+            .filter(|(_, o)| matches!(o, Out::Thru(_)))
+            .map(|&(at, _)| at)
+            .collect();
+        assert_eq!(thru, [from + 10, from + 600], "both passed on, in time");
+        assert_eq!(
+            out.len(),
+            3,
+            "no NoteOffs of its own after the first block: {out:?}"
+        );
+        assert_eq!(
+            plugin.params.pattern.take_previews(),
+            0,
+            "▶ dropped while off"
+        );
+
+        // On again: it plays from where the song is.
+        plugin.test_bypass = false;
+        plugin.params.pattern.set_midi_control(false);
+        let from = from + at_step(8.0);
+        let out = run(&mut plugin, from, from + at_step(4.0), true, &[]);
+        assert!(!played(&out).is_empty());
     }
 
     #[test]
