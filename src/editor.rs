@@ -2779,6 +2779,8 @@ mod tests {
     /// The pictures in `docs/MANUAL.md`, as PPM in `target/manual/` (cropped and turned into PNG
     /// in `docs/images/`): a neutral example beat at the start size with the transport running
     /// (the playhead on step 5), the same with a velocity lane open, and the import panel open.
+    /// Also `readme.ppm`, the overview at the top of the README and the manual
+    /// (`docs/images/overview.png`, uncropped): see [`render_readme_overview`].
     /// Run with `--ignored`.
     #[test]
     #[ignore]
@@ -2893,6 +2895,110 @@ mod tests {
                 draw_editor(ui, &params, &setter, Some(4), &mut editor_ui)
             });
         }
+        render_readme_overview(&dir.join("readme.ppm"));
+    }
+
+    /// The overview picture for the README and the top of the manual: family colours on, and a
+    /// two-bar groove in which every family plays (kick, snare and clap, hi-hats, toms, crash and
+    /// ride, shaker and cowbell), with accents, a row accent, ratchets, a row of its own length and
+    /// the hi-hats' velocity lane open (a crescendo). Its own pattern, so the other pictures stay
+    /// as they are.
+    fn render_readme_overview(path: &std::path::Path) {
+        let params = Arc::new(DrumanyParams::default());
+        let pattern = &params.pattern;
+        let names = [
+            "Kick",
+            "Snare",
+            "HH Closed",
+            "HH Open",
+            "Rim",
+            "Clap",
+            "Tom Low",
+            "Tom High",
+            "Crash",
+            "Ride",
+            "Shaker",
+            "Cowbell",
+            "",
+            "",
+            "",
+            "",
+        ]
+        .map(String::from);
+        pattern.set_rows(&std::array::from_fn(|row| 36 + row as u8), &names);
+        let a = pattern.slot(0);
+        a.clear();
+        a.set_length(32);
+        let on = |row: usize, steps: &[usize]| {
+            for &step in steps {
+                a.set_step(row, step, true);
+            }
+        };
+        on(0, &[0, 6, 10, 16, 22, 26]);
+        on(1, &[4, 12, 20, 28, 30]);
+        let hats: Vec<usize> = (0..32)
+            .step_by(2)
+            .filter(|s| ![14, 30].contains(s))
+            .collect();
+        on(2, &hats);
+        on(3, &[14, 30]);
+        on(4, &[7, 23]);
+        on(5, &[12, 28]);
+        on(6, &[27, 29]);
+        on(7, &[24, 25]);
+        on(8, &[0]);
+        on(9, &[17, 19, 21]);
+        on(10, &[1, 3, 5, 7, 9, 11]);
+        on(11, &[10, 26]);
+        // A snare roll at the end, the clap doubled, the shaker on 12 against 16.
+        a.set_ratchet(1, 30, 3);
+        a.set_ratchet(5, 28, 2);
+        a.set_row_length(10, 12);
+        // Accents on the beats, and the snare's own on its last backbeat.
+        for step in [0, 8, 16, 24] {
+            a.set_accent(step, true);
+        }
+        a.set_row_accent(1, 28, true);
+        // B–D aren't empty either: a few steps each, so their buttons aren't dimmed.
+        for p in 1..4 {
+            let slot = pattern.slot(p);
+            slot.clear();
+            for step in [0, 4, 8, 12] {
+                slot.set_step(0, step + p % 2 * 2, true);
+            }
+            slot.set_step(1, 4, true);
+            slot.set_step(1, 12, true);
+        }
+        // The hi-hats swell over the two bars.
+        for (i, &step) in hats.iter().enumerate() {
+            a.set_step_velocity(2, step, 40 + (i * 80 / (hats.len() - 1)) as u8);
+        }
+
+        crate::family_colours::set(true);
+        crate::family_colours::set_own(crate::theme::Family::Cymbal, None);
+        let host = crate::preview::NoHost;
+        let setter = ParamSetter::new(&host);
+        let mut editor_ui = EditorUi {
+            patterns: PatternBarUi::new(pattern),
+            velocity_row: Some(2),
+            name_edit: None,
+            row_clipboard: None,
+            colours_open: false,
+            draw_every: 1,
+            import: ImportUi::default(),
+            pads: PadsUi::default(),
+            paint: None,
+            press_modifiers: egui::Modifiers::NONE,
+            history: History::default(),
+            preview_flash: None,
+            velocity_line: None,
+            velocity_free: None,
+            velocity_lane_rows: VELOCITY_LANE_ROWS,
+        };
+        crate::preview::render(WIDTH, HEIGHT, visuals(), fonts(), path, |ui| {
+            draw_editor(ui, &params, &setter, Some(4), &mut editor_ui)
+        });
+        crate::family_colours::set(false);
     }
 
     /// One editor frame at the start size with these input events and live modifiers.
