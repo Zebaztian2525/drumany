@@ -203,6 +203,8 @@ The grid is where the beat lives.
   - its **name**. Double-click to rename it. A name is shown in **red** when your kit has no pad for it; a row shown as "–" is empty and plays nothing;
   - **M** (mute) and **S** (solo). They apply to the row in all patterns. When any row is soloed, only soloed rows play;
   - **V** opens the row's velocity lane;
+  - **▶** plays the row's note once, so you can hear which sound it is (see
+    [Hearing a row](#hearing-a-row));
   - **Note**: the MIDI note the row plays;
   - **Acc**: the row's accent note, or "–" for none (see [Accent notes](#accent-notes));
   - **L**: the row's own length, or "–" when it follows the pattern (see
@@ -250,12 +252,12 @@ changed in the window, one step at a time, up to 100 steps:
 - a MIDI import (with **Split across patterns** and **Match to kit**: one step);
 - **Get pad names** and **Match by name**.
 
-A whole drag (drawing or erasing steps, a velocity lane, dragging a Note, Acc, L or Ch box) is one
-step, and so are mouse-wheel turns on one box close together. Hover over a button to see what it
-will undo or redo ("Undo: Import Groove 09.mid"); a dimmed button has nothing to do. Changing
-something after an Undo clears what Redo could bring back.
+A whole drag (drawing or erasing steps, a velocity lane or a straight line in it, dragging a
+Note, Acc, L or Ch box) is one step, and so are mouse-wheel turns on one box close together.
+Hover over a button to see what it will undo or redo ("Undo: Import Groove 09.mid"); a dimmed
+button has nothing to do. Changing something after an Undo clears what Redo could bring back.
 
-Not in the history: the GROOVE knobs (they are Bitwig parameters: use Bitwig's own Undo), which
+Not in the history: hearing a row (**▶**), the GROOVE knobs (they are Bitwig parameters: use Bitwig's own Undo), which
 pattern is shown or playing, and the MIDI settings. The history lives only while the window's
 Drumany is loaded; it isn't saved with the project.
 
@@ -308,9 +310,19 @@ Click **V** on a row to open its velocity lane under it.
 ![A velocity lane](images/velocity.png)
 
 - **Click or drag** in the lane to set each step's velocity (1–127).
+- **Ctrl+drag** (**⌘+drag** on macOS) draws a straight line from where you start to the pointer,
+  with the velocity at its end. Let go, and every step along the line gets the velocity on the
+  line: a crescendo or a fade in one stroke. One Undo step.
 - **Double-click** a bar to return it to "follow Velocity Normal", shown faded.
 
 Why? Soft hi-hats between loud ones, or a snare roll that builds, without changing the knobs for the whole pattern.
+
+### Hearing a row
+
+Click **▶** on a row to hear it: Drumany plays the row's note once, on the row's channel, at
+Velocity Normal. It works while the transport is stopped too, and for muted rows (**M**), so you
+can find the right sound without starting playback or changing the pattern. It isn't an edit:
+nothing changes, and there's nothing to undo. The button lights while the note sounds.
 
 ### Notes and names
 
@@ -708,7 +720,9 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
 | Row name | Right-click | Row menu: copy, paste, move, fill or clear the row's steps (shown pattern) |
 | M / S | Click | Mute / solo the row (all patterns) |
 | V | Click | Open/close the row's velocity lane |
+| ▶ | Click | Play the row's note once (stopped or muted too) |
 | Velocity lane | Click / drag | Set the step's velocity |
+| Velocity lane | Ctrl+drag (⌘+drag on macOS) | A straight line; set along it on release |
 | Velocity lane | Double-click | Back to Velocity Normal |
 | Note box | Scroll / drag | Change the row's note |
 | Note box | Double-click | Back to the row's default note |

@@ -2,6 +2,17 @@
 
 All notable changes to Drumany are listed here.
 
+## 0.7.0 – 2026-12-14
+
+New features, both asked for by a user.
+
+- A **▶** button on each row, after M S V: a click plays the row's note once on its channel, at
+  Velocity Normal, also while the transport is stopped and for muted rows. It doesn't change the
+  pattern and isn't an Undo step. (#10)
+- Straight lines in the velocity lane: **Ctrl+drag** (**⌘+drag** on macOS) draws a line from
+  where you start to the pointer, shown while you drag; on release, every step along it gets the
+  velocity on the line. One Undo step. A plain drag works as before. (#11)
+
 ## 0.6.0 – 2026-12-13
 
 New feature.

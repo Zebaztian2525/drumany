@@ -141,6 +141,16 @@ const DROP_HINT_PADDING_Y: f32 = 10.0;
 const ROW_MENU_WIDTH: f32 = 150.0;
 /// Space between a row name and its M button.
 const NAME_PADDING: f32 = 6.0;
+/// The ▶ button lit while its note sounds.
+const PREVIEW_ON: Color32 = crate::theme::VELOCITY_BAR;
+/// The ▶ over the column, among the headings M S V (points high: about their capitals).
+const PREVIEW_HEADING: f32 = 8.0;
+/// The ▶ mark's height, as a share of its button's.
+const PREVIEW_MARK: f32 = 0.42;
+/// A straight line in the velocity lane: its colour, width and the dots at its ends (points).
+const VELOCITY_LINE: Color32 = crate::theme::KNOB_POINTER;
+const VELOCITY_LINE_WIDTH: f32 = 2.0;
+const VELOCITY_LINE_DOT: f32 = 2.5;
 
 /// GUI-only state, not saved with the plugin.
 pub(crate) struct EditorUi {
@@ -167,6 +177,18 @@ pub(crate) struct EditorUi {
     press_modifiers: egui::Modifiers,
     /// Undo / Redo.
     history: History,
+    /// The row whose ▶ was clicked last, and when (egui time): lit while its note sounds.
+    preview_flash: Option<(usize, f64)>,
+    /// A straight line being drawn in the velocity lane (Ctrl/⌘ + drag).
+    velocity_line: Option<VelocityLine>,
+}
+
+/// A straight line in the open velocity lane, from where the Ctrl/⌘ + drag started to the
+/// pointer. On release every step along it gets the velocity on the line.
+#[derive(Clone, Copy, Debug)]
+struct VelocityLine {
+    start: Pos2,
+    end: Pos2,
 }
 
 /// What the row menu (right-click on a row name) asks for, on the shown pattern.
@@ -210,6 +232,8 @@ pub fn create(
             paint: None,
             press_modifiers: egui::Modifiers::NONE,
             history: History::default(),
+            preview_flash: None,
+            velocity_line: None,
         },
         |ctx, _| {
             // The language every Drumany uses, from the config file.
@@ -736,8 +760,8 @@ fn draw_grid(
     // The cells fill the space left over.
     let grid_left = area.left()
         + name_width
-        + 3.0 * button_size_max
-        + 4.0 * button_gap
+        + 4.0 * button_size_max
+        + 5.0 * button_gap
         + NOTE_WIDTH * s
         + button_gap
         + ACCENT_NOTE_WIDTH * s
@@ -816,10 +840,15 @@ fn draw_grid(
     {
         let mute_x = area.left() + name_width;
         let column = |i: f32| mute_x + i * (button_size_max + button_gap);
-        let note_x = column(3.0);
+        let note_x = column(4.0);
         let accent_x = note_x + NOTE_WIDTH * s + button_gap;
         let length_x = accent_x + ACCENT_NOTE_WIDTH * s + button_gap;
         let center_y = accent_top + cell_h / 2.0;
+        let preview_heading = Rect::from_center_size(
+            Pos2::new(column(3.0) + button_size_max / 2.0, center_y),
+            Vec2::splat(PREVIEW_HEADING * s),
+        );
+        paint_play_triangle(ui, preview_heading, crate::theme::DIM_TEXT);
         for (x, text) in [
             (column(0.0) + button_size_max / 2.0, "M"),
             (column(1.0) + button_size_max / 2.0, "S"),
@@ -929,8 +958,20 @@ fn draw_grid(
             editor_ui.velocity_row = if velocity_open { None } else { Some(row) };
         }
         crate::help::tip_at(ui, button(velocity_x), ("vel", row), t().velocity_tip);
+        let preview_x = velocity_x + button_size_max + button_gap;
+        let now = ui.input(|i| i.time);
+        let sounding = editor_ui
+            .preview_flash
+            .is_some_and(|(r, at)| r == row && now - at < crate::PREVIEW_SECONDS as f64);
+        if preview_button(ui, s, row, button(preview_x), sounding) {
+            pattern.request_preview(row);
+            editor_ui.preview_flash = Some((row, now));
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f32(crate::PREVIEW_SECONDS));
+        }
+        crate::help::tip_at(ui, button(preview_x), ("preview", row), t().preview_tip);
         let note_rect = Rect::from_min_size(
-            Pos2::new(velocity_x + button_size_max + button_gap, button_y),
+            Pos2::new(preview_x + button_size_max + button_gap, button_y),
             Vec2::new(NOTE_WIDTH * s, button_size),
         );
         note_display(ui, note_rect, s, pattern, row);
@@ -997,12 +1038,31 @@ fn draw_grid(
 
         if editor_ui.velocity_row == Some(row) {
             let normal = params.velocity_normal.value() as u8;
+            let lane = Rect::from_min_max(
+                Pos2::new(step_x(0), y),
+                Pos2::new(step_x(NUM_STEPS - 1) + cell_w, y + velocity_lane_h),
+            );
+            let centers: [f32; NUM_STEPS] = std::array::from_fn(|step| step_x(step) + cell_w / 2.0);
+            let line = follow_velocity_line(ui, lane, &centers, slot, row, editor_ui);
             for step in 0..NUM_STEPS {
                 let column = Rect::from_min_size(
                     Pos2::new(step_x(step), y),
                     Vec2::new(cell_w, velocity_lane_h),
                 );
-                velocity_bar(ui, column, s, slot, row, step, normal, row_length);
+                velocity_bar(
+                    ui,
+                    column,
+                    s,
+                    slot,
+                    row,
+                    step,
+                    normal,
+                    row_length,
+                    line.is_none(),
+                );
+            }
+            if let Some(line) = line {
+                paint_velocity_line(ui, s, lane, line);
             }
             y += velocity_lane_h + cell_gap;
         }
@@ -1184,8 +1244,117 @@ fn dim_if_outside(color: Color32, step: usize, length: usize) -> Color32 {
     }
 }
 
+/// The velocity at `y` in the velocity lane `lane`: the bottom is 1, the top 127.
+fn velocity_at(lane: Rect, y: f32) -> u8 {
+    let fraction = (lane.bottom() - y) / lane.height();
+    (fraction * 127.0).round().clamp(1.0, 127.0) as u8
+}
+
+/// The steps a straight line from `start` to `end` in the velocity lane `lane` sets, with their
+/// velocities: from the step nearest the start to the one nearest the end (by the columns'
+/// `centers`), each at the line's height above its centre (a centre past an end takes that end's
+/// height).
+fn velocity_line_steps(
+    lane: Rect,
+    centers: &[f32; NUM_STEPS],
+    start: Pos2,
+    end: Pos2,
+) -> Vec<(usize, u8)> {
+    let nearest = |x: f32| {
+        (0..NUM_STEPS)
+            .min_by(|&a, &b| (centers[a] - x).abs().total_cmp(&(centers[b] - x).abs()))
+            .unwrap()
+    };
+    let (first, last) = (nearest(start.x), nearest(end.x));
+    let (from, to) = (first.min(last), first.max(last));
+    (from..=to)
+        .map(|step| {
+            let along = if end.x == start.x {
+                1.0
+            } else {
+                ((centers[step] - start.x) / (end.x - start.x)).clamp(0.0, 1.0)
+            };
+            let y = start.y + along * (end.y - start.y);
+            (step, velocity_at(lane, y))
+        })
+        .collect()
+}
+
+/// Ctrl/⌘ + drag in the velocity lane `lane` of `row`: starts, follows and (on release) applies
+/// a straight line. Returns the line while it's being drawn (the bars then don't take the drag).
+/// One Undo step, as a drag is.
+fn follow_velocity_line(
+    ui: &egui::Ui,
+    lane: Rect,
+    centers: &[f32; NUM_STEPS],
+    slot: &Slot,
+    row: usize,
+    editor_ui: &mut EditorUi,
+) -> Option<VelocityLine> {
+    let (pressed, down, origin, latest) = ui.input(|i| {
+        (
+            i.pointer.primary_pressed(),
+            i.pointer.primary_down(),
+            i.pointer.press_origin(),
+            i.pointer.latest_pos(),
+        )
+    });
+    if pressed && editor_ui.press_modifiers.command {
+        if let Some(origin) = origin.filter(|o| lane.contains(*o)) {
+            editor_ui.velocity_line = Some(VelocityLine {
+                start: origin,
+                end: origin,
+            });
+        }
+    }
+    let mut line = editor_ui.velocity_line?;
+    if let Some(pointer) = latest {
+        line.end = pointer;
+    }
+    if down {
+        editor_ui.velocity_line = Some(line);
+        return Some(line);
+    }
+    editor_ui.velocity_line = None;
+    for (step, velocity) in velocity_line_steps(lane, centers, line.start, line.end) {
+        slot.set_step_velocity(row, step, velocity);
+    }
+    None
+}
+
+/// The line being drawn, and the velocity at its end.
+fn paint_velocity_line(ui: &egui::Ui, s: f32, lane: Rect, line: VelocityLine) {
+    let painter = ui.painter();
+    let clamp = |p: Pos2| {
+        Pos2::new(
+            p.x.clamp(lane.left(), lane.right()),
+            p.y.clamp(lane.top(), lane.bottom()),
+        )
+    };
+    let (start, end) = (clamp(line.start), clamp(line.end));
+    painter.line_segment(
+        [start, end],
+        Stroke::new(VELOCITY_LINE_WIDTH * s, VELOCITY_LINE),
+    );
+    painter.circle_filled(start, VELOCITY_LINE_DOT * s, VELOCITY_LINE);
+    painter.circle_filled(end, VELOCITY_LINE_DOT * s, VELOCITY_LINE);
+    let above = end.y - lane.top() > VALUE_FONT_SIZE * s + 4.0 * s;
+    painter.text(
+        end + Vec2::new(0.0, if above { -4.0 * s } else { 4.0 * s }),
+        if above {
+            Align2::CENTER_BOTTOM
+        } else {
+            Align2::CENTER_TOP
+        },
+        velocity_at(lane, end.y).to_string(),
+        FontId::proportional(VALUE_FONT_SIZE * s),
+        TEXT,
+    );
+}
+
 /// One step's velocity bar. Drag (or click) sets the value from the pointer height, double click
-/// returns it to "follow Velocity Normal" (0), shown faded at the Velocity Normal height.
+/// returns it to "follow Velocity Normal" (0), shown faded at the Velocity Normal height. Not
+/// `editable` while a straight line is drawn over the lane.
 #[allow(clippy::too_many_arguments)]
 fn velocity_bar(
     ui: &egui::Ui,
@@ -1196,20 +1365,19 @@ fn velocity_bar(
     step: usize,
     normal: u8,
     length: usize,
+    editable: bool,
 ) {
     let response = ui.interact(
         column,
         Id::new(("velocity", row, step)),
         Sense::click_and_drag(),
     );
-    let editing = response.is_pointer_button_down_on();
-    if response.double_clicked() {
+    let editing = editable && response.is_pointer_button_down_on();
+    if editable && response.double_clicked() {
         slot.set_step_velocity(row, step, 0);
     } else if editing {
         if let Some(pointer) = response.interact_pointer_pos() {
-            let fraction = (column.bottom() - pointer.y) / column.height();
-            let velocity = (fraction * 127.0).round().clamp(1.0, 127.0) as u8;
-            slot.set_step_velocity(row, step, velocity);
+            slot.set_step_velocity(row, step, velocity_at(column, pointer.y));
         }
     }
 
@@ -1721,6 +1889,41 @@ fn label(ui: &egui::Ui, x: f32, center_y: f32, s: f32, text: &str) {
 }
 
 /// Small square M/S/V button. Returns true when clicked.
+/// A row's ▶ button: a click plays the row's note once. Lit while it sounds. Returns the click.
+fn preview_button(ui: &egui::Ui, s: f32, row: usize, rect: Rect, sounding: bool) -> bool {
+    let clicked = ui
+        .interact(rect, Id::new(("preview", row)), Sense::click())
+        .clicked();
+    let (fill, mark) = if sounding {
+        (PREVIEW_ON, BACKGROUND)
+    } else {
+        (BUTTON_OFF, TEXT)
+    };
+    ui.painter().rect_filled(rect, corner_radius(s), fill);
+    let size = rect.height().min(rect.width()) * PREVIEW_MARK;
+    paint_play_triangle(
+        ui,
+        Rect::from_center_size(rect.center(), Vec2::splat(size)),
+        mark,
+    );
+    clicked
+}
+
+/// A ▶ in `rect` (drawn rather than a glyph: Open Sans has none), its centre of mass in the
+/// middle.
+fn paint_play_triangle(ui: &egui::Ui, rect: Rect, color: Color32) {
+    let h = rect.height();
+    let w = h * 0.87;
+    let left = rect.center().x - w / 3.0;
+    let points = vec![
+        Pos2::new(left, rect.center().y - h / 2.0),
+        Pos2::new(left + w, rect.center().y),
+        Pos2::new(left, rect.center().y + h / 2.0),
+    ];
+    ui.painter()
+        .add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+}
+
 fn toggle_button(
     ui: &egui::Ui,
     s: f32,
@@ -1931,6 +2134,8 @@ mod tests {
                 paint: None,
                 press_modifiers: egui::Modifiers::NONE,
                 history: History::default(),
+                preview_flash: None,
+                velocity_line: None,
             };
             crate::preview::render(width, height, visuals(), fonts(), &dir.join(file), |ui| {
                 draw_editor(ui, &params, &setter, Some(4), &mut editor_ui)
@@ -1958,6 +2163,8 @@ mod tests {
                 paint: None,
                 press_modifiers: egui::Modifiers::NONE,
                 history: History::default(),
+                preview_flash: None,
+                velocity_line: None,
             };
             crate::preview::render(min_w, min_h, visuals(), fonts(), &dir.join(file), |ui| {
                 draw_editor(ui, &params, &setter, Some(4), &mut editor_ui)
@@ -2000,6 +2207,8 @@ mod tests {
                 paint: None,
                 press_modifiers: egui::Modifiers::NONE,
                 history: History::default(),
+                preview_flash: None,
+                velocity_line: None,
             };
             crate::preview::render_hovering(
                 min_w,
@@ -2076,6 +2285,8 @@ mod tests {
             paint: None,
             press_modifiers: egui::Modifiers::NONE,
             history: History::default(),
+            preview_flash: None,
+            velocity_line: None,
         };
         // Names of 32 characters, too wide: they end in "…" (after the match above).
         params
@@ -2427,6 +2638,8 @@ mod tests {
                 paint: None,
                 press_modifiers: egui::Modifiers::NONE,
                 history: History::default(),
+                preview_flash: None,
+                velocity_line: None,
             };
             crate::preview::render(WIDTH, HEIGHT, visuals(), fonts(), &dir.join(file), |ui| {
                 draw_editor(ui, &params, &setter, Some(4), &mut editor_ui)
@@ -3043,6 +3256,8 @@ mod tests {
             paint: None,
             press_modifiers: egui::Modifiers::NONE,
             history: History::default(),
+            preview_flash: None,
+            velocity_line: None,
         };
         frame(&ctx, &params, &mut editor_ui, vec![], egui::Modifiers::NONE);
         let slot = params.pattern.slot(0);
@@ -3093,6 +3308,8 @@ mod tests {
             paint: None,
             press_modifiers: egui::Modifiers::NONE,
             history: History::default(),
+            preview_flash: None,
+            velocity_line: None,
         };
         frame(&ctx, &params, &mut editor_ui, vec![], egui::Modifiers::NONE);
         (ctx, params, editor_ui)
@@ -3265,6 +3482,153 @@ mod tests {
         drag(&ctx, &params, &mut ui, &points, none, 1);
         let accents: Vec<usize> = (0..NUM_STEPS).filter(|&s| slot.is_accent(s)).collect();
         assert_eq!(accents, [0, 2, 4]);
+    }
+
+    #[test]
+    fn a_rows_play_button_asks_for_its_note_without_changing_anything() {
+        let (ctx, params, mut ui) = empty_editor();
+        let none = egui::Modifiers::NONE;
+        params.pattern.set_muted(3, true);
+        let before = crate::history::Snapshot::of(&params.pattern);
+        params.pattern.take_previews();
+        click(&ctx, &params, &mut ui, Id::new(("preview", 3)), none, none);
+        assert_eq!(
+            params.pattern.take_previews(),
+            1 << 3,
+            "row 3, muted or not"
+        );
+        assert_eq!(params.pattern.take_previews(), 0, "taken once");
+        assert_eq!(
+            ui.preview_flash.map(|(row, _)| row),
+            Some(3),
+            "lit while it sounds"
+        );
+        assert_eq!(crate::history::Snapshot::of(&params.pattern), before);
+        assert_eq!(ui.history.undo_label(), None, "no Undo step");
+    }
+
+    #[test]
+    fn velocity_line_steps_follow_the_line_between_the_nearest_columns() {
+        // A lane 127 points high, so y and velocity are 127 apart; columns every 10 points.
+        let lane = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(320.0, 127.0));
+        let centers: [f32; NUM_STEPS] = std::array::from_fn(|step| 5.0 + 10.0 * step as f32);
+        let up = velocity_line_steps(lane, &centers, Pos2::new(5.0, 117.0), Pos2::new(95.0, 27.0));
+        let expected: Vec<(usize, u8)> = (0..10).map(|k| (k, 10 + 10 * k as u8)).collect();
+        assert_eq!(up, expected);
+        // Drawn right to left: the same steps.
+        let down =
+            velocity_line_steps(lane, &centers, Pos2::new(95.0, 27.0), Pos2::new(5.0, 117.0));
+        assert_eq!(down, expected);
+        // Ends between centres: the end columns take the ends' heights; outside the lane, 1–127.
+        let short = velocity_line_steps(
+            lane,
+            &centers,
+            Pos2::new(13.0, 200.0),
+            Pos2::new(27.0, -50.0),
+        );
+        assert_eq!(short, [(1, 1), (2, 127)]);
+        // Not moved: just that step.
+        let dot = velocity_line_steps(lane, &centers, Pos2::new(44.0, 63.5), Pos2::new(44.0, 63.5));
+        assert_eq!(dot, [(4, 64)]);
+    }
+
+    #[test]
+    fn ctrl_drag_in_the_velocity_lane_draws_a_straight_line_set_on_release_as_one_undo_step() {
+        i18n::set_lang(Lang::En);
+        let (ctx, params, mut ui) = empty_editor();
+        let slot = params.pattern.slot(0);
+        let none = egui::Modifiers::NONE;
+        click(&ctx, &params, &mut ui, Id::new(("vel", 2)), none, none);
+        assert_eq!(ui.velocity_row, Some(2));
+        // The lane settles in the frame after it opens.
+        frame(&ctx, &params, &mut ui, vec![], none);
+        let settled = ctx.read_response(Id::new(("velocity", 2, 0))).unwrap().rect;
+        frame(&ctx, &params, &mut ui, vec![], none);
+        assert_eq!(
+            ctx.read_response(Id::new(("velocity", 2, 0))).unwrap().rect,
+            settled
+        );
+        let bar = |step: usize| {
+            ctx.read_response(Id::new(("velocity", 2, step)))
+                .expect("velocity bar drawn")
+                .rect
+        };
+        let at = |step: usize, velocity: f32| {
+            let rect = bar(step);
+            Pos2::new(
+                rect.center().x,
+                rect.bottom() - rect.height() * velocity / 127.0,
+            )
+        };
+        let ctrl = egui::Modifiers::COMMAND;
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: ctrl,
+        };
+        let (start, end) = (at(4, 20.0), at(12, 120.0));
+        frame(
+            &ctx,
+            &params,
+            &mut ui,
+            vec![egui::Event::PointerMoved(start), button(start, true)],
+            ctrl,
+        );
+        frame(
+            &ctx,
+            &params,
+            &mut ui,
+            vec![egui::Event::PointerMoved(at(8, 100.0))],
+            ctrl,
+        );
+        frame(
+            &ctx,
+            &params,
+            &mut ui,
+            vec![egui::Event::PointerMoved(end)],
+            ctrl,
+        );
+        assert!(ui.velocity_line.is_some(), "shown while dragging");
+        assert!(
+            (0..NUM_STEPS).all(|step| slot.step_velocity(2, step) == 0),
+            "nothing set before the release"
+        );
+        frame(&ctx, &params, &mut ui, vec![button(end, false)], ctrl);
+        frame(&ctx, &params, &mut ui, vec![], none);
+        assert!(ui.velocity_line.is_none());
+        let set: Vec<(usize, u8)> = (0..NUM_STEPS)
+            .filter(|&step| slot.step_velocity(2, step) != 0)
+            .map(|step| (step, slot.step_velocity(2, step)))
+            .collect();
+        assert_eq!(set.first().map(|&(step, _)| step), Some(4));
+        assert_eq!(set.last().map(|&(step, _)| step), Some(12));
+        assert_eq!(set.len(), 9);
+        assert!(
+            set[0].1.abs_diff(20) <= 1 && set[8].1.abs_diff(120) <= 1,
+            "{set:?}"
+        );
+        assert!(
+            set.windows(2).all(|w| w[1].1 > w[0].1),
+            "rising evenly: {set:?}"
+        );
+        // One Undo step takes the whole line back.
+        assert_eq!(ui.history.undo_label(), Some("Velocity A"));
+        ui.history.undo(&params.pattern);
+        assert!((0..NUM_STEPS).all(|step| slot.step_velocity(2, step) == 0));
+
+        // A plain drag works as before: the bar it starts on follows the pointer.
+        frame(&ctx, &params, &mut ui, vec![], none);
+        drag(
+            &ctx,
+            &params,
+            &mut ui,
+            &[at(20, 50.0), at(21, 90.0)],
+            none,
+            1,
+        );
+        assert!(slot.step_velocity(2, 20).abs_diff(90) <= 1);
+        assert!(ui.velocity_line.is_none());
     }
 
     #[test]

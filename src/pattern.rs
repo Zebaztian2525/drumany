@@ -440,6 +440,9 @@ pub struct Pattern {
     /// Set by the audio thread: MIDI control in Gate mode with no note held, nothing plays.
     /// Not saved.
     silent: AtomicBool,
+    /// Bit `n`: the GUI wants row `n` heard once (its ▶ button). The audio thread takes them all
+    /// at the start of a block: a lock-free queue of at most one request per row. Not saved.
+    previews: AtomicU16,
 }
 
 /// Note name with Bitwig's octave numbering: 36 = "C1", 60 = "C3", 0 = "C-2", 127 = "G8".
@@ -519,6 +522,7 @@ impl Default for Pattern {
             midi_base_note: AtomicU8::new(0),
             midi_thru: AtomicBool::new(true),
             silent: AtomicBool::new(false),
+            previews: AtomicU16::new(0),
         };
         pattern.set(state);
         pattern
@@ -786,6 +790,16 @@ impl Pattern {
 
     pub fn set_silent(&self, silent: bool) {
         self.silent.store(silent, Ordering::Relaxed);
+    }
+
+    /// GUI: play row `row`'s note once (the ▶ button), whatever the transport does.
+    pub fn request_preview(&self, row: usize) {
+        self.previews.fetch_or(1 << row, Ordering::Relaxed);
+    }
+
+    /// Audio thread: the rows asked to be heard since the last call (bit `n` = row `n`).
+    pub fn take_previews(&self) -> u16 {
+        self.previews.swap(0, Ordering::Relaxed)
     }
 
     /// Auto-Advance: the pattern playing in `bar` (counted from the song start, 0-based) and

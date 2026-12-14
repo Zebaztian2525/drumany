@@ -8,7 +8,9 @@ Bitwig's transport.
 
 ## Features
 
-- 16 rows × 32 steps with accents, ratchets and velocity per step, all in the grid
+- 16 rows × 32 steps with accents, ratchets and velocity per step, all in the grid; Ctrl+drag
+  draws a straight velocity line (a crescendo or a fade in one stroke)
+- A ▶ button per row to hear its sound, also while stopped
 - Two kinds of accent: a whole step, or one row on one step, plus accent notes for kits with
   accent samples (such as 808 "BD Acc" pads)
 - Eight patterns A–H, each with its own length and Rate as a note value (1/1 to 1/32T,

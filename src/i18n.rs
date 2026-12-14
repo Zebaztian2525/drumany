@@ -179,6 +179,8 @@ pub struct Text {
     pub mute_tip: &'static str,
     pub solo_tip: &'static str,
     pub velocity_tip: &'static str,
+    /// A row's ▶ button.
+    pub preview_tip: &'static str,
     pub get_pad_names_tip: &'static str,
     pub match_by_name_tip: &'static str,
     pub pattern_length_tip: &'static str,
@@ -449,7 +451,10 @@ note no pad uses; give it a note or a name that is in the kit.",
                   one (Enter keeps it, Esc cancels).",
     mute_tip: "Mute the row (in every pattern).",
     solo_tip: "Solo: when any row is soloed, only soloed rows play (in every pattern).",
-    velocity_tip: "Open the row's velocity lane: click or drag to set each step's velocity.",
+    velocity_tip: "Open the row's velocity lane: click or drag to set each step's velocity. \
+                   Ctrl+drag (Cmd+drag on macOS): a straight line, set on release.",
+    preview_tip: "Hear the row: plays its note once, at Velocity Normal, also when stopped or \
+                  muted.",
     get_pad_names_tip: "Name every row after the pad on its note, in the Drum Machine on the \
                         selected track. Needs Drumany Helper.",
     match_by_name_tip: "Make the rows mirror the kit: each row gets the note of the pad with its \
@@ -731,7 +736,9 @@ kitet.",
     mute_tip: "Tysta raden (i alla mönster).",
     solo_tip: "Solo: när någon rad är solo spelar bara solo-raderna (i alla mönster).",
     velocity_tip: "Öppna radens velocity-fält: klicka eller dra för att ställa varje stegs \
-                   velocity.",
+                   velocity. Ctrl+dra (Cmd+dra på macOS): en rak linje, som sätts när du släpper.",
+    preview_tip: "Lyssna på raden: spelar dess not en gång, med Velocity Normal, även när \
+                  transporten står still eller raden är tystad (M).",
     get_pad_names_tip: "Ge varje rad namnet på paden på dess not, i Drum Machine på det \
                         markerade spåret. Kräver Drumany Helper.",
     match_by_name_tip: "Låt raderna spegla kitet: varje rad får noten för paden med dess namn \

@@ -63,6 +63,9 @@ const MAX_INPUT_EVENTS: usize = 1024;
 /// offset to a position the host gave for a mid-block loop restart, so it comes out late.)
 const LOOP_RESTART_SLACK: f64 = 1.0;
 
+/// How long a row's ▶ button holds its note, in seconds.
+pub(crate) const PREVIEW_SECONDS: f32 = 0.2;
+
 /// A note that is sounding on one row.
 #[derive(Clone, Copy)]
 struct SoundingNote {
@@ -125,6 +128,8 @@ struct Drumany {
     /// Where the part of the host's block being run starts, in samples: added to the timing of
     /// the events sent.
     out_offset: u32,
+    /// Per row: a note sounding from its ▶ button (see [`Self::run_previews`]).
+    previews: [Option<SoundingNote>; NUM_ROWS],
 }
 
 /// What the host says about the transport for one block.
@@ -277,6 +282,7 @@ impl Default for Drumany {
             midi_restart: false,
             input: Vec::with_capacity(MAX_INPUT_EVENTS),
             out_offset: 0,
+            previews: [None; NUM_ROWS],
         }
     }
 }
@@ -587,6 +593,7 @@ impl Drumany {
         input: &[NoteEvent<()>],
         out: &mut Out,
     ) {
+        self.run_previews(num_samples, out);
         // When the block crosses the loop end, run it in parts: up to the loop end, then from
         // the loop start, so what comes after the restart is at its real position.
         let mut transport = transport;
@@ -625,6 +632,50 @@ impl Drumany {
             match (split, transport.loop_range) {
                 (Some(_), Some((loop_start, _))) => transport.pos_beats = Some(loop_start),
                 _ => break,
+            }
+        }
+    }
+
+    /// The rows' ▶ buttons, at the start of the block (so before everything else it sends): a
+    /// row asked for gets its note on its channel at Velocity Normal, muted or not, playing or
+    /// not, and the NoteOff at the first block start [`PREVIEW_SECONDS`] later. Asked again while
+    /// it sounds, the note starts over. The pattern's own notes are left alone.
+    fn run_previews(&mut self, num_samples: u64, out: &mut Out) {
+        let pattern = &self.params.pattern;
+        let requested = pattern.take_previews();
+        let velocity = self.params.velocity_normal.value() as f32 / 127.0;
+        let length = (PREVIEW_SECONDS * self.sample_rate) as u64;
+        for (row, preview) in self.previews.iter_mut().enumerate() {
+            let asked = requested & (1 << row) != 0;
+            if let Some(sounding) = *preview {
+                if asked || sounding.off_in == 0 {
+                    out(NoteEvent::NoteOff {
+                        timing: 0,
+                        voice_id: None,
+                        channel: sounding.channel,
+                        note: sounding.note,
+                        velocity: 0.0,
+                    });
+                    *preview = None;
+                }
+            }
+            if asked {
+                let (note, channel) = (pattern.note(row), pattern.channel(row));
+                out(NoteEvent::NoteOn {
+                    timing: 0,
+                    voice_id: None,
+                    channel,
+                    note,
+                    velocity,
+                });
+                *preview = Some(SoundingNote {
+                    note,
+                    channel,
+                    off_in: length,
+                });
+            }
+            if let Some(sounding) = preview {
+                sounding.off_in = sounding.off_in.saturating_sub(num_samples);
             }
         }
     }
@@ -1140,6 +1191,7 @@ impl Plugin for Drumany {
 
     fn reset(&mut self) {
         self.sounding = [None; NUM_ROWS];
+        self.previews = [None; NUM_ROWS];
         self.scheduled = [[None; QUEUE_LEN]; NUM_ROWS];
         self.reset_position();
         self.midi.stop();
@@ -1347,6 +1399,88 @@ mod engine_tests {
 
     fn at_step(step: f64) -> i64 {
         (step * STEP as f64).round() as i64
+    }
+
+    /// Raw events from running stopped from sample `from` to `to`, as (song sample, event).
+    fn run_stopped_raw(plugin: &mut Drumany, from: i64, to: i64) -> Vec<(i64, NoteEvent<()>)> {
+        let mut result = Vec::new();
+        let mut start = from;
+        while start < to {
+            let len = BLOCK.min((to - start) as u64);
+            let transport = BlockTransport {
+                playing: false,
+                pos_beats: Some(start as f64 / (STEP * 4) as f64),
+                tempo: Some(TEMPO),
+                loop_range: None,
+            };
+            let mut sent = Vec::new();
+            plugin.run_block(transport, len, &[], &mut |e| sent.push(e));
+            result.extend(sent.into_iter().map(|e| (start + e.timing() as i64, e)));
+            start += len as i64;
+        }
+        result
+    }
+
+    #[test]
+    fn preview_plays_the_rows_note_once_while_stopped_even_when_muted() {
+        let mut plugin = setup();
+        let pattern = &plugin.params.pattern;
+        pattern.set_muted(2, true);
+        pattern.slot(0).clear();
+        let (note, channel) = (pattern.note(2), 5);
+        pattern.set_channel(2, channel);
+        pattern.request_preview(2);
+
+        let out = run_stopped_raw(&mut plugin, 0, (SAMPLE_RATE * 0.5) as i64);
+        // Velocity Normal (100 by default), at once; the NoteOff at the first block start
+        // 200 ms (9600 samples) later: block 19 of 512.
+        assert_eq!(
+            out,
+            vec![
+                (
+                    0,
+                    NoteEvent::NoteOn {
+                        timing: 0,
+                        voice_id: None,
+                        channel,
+                        note,
+                        velocity: 100.0 / 127.0
+                    }
+                ),
+                (
+                    19 * BLOCK as i64,
+                    NoteEvent::NoteOff {
+                        timing: 0,
+                        voice_id: None,
+                        channel,
+                        note,
+                        velocity: 0.0
+                    }
+                ),
+            ]
+        );
+        // Once: nothing more without another click.
+        assert!(run_stopped_raw(&mut plugin, 24_000, 48_000).is_empty());
+    }
+
+    #[test]
+    fn preview_again_while_it_sounds_starts_the_note_over_and_events_stay_in_order() {
+        let mut plugin = setup();
+        let pattern = &plugin.params.pattern;
+        pattern.request_preview(0);
+        pattern.request_preview(1);
+        let first = run_stopped_raw(&mut plugin, 0, 2048);
+        assert_eq!(first.len(), 2);
+        plugin.params.pattern.request_preview(0);
+        let again = run_stopped_raw(&mut plugin, 2048, 2560);
+        assert!(matches!(again[0].1, NoteEvent::NoteOff { note: 36, .. }));
+        assert!(matches!(again[1].1, NoteEvent::NoteOn { note: 36, .. }));
+        assert_eq!(again.len(), 2);
+
+        // While playing, the previews come first in the block and the pattern's notes after.
+        plugin.params.pattern.request_preview(3);
+        let out = run(&mut plugin, 0, at_step(4.0), true, &[]);
+        assert!(!out.is_empty());
     }
 
     #[test]
