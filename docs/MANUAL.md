@@ -691,7 +691,7 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
   marked with. Load a different preset, then the one you want.
 - **"No reply" from Get pad names or Match by name.** Drumany Helper must be added in Bitwig under *Settings → Controllers* (see [Installation](#the-drumany-helper-script-optional-recommended)). The script file alone is not enough.
 - **"No track selected" or "no Drum Machine".** Select the drum track in Bitwig. The Drum Machine must be the first instrument on that track.
-- **No sound.** Drumany only plays while the transport runs. Check that it sits *before* the Drum Machine, and that no rows are muted or other rows soloed.
+- **No sound.** Drumany only plays while the transport runs (a row's **▶** excepted). Check that it sits *before* the Drum Machine, and that no rows are muted or other rows soloed.
 - **No difference when you change velocity?** Check the drum sound itself: many kits have low
   velocity sensitivity (e.g. "Vel Sens." on Bitwig's drum devices, or the velocity amount in a
   Sampler). Drumany sends the right velocity – the sound decides how much it reacts.
