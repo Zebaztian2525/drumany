@@ -1,5 +1,6 @@
 //! Lock-free drum pattern model: eight patterns A–H ([`Slot`]) of 16 rows × 32 steps, each with
-//! an accent lane, per-step ratchets (1–4 hits), per-step velocity, its own length and its
+//! an accent lane, per-step ratchets (1–4 hits), per-step velocity and note length (gate), its
+//! own length and its
 //! Auto-Advance settings. Shared by all patterns: each row's MIDI note and name, and mute/solo.
 //!
 //! Everything the audio thread reads is stored in atomics so it can read the pattern while a GUI
@@ -32,6 +33,13 @@ pub const MAX_NAME_CHARS: usize = 32;
 const NO_ACCENT_NOTE: u8 = 255;
 /// The highest MIDI channel, counted from 0 (channel 16).
 pub const MAX_CHANNEL: u8 = 15;
+/// A step's own note length (gate), in percent of the time to the next hit on its row: the
+/// shortest and longest. 0 is stored for "the default".
+pub const MIN_GATE: u16 = 5;
+pub const MAX_GATE: u16 = 800;
+/// The default note length, in percent: what a step with no gate of its own plays (and what
+/// every step played before gates).
+pub const DEFAULT_GATE: u16 = 90;
 
 /// Bitwig Drum Machine pads, starting at C1 (36).
 pub const DEFAULT_NOTES: [u8; NUM_ROWS] = [
@@ -88,6 +96,7 @@ pub struct RowSteps {
     row_accents: u32,
     ratchets: u64,
     velocities: [u8; NUM_STEPS],
+    gates: [u16; NUM_STEPS],
     /// Own length (0 = follow the pattern's).
     length: u8,
 }
@@ -103,6 +112,8 @@ pub struct Slot {
     row_accents: [AtomicU32; NUM_ROWS],
     /// Velocity per step, 1–127, or 0 = follow the global Velocity Normal.
     velocities: [[AtomicU8; NUM_STEPS]; NUM_ROWS],
+    /// Note length per step, [`MIN_GATE`]–[`MAX_GATE`] percent, or 0 = [`DEFAULT_GATE`].
+    gates: [[AtomicU16; NUM_STEPS]; NUM_ROWS],
     /// Own length in steps, 1–32.
     length: AtomicU8,
     /// Per row: own length in steps, 1–32, or 0 = follow the pattern's length.
@@ -122,6 +133,7 @@ impl Slot {
             accent: AtomicU32::new(0),
             row_accents: Default::default(),
             velocities: Default::default(),
+            gates: Default::default(),
             length: AtomicU8::new(DEFAULT_PATTERN_LENGTH),
             row_lengths: Default::default(),
             rate: AtomicU8::new(0),
@@ -214,6 +226,17 @@ impl Slot {
         self.velocities[row][step].store(velocity.min(127), Ordering::Relaxed);
     }
 
+    /// Note length of `step` in `row`, in percent of the time to the next hit: [`MIN_GATE`]–
+    /// [`MAX_GATE`], or 0 = the default ([`DEFAULT_GATE`]).
+    pub fn step_gate(&self, row: usize, step: usize) -> u16 {
+        self.gates[row][step].load(Ordering::Relaxed)
+    }
+
+    /// 0 = the default; anything else is kept within [`MIN_GATE`]–[`MAX_GATE`].
+    pub fn set_step_gate(&self, row: usize, step: usize, gate: u16) {
+        self.gates[row][step].store(clamp_gate(gate), Ordering::Relaxed);
+    }
+
     /// Own length in steps, 1–32 (before the Length cap).
     pub fn length(&self) -> usize {
         (self.length.load(Ordering::Relaxed) as usize).clamp(1, NUM_STEPS)
@@ -286,13 +309,15 @@ impl Slot {
         self.in_chain.store(on, Ordering::Relaxed);
     }
 
-    /// `row`'s steps, with their row accents, ratchets, velocities and the row's own length.
+    /// `row`'s steps, with their row accents, ratchets, velocities, gates and the row's own
+    /// length.
     pub fn row(&self, row: usize) -> RowSteps {
         RowSteps {
             steps: self.row_steps(row),
             row_accents: self.row_accents(row),
             ratchets: self.ratchets[row].load(Ordering::Relaxed),
             velocities: std::array::from_fn(|step| self.step_velocity(row, step)),
+            gates: std::array::from_fn(|step| self.step_gate(row, step)),
             length: self.row_length(row) as u8,
         }
     }
@@ -305,6 +330,9 @@ impl Slot {
         for (step, &velocity) in steps.velocities.iter().enumerate() {
             self.set_step_velocity(row, step, velocity);
         }
+        for (step, &gate) in steps.gates.iter().enumerate() {
+            self.set_step_gate(row, step, gate);
+        }
         self.set_row_length(row, steps.length as usize);
     }
 
@@ -315,7 +343,7 @@ impl Slot {
         self.set_row(b, &steps_a);
     }
 
-    /// No steps in `row`: no row accents, ratchets or velocities either. Its length stays, as
+    /// No steps in `row`: no row accents, ratchets, velocities or gates either. Its length stays, as
     /// Clear keeps the pattern's.
     pub fn clear_row(&self, row: usize) {
         self.set_row(
@@ -325,6 +353,7 @@ impl Slot {
                 row_accents: 0,
                 ratchets: 0,
                 velocities: [0; NUM_STEPS],
+                gates: [0; NUM_STEPS],
                 length: self.row_length(row) as u8,
             },
         );
@@ -350,6 +379,7 @@ impl Slot {
             velocities: std::array::from_fn(|row| {
                 std::array::from_fn(|step| self.step_velocity(row, step))
             }),
+            gates: std::array::from_fn(|row| std::array::from_fn(|step| self.step_gate(row, step))),
             length: self.length() as u8,
             row_lengths: std::array::from_fn(|row| self.row_length(row) as u8),
             rate: self.rate.load(Ordering::Relaxed),
@@ -365,7 +395,7 @@ impl Slot {
         self.set_in_chain(state.in_chain);
     }
 
-    /// Steps, accent, ratchets, velocities, length, row lengths and Rate; not the Auto-Advance
+    /// Steps, accent, ratchets, velocities, gates, length, row lengths and Rate; not the Auto-Advance
     /// settings. Paste.
     pub fn set_content(&self, state: &SlotState) {
         self.set_hits(state);
@@ -374,7 +404,7 @@ impl Slot {
             .store(state.rate.min(crate::rate::RATES as u8), Ordering::Relaxed);
     }
 
-    /// Steps, row accents, ratchets, velocities, length and row lengths; not the accent lane,
+    /// Steps, row accents, ratchets, velocities, gates, length and row lengths; not the accent lane,
     /// Rate or Auto-Advance.
     /// MIDI import (which sets every row length to 0) and its undo.
     pub fn set_hits(&self, state: &SlotState) {
@@ -385,6 +415,9 @@ impl Slot {
             self.ratchets[row].store(state.ratchets[row], Ordering::Relaxed);
             for (step, &velocity) in state.velocities[row].iter().enumerate() {
                 self.set_step_velocity(row, step, velocity);
+            }
+            for (step, &gate) in state.gates[row].iter().enumerate() {
+                self.set_step_gate(row, step, gate);
             }
             self.set_row_length(row, state.row_lengths[row] as usize);
         }
@@ -400,6 +433,14 @@ impl Slot {
             rate: self.rate.load(Ordering::Relaxed),
             ..SlotState::empty()
         });
+    }
+}
+
+/// A gate as stored: 0 (the default) stays, anything else within [`MIN_GATE`]–[`MAX_GATE`].
+pub fn clamp_gate(gate: u16) -> u16 {
+    match gate {
+        0 => 0,
+        gate => gate.clamp(MIN_GATE, MAX_GATE),
     }
 }
 
@@ -885,8 +926,8 @@ impl<'a> PersistentField<'a, PatternState> for Pattern {
 mod tests {
     use super::*;
 
-    /// Row 1 of pattern C with a bit of everything: steps, a row accent, a ratchet, a velocity
-    /// and its own length.
+    /// Row 1 of pattern C with a bit of everything: steps, a row accent, a ratchet, a velocity,
+    /// a gate and its own length.
     fn busy_row(pattern: &Pattern) -> RowSteps {
         let slot = pattern.slot(2);
         slot.set_step(1, 0, true);
@@ -894,8 +935,25 @@ mod tests {
         slot.set_row_accent(1, 6, true);
         slot.set_ratchet(1, 0, 3);
         slot.set_step_velocity(1, 6, 90);
+        slot.set_step_gate(1, 0, 300);
         slot.set_row_length(1, 7);
         slot.row(1)
+    }
+
+    #[test]
+    fn a_gate_is_the_default_or_within_5_to_800_and_a_pattern_copy_keeps_it() {
+        let pattern = Pattern::default();
+        let slot = pattern.slot(0);
+        for (set, got) in [(0, 0), (1, MIN_GATE), (45, 45), (900, MAX_GATE)] {
+            slot.set_step_gate(3, 7, set);
+            assert_eq!(slot.step_gate(3, 7), got);
+        }
+        slot.set_step_gate(3, 7, 250);
+        // Copy and Paste of a whole pattern (its snapshot) brings it along; Clear empties it.
+        pattern.slot(5).set_content(&slot.snapshot());
+        assert_eq!(pattern.slot(5).step_gate(3, 7), 250);
+        pattern.slot(5).clear();
+        assert_eq!(pattern.slot(5).step_gate(3, 7), 0);
     }
 
     #[test]
@@ -914,6 +972,7 @@ mod tests {
         assert!(other.is_row_accent(5, 6));
         assert_eq!(other.ratchet(5, 0), 3);
         assert_eq!(other.step_velocity(5, 6), 90);
+        assert_eq!(other.step_gate(5, 0), 300);
         assert_eq!(other.row_length(5), 7);
         assert!(!other.is_accent(6), "the accent lane is the pattern's own");
 
@@ -931,6 +990,7 @@ mod tests {
         assert_eq!(slot.row_accents(1), 0);
         assert_eq!(slot.ratchet(1, 0), 1);
         assert_eq!(slot.step_velocity(1, 6), 0);
+        assert_eq!(slot.step_gate(1, 0), 0);
         assert_eq!(slot.row_length(1), 7);
         assert!(slot.is_accent(6));
 
@@ -1072,6 +1132,7 @@ mod tests {
         let mut hits = SlotState::empty();
         hits.steps[5] = 0b101;
         hits.velocities[5][2] = 77;
+        hits.gates[5][2] = 40;
         hits.ratchets[5] = 0b11 << 4;
         hits.length = 32;
         let mut notes = DEFAULT_NOTES;
@@ -1092,6 +1153,7 @@ mod tests {
         assert_eq!(pattern.note(5), 60);
         assert_eq!(pattern.name(5), "Ride");
         assert_eq!(slot.step_velocity(5, 2), 77);
+        assert_eq!(slot.step_gate(5, 2), 40);
         assert_eq!(slot.ratchet(5, 2), 4);
         // Other patterns untouched.
         assert_eq!(pattern.slot(0).row_steps(0), DEFAULT_STEPS[0]);

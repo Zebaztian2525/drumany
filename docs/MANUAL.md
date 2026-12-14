@@ -207,6 +207,7 @@ The grid is where the beat lives.
   - its **name**. Double-click to rename it. A name is shown in **red** when your kit has no pad for it; a row shown as "–" is empty and plays nothing;
   - **M** (mute) and **S** (solo). They apply to the row in all patterns. When any row is soloed, only soloed rows play;
   - **V** opens the row's velocity lane;
+  - **G** opens the row's note length lane (see [Note length per step](#note-length-per-step-gate));
   - **▶** plays the row's note once, so you can hear which sound it is (see
     [Hearing a row](#hearing-a-row));
   - **Note**: the MIDI note the row plays;
@@ -248,7 +249,7 @@ Nine knobs that shape how the pattern is played. They are ordinary Bitwig parame
 **Undo** and **Redo**, the two curved arrows (↶ ↷) just before Copy in the PATTERN panel, take back and bring back what you
 changed in the window, one step at a time, up to 100 steps:
 
-- steps, accents (in a row and in the Accent lane), ratchets and velocities;
+- steps, accents (in a row and in the Accent lane), ratchets, velocities and note lengths;
 - row names, **Note**, **Acc**, **L** and **Ch**, and **M** / **S**;
 - each pattern's Length, Rate, Bars and In chain;
 - **Paste** and **Clear**, and the row menu's **Paste steps**, **Move steps to row…**,
@@ -256,7 +257,7 @@ changed in the window, one step at a time, up to 100 steps:
 - a MIDI import (with **Split across patterns** and **Match to kit**: one step);
 - **Get pad names** and **Match by name**.
 
-A whole drag (drawing or erasing steps, a velocity lane or a straight line in it, dragging a
+A whole drag (drawing or erasing steps, a velocity or note length lane or a straight line in it, dragging a
 Note, Acc, L or Ch box) is one step, and so are mouse-wheel turns on one box close together.
 Hover over a button to see what it will undo or redo ("Undo: Import Groove 09.mid"); a dimmed
 button has nothing to do. Changing something after an Undo clears what Redo could bring back.
@@ -326,6 +327,39 @@ Click **V** on a row to open its velocity lane under it.
 
 Why? Soft hi-hats between loud ones, or a snare roll that builds, without changing the knobs for the whole pattern.
 
+### Note length per step (gate)
+
+Click **G** on a row to open its note length lane, in place of the velocity lane (one lane is
+open at a time; G on a row with V open switches it over). Each bar is how long that step's note
+sounds, from 5 % of a step to 8 steps. A faint line marks one step. While you drag, the bar
+shows its value: "45 %" below one step, "1 step", "2.5 steps" above. The scale is even by
+ratio, so short notes get as much room as long ones.
+
+![A note length lane](images/gate.png)
+
+It works like the velocity lane: **click** or **drag** to draw, **Ctrl+drag** (**⌘+drag** on
+macOS) for a straight line, **double-click** a bar to return it to the default, shown faded. The
+default is 90 % of a step, as Drumany has always played. The lane has the same height as the
+velocity lane, and its bottom edge sets it the same way.
+
+- The length is counted from the step's own length, so **Swing** and **Rate** stretch or shrink it
+  as they do the step; **Humanize** and **Drift** move a note, never change its length.
+- A note that would reach the row's next hit ends right before it: a step can't play over the
+  next one on its own row.
+- With **ratchets** each hit gets the same part of its share of the step: 50 % on a 3× step is
+  half of each third.
+
+Why? Many drum sounds play out whatever the note length, but some listen to it:
+
+- An **808 kick** (or any long, tuned kick) whose length follows the note: 2–4 steps for a long
+  boom, 30 % for a short thump.
+- An **open hi-hat** on a pad that plays only while the note is held (a Sampler in gate mode):
+  a short note is a hat that closes quickly, a long one rings.
+- **Synths** and other sounds with a release: short stabs or held notes from the same row.
+
+If nothing changes, the sound ignores note length (many one-shot samples do): look for a gate
+or "one shot" setting on the pad.
+
 ### Hearing a row
 
 Click **▶** on a row to hear it: Drumany plays the row's note once, on the row's channel, at
@@ -353,7 +387,7 @@ Right-click a row's name for its menu. It works on the row's steps in the patter
   accents, velocities and ratchets go, as with Clear row.
 - **Clear row**: no steps left in the row.
 
-The steps take their row accents, velocities, ratchets and the row's own length (**L**) with
+The steps take their row accents, velocities, note lengths, ratchets and the row's own length (**L**) with
 them. The row itself stays as it is: its name, **Note**, **Acc** and **Ch** don't move, so moved
 steps play the other row's sound. The Accent lane belongs to the whole pattern and stays too.
 Each action is one step in [Undo](#undo-and-redo).
@@ -494,7 +528,7 @@ Drumany takes the first and says how many it left out.
 6. Check the preview (the rows, and where each one comes from), then click **Import**.
    **Cancel** or **Escape** closes the panel.
 
-Notes are rounded to the nearest 16th. Two to four even hits of one note within a step become a ratchet. Files are read as 4/4; you get a warning when a file says otherwise. If the file uses more than 16 different notes, the rest are left out, and the summary says which.
+Notes are rounded to the nearest 16th. Two to four even hits of one note within a step become a ratchet. A note's length becomes the step's note length, counted in steps (a 1/16 note is one step, 100 %); a note the file never ends gets the default. Files are read as 4/4; you get a warning when a file says otherwise. If the file uses more than 16 different notes, the rest are left out, and the summary says which.
 
 The rows are shared by all patterns, so an import renames them for every pattern.
 **Undo** puts every row and pattern back as it was before the import (and before the match to
@@ -538,7 +572,7 @@ program or as a backup. The panel opens in the folder you exported to last.
    or **Escape** closes the panel.
 
 The file is what Drumany plays, straight from the grid: Velocity Accent on accented steps (and
-the step's own velocity), ratchets as separate short notes, rows of their own length written out
+the step's own velocity), each step's note length, ratchets as separate short notes, rows of their own length written out
 in full, each pattern's Rate and the Length knob. Humanize, Drift and Chaos are not included, and
 muted rows (or rows that aren't soloed) are left out. The shown pattern is exported for as many
 whole bars as it takes to play once. The file is 4/4 at 120 BPM; programs that import it at
@@ -548,8 +582,9 @@ in General MIDI everything is on channel 10, General MIDI's drum channel.
 The file also says it is a Drumany export: which version wrote it, which notes it uses, and
 every row's note, accent note, channel and name (in text events, which other programs ignore). So
 it can be imported again: at Rate 1/16 with Swing straight, **Import** with **Auto** gives back the
-same rows (names, notes, accent notes and channels) and the same steps, ratchets and velocities, whether the
-file uses the rows' notes or General MIDI. The pattern comes back in whole bars, with rows of their
+same rows (names, notes, accent notes and channels) and the same steps, ratchets, velocities and note lengths, whether the
+file uses the rows' notes or General MIDI. (Note lengths come back exactly with Swing baked in
+too; a long note that met the next hit comes back as long as it played.) The pattern comes back in whole bars, with rows of their
 own length written out; a row accent comes back as the loud velocity it played. Import an A–H
 file with **Split across patterns** and 2 bars from bar 1.
 
@@ -747,6 +782,10 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
 | Velocity lane | Ctrl+drag (⌘+drag on macOS) | A straight line; set along it on release |
 | Velocity lane | Double-click | Back to Velocity Normal |
 | Velocity lane, bottom edge | Drag | Make the lane higher or lower (remembered) |
+| G | Click | Open or close the row's note length lane |
+| Note length lane | Click / drag | Set the step's note length (5 % – 8 steps); a drag draws freely |
+| Note length lane | Ctrl+drag (⌘+drag on macOS) | A straight line; set on release |
+| Note length lane | Double-click | Back to the default (90 %) |
 | Note box | Scroll / drag | Change the row's note |
 | Note box | Double-click | Back to the row's default note |
 | Acc box | Scroll / drag | Set the accent note |

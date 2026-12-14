@@ -597,6 +597,7 @@ mod tests {
             pos,
             note,
             velocity: 100,
+            length: None,
         };
         let file = MidiFile {
             hits: vec![
@@ -688,6 +689,7 @@ mod tests {
                 pos: step as f64,
                 note,
                 velocity: 100,
+                length: None,
             })
         })
         .collect();

@@ -100,6 +100,7 @@ impl ImportUi {
                     pos: i as f64 / 4.0,
                     note: [36, 38, 42, 61][i % 4],
                     velocity: 100,
+                    length: None,
                 })
                 .collect(),
             bars: 16,
@@ -149,6 +150,7 @@ impl ImportUi {
                         pos: at(sixteenth),
                         note,
                         velocity,
+                        length: None,
                     });
                 }
             }
@@ -198,11 +200,13 @@ impl ImportUi {
                 pos,
                 note,
                 velocity: 100,
+                length: None,
             })
             .to_vec();
         let tag = tagged.then(|| crate::export_tag::Tag {
             version: "0.1.0".into(),
             gm: false,
+            swing: 0,
             rows: (0..crate::pattern::NUM_ROWS)
                 .map(|row| crate::export_tag::TagRow {
                     note: 36 + row as u8,
@@ -1238,6 +1242,7 @@ mod tests {
                     pos,
                     note,
                     velocity: 100,
+                    length: None,
                 })
                 .to_vec(),
             bars: 1,

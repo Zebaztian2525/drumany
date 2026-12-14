@@ -6,17 +6,20 @@
 //! ```text
 //! Drumany 0.1.0
 //! Drumany layout: rows                      (or: gm)
+//! Drumany swing: 0.1667                      (only with swing baked in: odd steps' delay)
 //! Drumany row 1: note 36 accent - file 36 channel 1 name Kick
 //! Drumany row 5: note 42 accent 50 file 42 channel 3 name Snare 2
 //! ```
 //!
 //! All 16 rows are written; a label that doesn't have all of them is ignored. Labels from 0.1
-//! have no channel: every row is on channel 1.
+//! have no channel: every row is on channel 1. The swing line (from 0.9) lets the import read
+//! note lengths back exactly: a swung step is longer or shorter than a step.
 
 use crate::pattern::NUM_ROWS;
 
 const PREFIX: &str = "Drumany ";
 const LAYOUT: &str = "Drumany layout: ";
+const SWING: &str = "Drumany swing: ";
 const ROW: &str = "Drumany row ";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +27,9 @@ pub struct Tag {
     pub version: String,
     /// The notes in the file are General MIDI (else the rows' own notes and accent notes).
     pub gm: bool,
+    /// Swing baked into the file: how far odd steps are late, in ten-thousandths of a step (0 =
+    /// none, or not baked in).
+    pub swing: u16,
     /// Every row, in order.
     pub rows: Vec<TagRow>,
 }
@@ -46,6 +52,9 @@ impl Tag {
             format!("{PREFIX}{}", self.version),
             format!("{LAYOUT}{}", if self.gm { "gm" } else { "rows" }),
         ];
+        if self.swing > 0 {
+            texts.push(format!("{SWING}{:.4}", self.swing as f64 / 10_000.0));
+        }
         for (i, row) in self.rows.iter().enumerate() {
             let accent = row.accent.map_or("-".to_owned(), |note| note.to_string());
             texts.push(format!(
@@ -64,6 +73,7 @@ impl Tag {
     pub fn parse(texts: &[String]) -> Option<Self> {
         let mut version = None;
         let mut gm = None;
+        let mut swing = 0;
         let mut rows: Vec<Option<TagRow>> = vec![None; NUM_ROWS];
         for text in texts {
             if let Some(rest) = text.strip_prefix(LAYOUT) {
@@ -72,6 +82,13 @@ impl Tag {
                     "rows" => Some(false),
                     _ => return None,
                 };
+            } else if let Some(rest) = text.strip_prefix(SWING) {
+                swing = rest
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|d| (0.0..=0.5).contains(d))
+                    .map_or(0, |d| (d * 10_000.0).round() as u16);
             } else if let Some(rest) = text.strip_prefix(ROW) {
                 let (number, row) = parse_row(rest)?;
                 *rows.get_mut(number.checked_sub(1)?)? = Some(row);
@@ -82,6 +99,7 @@ impl Tag {
         Some(Self {
             version: version?,
             gm: gm?,
+            swing,
             rows: rows.into_iter().collect::<Option<Vec<_>>>()?,
         })
     }
@@ -133,6 +151,7 @@ mod tests {
         Tag {
             version: "0.1.0".into(),
             gm: false,
+            swing: 0,
             rows: (0..NUM_ROWS as u8)
                 .map(|i| TagRow {
                     note: 36 + i,
@@ -163,6 +182,13 @@ mod tests {
         assert_eq!(Tag::parse(&texts), Some(tag()));
         let gm = Tag { gm: true, ..tag() };
         assert_eq!(Tag::parse(&gm.texts()), Some(gm));
+        // Swing baked in: its own line, read back.
+        let swung = Tag {
+            swing: 1667,
+            ..tag()
+        };
+        assert_eq!(swung.texts()[2], "Drumany swing: 0.1667");
+        assert_eq!(Tag::parse(&swung.texts()), Some(swung));
         // Other text in the file doesn't matter.
         let mut more = vec!["Made with love".to_owned()];
         more.extend(texts.iter().cloned());

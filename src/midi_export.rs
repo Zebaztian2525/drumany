@@ -11,7 +11,7 @@
 //! - Muted (or not soloed) and blank rows are left out.
 //!
 //! The shown pattern is exported for as many whole bars as it takes to play it once; A–H for two
-//! bars each, A first. Timing is 4/4 at 120 BPM, 960 ticks per quarter note. With the rows' notes
+//! bars each, A first. Timing is 4/4 at 120 BPM, 3840 ticks per quarter note (fine enough for every gate to read back exactly). With the rows' notes
 //! each row is on its own MIDI channel; in General MIDI everything is on channel 10, the drums.
 //!
 //! At Rate 1/16 with straight timing, importing the file again (Bitwig mode, all its bars) gives
@@ -28,14 +28,12 @@ use midly::{Format, Header, MetaMessage, MidiMessage, Smf, Timing, TrackEvent, T
 
 /// Bars per pattern when exporting A–H.
 pub const BARS_EACH: usize = 2;
-const TICKS_PER_QUARTER: u16 = 960;
+const TICKS_PER_QUARTER: u16 = 3840;
 const TICKS_PER_SIXTEENTH: f64 = TICKS_PER_QUARTER as f64 / 4.0;
 /// 120 BPM.
 const MICROSECONDS_PER_QUARTER: u32 = 500_000;
 /// MIDI channel 10 (counted from 0): General MIDI's drums.
 const GM_CHANNEL: u8 = 9;
-/// Note length as a fraction of the time to the next hit, as the plugin plays.
-const NOTE_LENGTH_FRACTION: f64 = 0.9;
 
 /// What to export.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,12 +135,7 @@ pub fn notes(pattern: &Pattern, settings: &Settings, options: Options) -> Vec<No
         velocity_normal: settings.velocity_normal,
         velocity_accent: settings.velocity_accent,
     };
-    // Swing delays every odd step by this part of a step (as in the plugin).
-    let delay = if options.swing {
-        (2.0 * settings.swing / 100.0 - 1.0).clamp(0.0, 0.5)
-    } else {
-        0.0
-    };
+    let delay = swing_delay(settings, options);
     // Odd steps counted from the bar start, as the plugin plays (nothing swings at 1/1).
     let trigger = |step: usize, per_bar: usize| {
         step as f64 + if step % per_bar % 2 == 1 { delay } else { 0.0 }
@@ -176,7 +169,8 @@ pub fn notes(pattern: &Pattern, settings: &Settings, options: Options) -> Vec<No
                     let velocity = groove.hit_velocity(&plan, step as i64, row, hit) * 127.0;
                     notes.push(Note {
                         start: at + hit as f64 * interval,
-                        length: interval * NOTE_LENGTH_FRACTION,
+                        // The step's gate, as the plugin plays it.
+                        length: interval * plan.gate,
                         note,
                         velocity: velocity.round().clamp(1.0, 127.0) as u8,
                         channel,
@@ -187,7 +181,42 @@ pub fn notes(pattern: &Pattern, settings: &Settings, options: Options) -> Vec<No
         bar += bars;
     }
     notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.note.cmp(&b.note)));
+    // A long note ends where the next one of the same note on the same channel starts (as the
+    // plugin ends it at the row's next hit), and at the end of the file.
+    let end = (bars(pattern, settings, options.which) * STEPS_PER_BAR) as f64;
+    // (From the back: where each note and channel next starts. Notes starting together don't
+    // end each other.)
+    let mut next_start = std::collections::HashMap::new();
+    let mut i = notes.len();
+    while i > 0 {
+        let start = notes[i - 1].start;
+        let together = notes[..i]
+            .iter()
+            .rev()
+            .take_while(|n| n.start == start)
+            .count();
+        for note in &mut notes[i - together..i] {
+            let next: f64 = next_start
+                .get(&(note.note, note.channel))
+                .copied()
+                .unwrap_or(end);
+            note.length = note.length.min(next.min(end) - start);
+        }
+        for note in &notes[i - together..i] {
+            next_start.insert((note.note, note.channel), start);
+        }
+        i -= together;
+    }
     notes
+}
+
+/// How late swing makes every odd step, in steps (as in the plugin), or 0 if it isn't baked in.
+fn swing_delay(settings: &Settings, options: Options) -> f64 {
+    if options.swing {
+        (2.0 * settings.swing / 100.0 - 1.0).clamp(0.0, 0.5)
+    } else {
+        0.0
+    }
 }
 
 /// The export as a standard MIDI file (format 0).
@@ -198,7 +227,8 @@ pub fn write(pattern: &Pattern, settings: &Settings, options: Options) -> Vec<u8
     let mut timed: Vec<(u64, bool, u8, MidiMessage)> = Vec::new();
     for note in notes(pattern, settings, options) {
         let on = ticks(note.start);
-        let off = ticks(note.start + note.length).max(on + 1);
+        // (The length rounded on its own, so it reads back as it was set.)
+        let off = (on + ticks(note.length)).max(on + 1);
         let key = u7::new(note.note.min(127));
         timed.push((
             on,
@@ -221,7 +251,9 @@ pub fn write(pattern: &Pattern, settings: &Settings, options: Options) -> Vec<u8
     }
     timed.sort_by_key(|&(tick, is_on, _, _)| (tick, is_on));
 
-    let texts = tag(pattern, options.layout).texts();
+    let mut tag = tag(pattern, options.layout);
+    tag.swing = (swing_delay(settings, options) * 10_000.0).round() as u16;
+    let texts = tag.texts();
     let mut track = vec![meta(0, MetaMessage::TrackName(b"Drumany"))];
     // The label that tells Drumany's import how to read the file back (see `export_tag`).
     track.extend(
@@ -270,6 +302,7 @@ fn tag(pattern: &Pattern, layout: Layout) -> Tag {
     Tag {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         gm: layout == Layout::Gm,
+        swing: 0,
         rows: (0..NUM_ROWS)
             .map(|row| {
                 let (note, name) = (pattern.note(row), pattern.name(row));
@@ -408,6 +441,69 @@ mod tests {
         layout: Layout::Rows,
         swing: false,
     };
+
+    /// Gates on row 0 of pattern 0 (steps 0, 2, 3, 5, 9, 12): (step, ratchet, gate).
+    const GATES: [(usize, u8, u16); 6] = [
+        (0, 1, 45),
+        (2, 1, 0),
+        (3, 2, 50),
+        (5, 1, 250),
+        (9, 3, 80),
+        (12, 1, 5),
+    ];
+
+    /// (With swing baked in, ratchets don't import back as ratchets: their hits aren't even.)
+    fn gated(pattern: &Pattern, ratchets: bool) {
+        let slot = pattern.slot(0);
+        slot.clear();
+        slot.set_length(16);
+        for (step, ratchet, gate) in GATES {
+            slot.set_step(0, step, true);
+            slot.set_ratchet(0, step, if ratchets { ratchet } else { 1 });
+            slot.set_step_gate(0, step, gate);
+        }
+    }
+
+    #[test]
+    fn note_lengths_follow_the_gates_end_at_the_next_hit_and_import_back_exactly() {
+        for (swing, percent) in [(false, 50.0), (true, 58.0), (true, 66.0)] {
+            let pattern = Pattern::default();
+            gated(&pattern, !swing);
+            // A long one that meets the next hit two steps on: ends right there.
+            pattern.slot(0).set_step(0, 14, true);
+            pattern.slot(0).set_step_gate(0, 14, 800);
+            pattern.slot(0).set_step(0, 15, true);
+            let settings = Settings {
+                swing: percent,
+                ..settings()
+            };
+            let options = Options { swing, ..STRAIGHT };
+            let notes = notes(&pattern, &settings, options);
+            let delay = swing_delay(&settings, options);
+            let first = notes.iter().find(|n| n.start == 0.0).unwrap();
+            assert!(
+                (first.length - 0.45 * (1.0 + delay)).abs() < 1e-9,
+                "{first:?}"
+            );
+            let at_14 = notes.iter().find(|n| n.start == 14.0).unwrap();
+            assert!((at_14.length - (1.0 + delay)).abs() < 1e-9, "{at_14:?}");
+            // The last note ends with the file.
+            let last = notes.last().unwrap();
+            assert!(last.start + last.length <= 16.0 + 1e-9);
+
+            for mode in [Mode::Auto, Mode::Bitwig] {
+                let file = midi_import::read(&write(&pattern, &settings, options)).unwrap();
+                let imported = midi_import::build(&file, mode, &[BarRange { from: 1, count: 1 }]);
+                let gates = &imported.patterns[0].gates[0];
+                for (step, _, gate) in GATES {
+                    assert_eq!(gates[step], gate, "swing {percent} {mode:?} step {step}");
+                }
+                // The one that met the next hit: as long as it played.
+                assert_eq!(gates[14], 100, "swing {percent} {mode:?}");
+                assert_eq!(gates[1], 0);
+            }
+        }
+    }
 
     /// A pattern with a bit of everything: steps, ratchets, step velocities, both kinds of
     /// accent, a row of its own length, and a muted row.

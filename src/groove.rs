@@ -42,6 +42,18 @@ pub struct StepPlan {
     pub hits: u8,
     /// Delay of the whole step, ≥ 0.
     pub delay_ms: f64,
+    /// Each hit's note length, as a part of the time to the next hit (0.05–8; 0.9 by default).
+    /// Humanize and Drift leave it alone.
+    pub gate: f64,
+}
+
+/// A step's note length as a part of the time to the next hit: its own gate, or the default.
+pub fn gate_fraction(gate: u16) -> f64 {
+    let percent = match gate {
+        0 => crate::pattern::DEFAULT_GATE,
+        gate => crate::pattern::clamp_gate(gate),
+    };
+    percent as f64 / 100.0
 }
 
 /// A step's velocity before Humanize/Drift. `step_velocity` 0 means "follow Velocity Normal";
@@ -110,6 +122,7 @@ impl Groove {
                 ghost: false,
                 hits: slot.ratchet(row, index),
                 delay_ms,
+                gate: gate_fraction(slot.step_gate(row, index)),
             });
         }
 
@@ -123,6 +136,7 @@ impl Groove {
                 ghost: true,
                 hits: 1,
                 delay_ms,
+                gate: gate_fraction(0),
             });
         }
 

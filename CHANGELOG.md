@@ -2,6 +2,18 @@
 
 All notable changes to Drumany are listed here.
 
+## 0.9.0 – 2026-12-14
+
+- Note length (gate) per step. **G** after V on every row opens a note length lane in place of
+  the velocity lane: 5 % of a step to 8 steps, drawn like velocities (drag, Ctrl/⌘+drag for a
+  straight line, double-click for the default, 90 % as before), the value shown while dragging.
+  A note that would reach the row's next hit ends right before it; ratchets share it out per
+  hit; Swing and Rate stretch it like the step, Humanize and Drift don't. Export and dragging
+  out write the lengths (3840 ticks per quarter now, so they read back exactly); import reads
+  them, exactly from Drumany's own files (their label now says how much swing is baked in) and
+  as a length in steps from others. Copy/Paste, the row menu and Undo take them along. Saved
+  states are version 15; older ones load with the default length everywhere. (#13)
+
 ## 0.8.0 – 2026-12-14
 
 - An on/off button (**⏻**, top left of the PATTERN panel): the same switch as Bitwig's own

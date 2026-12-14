@@ -10,9 +10,14 @@
 //! - Hits are quantized to the nearest sixteenth; one or two bars are imported, from any bar.
 //! - 2–4 evenly spaced hits of one note within one step become a ratchet on that step.
 //! - Several hits on the same row and step merge: the loudest velocity and most hits win.
+//! - Note lengths become the steps' gates: exactly as exported from a Drumany file (its label
+//!   says how much swing is baked in), otherwise the length in steps (per ratchet hit).
 
 use crate::export_tag::Tag;
-use crate::pattern::{note_name, DEFAULT_NAMES, DEFAULT_NOTES, MAX_RATCHET, NUM_ROWS, NUM_STEPS};
+use crate::pattern::{
+    clamp_gate, note_name, DEFAULT_GATE, DEFAULT_NAMES, DEFAULT_NOTES, MAX_RATCHET, NUM_ROWS,
+    NUM_STEPS,
+};
 use crate::state::SlotState;
 use midly::{MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
 use std::collections::BTreeMap;
@@ -54,6 +59,8 @@ pub struct Hit {
     pub pos: f64,
     pub note: u8,
     pub velocity: u8,
+    /// How long the note sounds, in steps, if the file ends it.
+    pub length: Option<f64>,
 }
 
 /// The note-ons of a MIDI file and how long it is.
@@ -86,19 +93,43 @@ pub fn read(bytes: &[u8]) -> Result<MidiFile, String> {
     let mut end_tick: u64 = 0;
     for track in &smf.tracks {
         let mut tick: u64 = 0;
+        // Notes sounding in this track, by (channel, key): (index in `hits`, start tick), first
+        // started first.
+        let mut open: BTreeMap<(u8, u8), Vec<(usize, u64)>> = BTreeMap::new();
+        let end = |hits: &mut Vec<Hit>, index: usize, start: u64, now: u64| {
+            hits[index].length = Some((now - start) as f64 / ticks_per_step);
+        };
         for event in track {
             tick += event.delta.as_int() as u64;
             match event.kind {
                 TrackEventKind::Midi {
+                    channel,
                     message: MidiMessage::NoteOn { key, vel },
-                    ..
                 } if vel.as_int() > 0 => {
-                    // (Velocity 0 is a note-off.)
+                    // The same note again before its note-off: the old one ends here.
+                    let sounding = open.entry((channel.as_int(), key.as_int())).or_default();
+                    for (index, start) in sounding.drain(..) {
+                        end(&mut hits, index, start, tick);
+                    }
+                    sounding.push((hits.len(), tick));
                     hits.push(Hit {
                         pos: tick as f64 / ticks_per_step,
                         note: key.as_int(),
                         velocity: vel.as_int(),
+                        length: None,
                     });
+                }
+                // (Velocity 0 is a note-off.)
+                TrackEventKind::Midi {
+                    channel,
+                    message: MidiMessage::NoteOff { key, .. } | MidiMessage::NoteOn { key, .. },
+                } => {
+                    if let Some(sounding) = open.get_mut(&(channel.as_int(), key.as_int())) {
+                        if !sounding.is_empty() {
+                            let (index, start) = sounding.remove(0);
+                            end(&mut hits, index, start, tick);
+                        }
+                    }
                 }
                 TrackEventKind::Meta(MetaMessage::TimeSignature(numerator, power, ..)) => {
                     let signature = (numerator, 1u16 << power.min(15));
@@ -398,8 +429,8 @@ pub fn distribute(range: BarRange, bars: usize, patterns: usize) -> Vec<BarRange
     ranges
 }
 
-/// (step, ratchet hits, velocity) of one note in one range.
-type StepHit = (usize, u8, u8);
+/// (step, ratchet hits, velocity, gate) of one note in one range.
+type StepHit = (usize, u8, u8, u16);
 
 /// Turn the hits of `ranges` into rows in `mode`, one pattern per range (Auto is resolved with
 /// [`guess_mode`] over the whole file, so the guess doesn't change with the range). The rows
@@ -430,7 +461,18 @@ pub fn build(file: &MidiFile, mode: Mode, ranges: &[BarRange]) -> Imported {
             .copied()
             .filter(|h| h.note == note)
             .collect();
-        let quantized = quantize(&note_hits);
+        // Note lengths as gates: a Drumany export's exactly (with its swing), others in steps.
+        let swing = file
+            .tag
+            .as_ref()
+            .map_or(0.0, |tag| tag.swing as f64 / 10_000.0);
+        let quantized: Vec<(i64, u8, u8, u16)> = quantize(&note_hits)
+            .into_iter()
+            .map(|(step, ratchet, velocity, length)| {
+                let gate = length.map_or(0, |length| gate_of(length, step, ratchet, swing));
+                (step, ratchet, velocity, gate)
+            })
+            .collect();
         let per_range: Vec<Vec<StepHit>> = ranges
             .iter()
             .map(|range| {
@@ -439,7 +481,9 @@ pub fn build(file: &MidiFile, mode: Mode, ranges: &[BarRange]) -> Imported {
                 quantized
                     .iter()
                     .filter(|&&(step, ..)| (start..start + steps).contains(&step))
-                    .map(|&(step, ratchet, velocity)| ((step - start) as usize, ratchet, velocity))
+                    .map(|&(step, ratchet, velocity, gate)| {
+                        ((step - start) as usize, ratchet, velocity, gate)
+                    })
                     .collect()
             })
             .collect();
@@ -450,7 +494,7 @@ pub fn build(file: &MidiFile, mode: Mode, ranges: &[BarRange]) -> Imported {
     let counts: BTreeMap<u8, usize> = by_note
         .iter()
         .map(|(&note, ranges)| {
-            let hits = ranges.iter().flatten().map(|&(_, r, _)| r as usize).sum();
+            let hits = ranges.iter().flatten().map(|&(_, r, ..)| r as usize).sum();
             (note, hits)
         })
         .collect();
@@ -482,21 +526,23 @@ pub fn build(file: &MidiFile, mode: Mode, ranges: &[BarRange]) -> Imported {
                 ..SlotState::empty()
             };
             for (&note, &row) in &layout.row_of {
-                for &(step, ratchet, velocity) in &by_note[&note][i] {
+                for &(step, ratchet, velocity, gate) in &by_note[&note][i] {
                     let bit = 1u32 << step;
-                    let (old_ratchet, old_velocity) = if slot.steps[row] & bit != 0 {
+                    let (old_ratchet, old_velocity, old_gate) = if slot.steps[row] & bit != 0 {
                         (
                             ((slot.ratchets[row] >> (2 * step)) & 0b11) as u8 + 1,
                             slot.velocities[row][step],
+                            slot.gates[row][step],
                         )
                     } else {
-                        (1, 0)
+                        (1, 0, 0)
                     };
                     slot.steps[row] |= bit;
                     let ratchet = ratchet.max(old_ratchet);
                     slot.ratchets[row] = (slot.ratchets[row] & !(0b11 << (2 * step)))
                         | (((ratchet - 1) as u64) << (2 * step));
                     slot.velocities[row][step] = velocity.max(old_velocity);
+                    slot.gates[row][step] = gate.max(old_gate);
                 }
             }
             slot
@@ -535,9 +581,26 @@ pub fn build(file: &MidiFile, mode: Mode, ranges: &[BarRange]) -> Imported {
     }
 }
 
-/// Hits of one note → (step, ratchet hits, velocity). Steps are counted from position 0 and can
-/// be negative or past the pattern; the caller picks the range.
-fn quantize(hits: &[Hit]) -> Vec<(i64, u8, u8)> {
+/// A note `length` steps long on `step` with `ratchet` hits as a gate: a percent of the time to
+/// the next hit (the step, longer on an even step and shorter on an odd one by `swing`, split by
+/// the hits). The default length (90 %) is the default (0).
+fn gate_of(length: f64, step: i64, ratchet: u8, swing: f64) -> u16 {
+    let step_length = if step.rem_euclid(2) == 1 {
+        1.0 - swing
+    } else {
+        1.0 + swing
+    };
+    let interval = step_length / ratchet.max(1) as f64;
+    let percent = (length / interval * 100.0).round();
+    match percent.clamp(0.0, u16::MAX as f64) as u16 {
+        DEFAULT_GATE => 0,
+        gate => clamp_gate(gate.max(1)),
+    }
+}
+
+/// Hits of one note → (step, ratchet hits, velocity, the first hit's length). Steps are counted
+/// from position 0 and can be negative or past the pattern; the caller picks the range.
+fn quantize(hits: &[Hit]) -> Vec<(i64, u8, u8, Option<f64>)> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < hits.len() {
@@ -549,11 +612,11 @@ fn quantize(hits: &[Hit]) -> Vec<(i64, u8, u8)> {
             .take_while(|h| h.pos - first.pos < RATCHET_WINDOW)
             .count();
         if (2..=MAX_RATCHET as usize).contains(&group) && evenly_spaced(&hits[i..i + group]) {
-            out.push((step, group as u8, first.velocity));
+            out.push((step, group as u8, first.velocity, first.length));
             i += group;
         } else {
             // A single hit (or a flam/uneven cluster: the others quantize on their own).
-            out.push((step, 1, first.velocity));
+            out.push((step, 1, first.velocity, first.length));
             i += 1;
         }
     }
@@ -810,6 +873,7 @@ mod tests {
                         pos: (bar * STEPS_PER_BAR + step) as f64,
                         note,
                         velocity: 100,
+                        length: None,
                     });
                 }
             }
@@ -861,6 +925,77 @@ mod tests {
             header: Header::new(Format::SingleTrack, Timing::Metrical(u15::new(96))),
             tracks: vec![track],
         }
+    }
+
+    #[test]
+    fn other_files_note_lengths_become_gates_in_steps() {
+        use midly::num::{u15, u28, u4, u7};
+        use midly::{Format, Header, TrackEvent};
+        // (tick, on?, note); 24 ticks a step.
+        let mut events = vec![
+            (0, true, 36),
+            (48, false, 36), // 2 steps
+            (96, true, 38),
+            (108, false, 38), // half a step
+            (144, true, 36),
+            (165, false, 36), // 0.875 step: 88 %
+            (192, true, 42),  // never ended
+            (240, true, 40),
+            (288, true, 40), // again before its note-off: the first is 2 steps
+            (312, false, 40),
+            (336, true, 41),
+            (336 + 22, false, 41), // 22/24 = 91.7 %, rounds to 92
+        ];
+        events.sort_by_key(|e| e.0);
+        let mut now = 0;
+        let mut track: Vec<TrackEvent> = events
+            .iter()
+            .map(|&(tick, on, note)| {
+                let event = TrackEvent {
+                    delta: u28::new(tick - now),
+                    kind: TrackEventKind::Midi {
+                        channel: u4::new(9),
+                        message: if on {
+                            MidiMessage::NoteOn {
+                                key: u7::new(note),
+                                vel: u7::new(100),
+                            }
+                        } else {
+                            MidiMessage::NoteOff {
+                                key: u7::new(note),
+                                vel: u7::new(0),
+                            }
+                        },
+                    },
+                };
+                now = tick;
+                event
+            })
+            .collect();
+        track.push(TrackEvent {
+            delta: u28::new(384 - now),
+            kind: TrackEventKind::Meta(MetaMessage::EndOfTrack),
+        });
+        let smf = Smf {
+            header: Header::new(Format::SingleTrack, Timing::Metrical(u15::new(96))),
+            tracks: vec![track],
+        };
+        let mut bytes = Vec::new();
+        smf.write_std(&mut bytes).unwrap();
+        let file = read(&bytes).unwrap();
+        let imported = build(&file, Mode::Bitwig, &[BarRange { from: 1, count: 1 }]);
+        let slot = &imported.patterns[0];
+        let gate = |note: u8, step: usize| {
+            let row = imported.notes.iter().position(|&n| n == note).unwrap();
+            slot.gates[row][step]
+        };
+        assert_eq!(gate(36, 0), 200);
+        assert_eq!(gate(38, 4), 50);
+        assert_eq!(gate(36, 6), 88);
+        assert_eq!(gate(42, 8), 0, "no note-off: the default");
+        assert_eq!(gate(40, 10), 200);
+        assert_eq!(gate(40, 12), 100);
+        assert_eq!(gate(41, 14), 92);
     }
 
     #[test]

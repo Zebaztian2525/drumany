@@ -183,6 +183,10 @@ pub struct Text {
     pub preview_tip: &'static str,
     /// The velocity lane's bottom edge.
     pub velocity_lane_grip_tip: &'static str,
+    /// A row's G button.
+    pub note_length_tip: &'static str,
+    /// A note length of one step or more: "1 step", "2.5 steps".
+    pub gate_steps: fn(f32) -> String,
     /// The on/off button.
     pub power_tip: &'static str,
     /// After a pattern is dragged out while Drumany is on.
@@ -220,6 +224,7 @@ pub struct Text {
     pub undo_accents: fn(&str) -> String,
     pub undo_ratchets: fn(&str) -> String,
     pub undo_velocity: fn(&str) -> String,
+    pub undo_gate: fn(&str) -> String,
     pub undo_length: fn(&str) -> String,
     pub undo_rate: fn(&str) -> String,
     pub undo_bars: fn(&str) -> String,
@@ -460,7 +465,20 @@ note no pad uses; give it a note or a name that is in the kit.",
     velocity_tip: "Open the row's velocity lane: click to set a step's velocity, drag to draw \
                    across the steps. Ctrl+drag (Cmd+drag on macOS): a straight line, set on \
                    release.",
-    velocity_lane_grip_tip: "Drag to make the velocity lane higher or lower.",
+    velocity_lane_grip_tip: "Drag to make the lane higher or lower.",
+    note_length_tip:
+        "Open the row's note length lane (gate): how long each step's note sounds, 5 % to 8 \
+               steps. Click or drag to draw, Ctrl+drag (Cmd+drag on macOS) for a straight line, \
+               double-click for the default (90 %).",
+    gate_steps: |steps| {
+        let text = format!("{steps:.1}");
+        let text = text.strip_suffix(".0").unwrap_or(&text);
+        if text == "1" {
+            "1 step".to_owned()
+        } else {
+            format!("{text} steps")
+        }
+    },
     power_tip: "Drumany on/off (the same as Bitwig's on/off button for the device). Off: Drumany \
                 plays nothing of its own and lets every incoming note through, so a clip on \
                 the track plays alone.",
@@ -499,6 +517,7 @@ note no pad uses; give it a note or a name that is in the kit.",
     undo_accents: |p| format!("Accent {p}"),
     undo_ratchets: |p| format!("Ratchets {p}"),
     undo_velocity: |p| format!("Velocity {p}"),
+    undo_gate: |p| format!("Note length {p}"),
     undo_length: |p| format!("Length {p}"),
     undo_rate: |p| format!("Rate {p}"),
     undo_bars: |p| format!("Bars {p}"),
@@ -750,7 +769,16 @@ kitet.",
     velocity_tip: "Öppna radens velocity-fält: klicka för att ställa ett stegs velocity, dra för \
                    att rita över stegen. Ctrl+dra (Cmd+dra på macOS): en rak linje, som sätts \
                    när du släpper.",
-    velocity_lane_grip_tip: "Dra för att göra velocity-fältet högre eller lägre.",
+    velocity_lane_grip_tip: "Dra för att göra fältet högre eller lägre.",
+    note_length_tip:
+        "Öppna radens notlängdsfält (gate): hur länge varje stegs ton klingar, 5 % till 8 \
+               steg. Klicka eller dra för att rita, Ctrl+dra (Cmd+dra på macOS) för en rak \
+               linje, dubbelklicka för standard (90 %).",
+    gate_steps: |steps| {
+        let text = format!("{steps:.1}").replace('.', ",");
+        let text = text.strip_suffix(",0").unwrap_or(&text);
+        format!("{text} steg")
+    },
     power_tip: "Drumany av/på (samma som Bitwigs av/på-knapp för enheten). Av: Drumany spelar \
                 inget eget och släpper igenom alla inkommande noter, så att ett klipp på spåret \
                 spelar ensamt.",
@@ -790,6 +818,7 @@ kitet.",
     undo_accents: |p| format!("Accent {p}"),
     undo_ratchets: |p| format!("Upprepningar {p}"),
     undo_velocity: |p| format!("Velocity {p}"),
+    undo_gate: |p| format!("Notlängd {p}"),
     undo_length: |p| format!("Längd {p}"),
     undo_rate: |p| format!("Rate {p}"),
     undo_bars: |p| format!("Takter {p}"),

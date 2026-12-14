@@ -45,9 +45,6 @@ const OLD_EDITOR_STATE: &str = r#"{"size":[760,480]}"#;
 const DEFAULT_LENGTH: i32 = NUM_STEPS as i32;
 /// Host sixteenths per beat (4/4).
 const SIXTEENTHS_PER_BEAT: f64 = 4.0;
-/// Note length as a fraction of the distance to the next trigger, so the NoteOff always comes
-/// before the next NoteOn.
-const NOTE_LENGTH_FRACTION: f64 = 0.9;
 /// A new Rate that comes this late after a bar start (in sixteenths: a 1/32 note) still counts
 /// from that bar start.
 const RATE_LATE_SIXTEENTHS: f64 = 0.5;
@@ -370,11 +367,11 @@ impl Grid {
             .min(self.num_samples - 1)
     }
 
-    /// A note's length in samples for `steps` to the next trigger.
-    fn note_samples(&self, steps: f64) -> u64 {
-        (steps * self.samples_per_step * NOTE_LENGTH_FRACTION)
-            .round()
-            .max(1.0) as u64
+    /// A note's length in samples: `gate` (a part, see [`groove::StepPlan::gate`]) of the
+    /// `steps` to the next hit. A note that would reach the row's next hit ends right there
+    /// instead, its NoteOff just before that NoteOn (see `run_part`).
+    fn note_samples(&self, steps: f64, gate: f64) -> u64 {
+        (steps * self.samples_per_step * gate).round().max(1.0) as u64
     }
 }
 
@@ -1063,7 +1060,7 @@ impl Drumany {
                     // Retrigger: the previous note on this row ends here, before the NoteOn.
                     self.send_note_off(out, row, offset as u32);
                     let velocity = groove.hit_velocity(&hit.plan, hit.step, row, hit.next_hit);
-                    let length = grid.note_samples(hit.interval);
+                    let length = grid.note_samples(hit.interval, hit.plan.gate);
                     self.send_note_on(out, row, hit.plan.note, velocity, offset, length);
                 }
                 hit.next_hit += 1;
@@ -2546,6 +2543,96 @@ mod engine_tests {
             "the note from before ends on its channel"
         );
         assert_eq!(ons, [2]);
+    }
+
+    /// (NoteOn sample, NoteOff sample) of each note of `note`, in order.
+    fn note_spans(events: &[(i64, bool, u8)], note: u8) -> Vec<(i64, i64)> {
+        let mut spans = Vec::new();
+        let mut on = None;
+        for &(at, is_on, _) in events.iter().filter(|e| e.2 == note) {
+            if is_on {
+                assert_eq!(on, None, "a note on at {at} over another");
+                on = Some(at);
+            } else {
+                spans.push((on.take().expect("an off after an on"), at));
+            }
+        }
+        spans
+    }
+
+    #[test]
+    fn a_steps_gate_sets_its_note_length_and_a_long_note_ends_just_before_the_next_hit() {
+        let mut plugin = setup();
+        let a = plugin.params.pattern.slot(0);
+        a.set_row_steps(0, 1 << 0 | 1 << 2 | 1 << 4 | 1 << 6 | 1 << 8);
+        a.set_step_gate(0, 0, 45); // 45 % of a step
+        a.set_step_gate(0, 4, 800); // 8 steps, but step 6 comes first
+        a.set_ratchet(0, 6, 2);
+        a.set_step_gate(0, 6, 50); // half of each half step
+        a.set_step_gate(0, 8, 250); // 2.5 steps, nothing in the way
+        let events = raw_notes(&mut plugin, 0, at_step(16.0));
+        let spans = note_spans(&events, 36);
+        assert_eq!(
+            spans,
+            [
+                (0, at_step(0.45)),
+                // No gate of its own: 90 %, as always.
+                (at_step(2.0), at_step(2.9)),
+                // Reaches step 6: ends right on it, before its NoteOn.
+                (at_step(4.0), at_step(6.0)),
+                (at_step(6.0), at_step(6.25)),
+                (at_step(6.5), at_step(6.75)),
+                (at_step(8.0), at_step(10.5)),
+            ]
+        );
+        let at_6: Vec<bool> = events
+            .iter()
+            .filter(|e| e.0 == at_step(6.0))
+            .map(|e| e.1)
+            .collect();
+        assert_eq!(at_6, [false, true], "the NoteOff first, then the NoteOn");
+    }
+
+    #[test]
+    fn swing_and_rate_stretch_the_gate_like_the_step_and_humanize_leaves_it() {
+        // 75 % swing: the even step lasts 1.5 steps, the odd one 0.5.
+        let mut plugin = setup();
+        set_swing(&mut plugin, 75.0);
+        let a = plugin.params.pattern.slot(0);
+        a.set_row_steps(0, 0b11);
+        a.set_step_gate(0, 0, 50);
+        a.set_step_gate(0, 1, 50);
+        let spans = note_spans(&raw_notes(&mut plugin, 0, at_step(4.0)), 36);
+        assert_eq!(spans, [(0, at_step(0.75)), (at_step(1.5), at_step(1.75))]);
+
+        // At 1/32 a step is half as long, and so is the note.
+        let mut plugin = setup();
+        let a = plugin.params.pattern.slot(0);
+        a.set_rate(crate::rate::parse("1/32"));
+        a.set_row_steps(0, 1);
+        a.set_step_gate(0, 0, 200);
+        let spans = note_spans(&raw_notes(&mut plugin, 0, at_step(4.0)), 36);
+        assert_eq!(spans[0], (0, at_step(1.0)));
+
+        // Humanize moves the hit, not its length.
+        let mut plugin = setup();
+        Arc::get_mut(&mut plugin.params).unwrap().humanize = FloatParam::new(
+            "Humanize",
+            100.0,
+            FloatRange::Linear {
+                min: 0.0,
+                max: 100.0,
+            },
+        );
+        let a = plugin.params.pattern.slot(0);
+        a.set_row_steps(0, 1 << 2 | 1 << 6);
+        a.set_step_gate(0, 2, 30);
+        a.set_step_gate(0, 6, 30);
+        let spans = note_spans(&raw_notes(&mut plugin, 0, at_step(12.0)), 36);
+        assert_eq!(spans.len(), 2);
+        for (on, off) in spans {
+            assert!(((off - on) - at_step(0.3)).abs() <= 1, "{on}–{off}");
+        }
     }
 
     #[test]

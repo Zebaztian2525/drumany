@@ -16,7 +16,8 @@ use crate::knob::{self, knob};
 use crate::midi_export::Which;
 use crate::pad_names::{self, PadsUi};
 use crate::pattern::{
-    note_name, Pattern, Slot, DEFAULT_NOTES, MAX_CHANNEL, MAX_NAME_CHARS, NUM_ROWS, NUM_STEPS,
+    note_name, Pattern, Slot, DEFAULT_GATE, DEFAULT_NOTES, MAX_CHANNEL, MAX_GATE, MAX_NAME_CHARS,
+    MIN_GATE, NUM_ROWS, NUM_STEPS,
 };
 use crate::pattern_bar::{self, PatternBarUi};
 use crate::DrumanyParams;
@@ -163,14 +164,19 @@ const PREVIEW_HEADING: f32 = 8.0;
 const PREVIEW_MARK: f32 = 0.42;
 /// A straight line in the velocity lane: its colour, width and the dots at its ends (points).
 const VELOCITY_LINE: Color32 = crate::theme::KNOB_POINTER;
+/// Note length bars in the gate lane: Bitwig's blue, as for G (and the V and G buttons).
+const GATE_BAR: Color32 = BLUE;
 const VELOCITY_LINE_WIDTH: f32 = 2.0;
 const VELOCITY_LINE_DOT: f32 = 2.5;
 
 /// GUI-only state, not saved with the plugin.
 pub(crate) struct EditorUi {
     patterns: PatternBarUi,
-    /// The row whose velocity lane is open. One at a time; the lane takes room from the other rows.
-    velocity_row: Option<usize>,
+    /// The row whose velocity or gate lane is open. One at a time; the lane takes room from the
+    /// other rows.
+    lane_row: Option<usize>,
+    /// Which lane is open on `lane_row`.
+    lane_kind: LaneKind,
     name_edit: Option<NameEdit>,
     /// The row menu's Copy steps, for Paste steps (in any row, any pattern).
     row_clipboard: Option<crate::pattern::RowSteps>,
@@ -241,7 +247,8 @@ pub fn create(
         egui_state.clone(),
         EditorUi {
             patterns: PatternBarUi::new(&params.pattern),
-            velocity_row: None,
+            lane_row: None,
+            lane_kind: LaneKind::Velocity,
             name_edit: None,
             row_clipboard: None,
             colours_open: false,
@@ -851,8 +858,8 @@ fn draw_grid(
     // The cells fill the space left over.
     let grid_left = area.left()
         + name_width
-        + 4.0 * button_size_max
-        + 5.0 * button_gap
+        + 5.0 * button_size_max
+        + 6.0 * button_gap
         + NOTE_WIDTH * s
         + button_gap
         + ACCENT_NOTE_WIDTH * s
@@ -870,14 +877,14 @@ fn draw_grid(
         / NUM_STEPS as f32;
     // One accent lane + the drum rows (+ the velocity lane, which takes room from the others).
     let lanes = NUM_ROWS as f32 + 1.0;
-    let velocity_gaps = if editor_ui.velocity_row.is_some() {
+    let velocity_gaps = if editor_ui.lane_row.is_some() {
         1.0
     } else {
         0.0
     };
     // The height the rows and the lane share.
     let shared = area.height() - (lanes - 1.0 + velocity_gaps) * cell_gap - ACCENT_GAP * s;
-    let velocity_lanes = match editor_ui.velocity_row {
+    let velocity_lanes = match editor_ui.lane_row {
         Some(_) => velocity_lane_rows(editor_ui.velocity_lane_rows, shared, lanes),
         None => 0.0,
     };
@@ -945,12 +952,12 @@ fn draw_grid(
     {
         let mute_x = area.left() + name_width;
         let column = |i: f32| mute_x + i * (button_size_max + button_gap);
-        let note_x = column(4.0);
+        let note_x = column(5.0);
         let accent_x = note_x + NOTE_WIDTH * s + button_gap;
         let length_x = accent_x + ACCENT_NOTE_WIDTH * s + button_gap;
         let center_y = accent_top + cell_h / 2.0;
         let preview_heading = Rect::from_center_size(
-            Pos2::new(column(3.0) + button_size_max / 2.0, center_y),
+            Pos2::new(column(4.0) + button_size_max / 2.0, center_y),
             Vec2::splat(PREVIEW_HEADING * s),
         );
         paint_play_triangle(ui, preview_heading, crate::theme::DIM_TEXT);
@@ -958,6 +965,7 @@ fn draw_grid(
             (column(0.0) + button_size_max / 2.0, "M"),
             (column(1.0) + button_size_max / 2.0, "S"),
             (column(2.0) + button_size_max / 2.0, "V"),
+            (column(3.0) + button_size_max / 2.0, "G"),
             (note_x + NOTE_WIDTH * s / 2.0, t().note_heading),
             (
                 accent_x + ACCENT_NOTE_WIDTH * s / 2.0,
@@ -1050,20 +1058,26 @@ fn draw_grid(
             pattern.set_soloed(row, !pattern.is_soloed(row));
         }
         crate::help::tip_at(ui, button(solo_x), ("solo", row), t().solo_tip);
-        let velocity_open = editor_ui.velocity_row == Some(row);
-        if toggle_button(
-            ui,
-            s,
-            ("vel", row),
-            button(velocity_x),
-            "V",
-            velocity_open,
-            BLUE,
-        ) {
-            editor_ui.velocity_row = if velocity_open { None } else { Some(row) };
+        let gate_x = velocity_x + button_size_max + button_gap;
+        for (kind, x, id, text, tip) in [
+            (LaneKind::Velocity, velocity_x, "vel", "V", t().velocity_tip),
+            (
+                LaneKind::Gate,
+                gate_x,
+                "gate-button",
+                "G",
+                t().note_length_tip,
+            ),
+        ] {
+            let open = editor_ui.lane_row == Some(row) && editor_ui.lane_kind == kind;
+            if toggle_button(ui, s, (id, row), button(x), text, open, BLUE) {
+                // One lane at a time: G on a row with V open switches it over.
+                editor_ui.lane_row = if open { None } else { Some(row) };
+                editor_ui.lane_kind = kind;
+            }
+            crate::help::tip_at(ui, button(x), (id, row), tip);
         }
-        crate::help::tip_at(ui, button(velocity_x), ("vel", row), t().velocity_tip);
-        let preview_x = velocity_x + button_size_max + button_gap;
+        let preview_x = gate_x + button_size_max + button_gap;
         let now = ui.input(|i| i.time);
         let sounding = editor_ui
             .preview_flash
@@ -1141,7 +1155,8 @@ fn draw_grid(
         }
         y += cell_h + cell_gap;
 
-        if editor_ui.velocity_row == Some(row) {
+        if editor_ui.lane_row == Some(row) {
+            let kind = editor_ui.lane_kind;
             let normal = params.velocity_normal.value() as u8;
             let lane = Rect::from_min_max(
                 Pos2::new(step_x(0), y),
@@ -1149,7 +1164,7 @@ fn draw_grid(
             );
             let centers: [f32; NUM_STEPS] = std::array::from_fn(|step| step_x(step) + cell_w / 2.0);
             let grip = velocity_lane_grip(ui, lane, cell_gap, shared, lanes, editor_ui);
-            let drawing = follow_velocity_drag(ui, lane, grip, &centers, slot, row, editor_ui);
+            let drawing = follow_lane_drag(ui, kind, lane, grip, &centers, slot, row, editor_ui);
             let line = match drawing {
                 LaneDrag::Line(line) => Some(line),
                 _ => None,
@@ -1159,10 +1174,15 @@ fn draw_grid(
                     Pos2::new(step_x(step), y),
                     Vec2::new(cell_w, velocity_lane_h),
                 );
-                velocity_bar(ui, column, s, slot, row, step, normal, row_length, drawing);
+                lane_bar(
+                    ui, kind, column, s, slot, row, step, normal, row_length, drawing,
+                );
+            }
+            if kind == LaneKind::Gate {
+                paint_one_step_mark(ui, s, lane);
             }
             if let Some(line) = line {
-                paint_velocity_line(ui, s, lane, line);
+                paint_lane_line(ui, kind, s, lane, line);
             }
             y += velocity_lane_h + cell_gap;
         }
@@ -1422,16 +1442,47 @@ fn velocity_at(lane: Rect, y: f32) -> u8 {
     (fraction * 127.0).round().clamp(1.0, 127.0) as u8
 }
 
-/// The steps a straight line from `start` to `end` in the velocity lane `lane` sets, with their
-/// velocities: from the step nearest the start to the one nearest the end (by the columns'
-/// `centers`), each at the line's height above its centre (a centre past an end takes that end's
-/// height).
-fn velocity_line_steps(
-    lane: Rect,
-    centers: &[f32; NUM_STEPS],
-    start: Pos2,
-    end: Pos2,
-) -> Vec<(usize, u8)> {
+/// Which lane is open under a row: velocity (V) or note length (G).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LaneKind {
+    Velocity,
+    Gate,
+}
+
+/// The gate lane's scale: the bottom is [`MIN_GATE`] %, the top [`MAX_GATE`] %, evenly by ratio
+/// (so short notes get as much room as long ones, and one step sits a little above the middle).
+fn gate_height(gate: u16) -> f32 {
+    let (min, max) = (MIN_GATE as f32, MAX_GATE as f32);
+    ((gate as f32).clamp(min, max) / min).ln() / (max / min).ln()
+}
+
+/// The gate at `y` in the gate lane `lane`: whole percents below one step, tenths of a step
+/// above.
+fn gate_at(lane: Rect, y: f32) -> u16 {
+    let fraction = ((lane.bottom() - y) / lane.height()).clamp(0.0, 1.0);
+    let (min, max) = (MIN_GATE as f32, MAX_GATE as f32);
+    let percent = min * (max / min).powf(fraction);
+    let rounded = if percent < 100.0 {
+        percent.round()
+    } else {
+        (percent / 10.0).round() * 10.0
+    };
+    rounded.clamp(min, max) as u16
+}
+
+/// A gate as shown: "45 %" under one step, "1 step" and "2.5 steps" from there.
+fn gate_label(gate: u16) -> String {
+    if gate < 100 {
+        format!("{gate} %")
+    } else {
+        (t().gate_steps)(gate as f32 / 100.0)
+    }
+}
+
+/// The steps a straight line from `start` to `end` in a lane sets, with the line's height over
+/// each: from the step nearest the start to the one nearest the end (by the columns' `centers`),
+/// each at the line's height above its centre (a centre past an end takes that end's height).
+fn lane_line_steps(centers: &[f32; NUM_STEPS], start: Pos2, end: Pos2) -> Vec<(usize, f32)> {
     let nearest = |x: f32| {
         (0..NUM_STEPS)
             .min_by(|&a, &b| (centers[a] - x).abs().total_cmp(&(centers[b] - x).abs()))
@@ -1446,13 +1497,42 @@ fn velocity_line_steps(
             } else {
                 ((centers[step] - start.x) / (end.x - start.x)).clamp(0.0, 1.0)
             };
-            let y = start.y + along * (end.y - start.y);
-            (step, velocity_at(lane, y))
+            (step, start.y + along * (end.y - start.y))
         })
         .collect()
 }
 
-/// What a drag in the velocity lane is doing, for drawing it.
+/// [`lane_line_steps`] in the velocity lane `lane`, with the velocities (for tests).
+#[cfg(test)]
+fn velocity_line_steps(
+    lane: Rect,
+    centers: &[f32; NUM_STEPS],
+    start: Pos2,
+    end: Pos2,
+) -> Vec<(usize, u8)> {
+    lane_line_steps(centers, start, end)
+        .into_iter()
+        .map(|(step, y)| (step, velocity_at(lane, y)))
+        .collect()
+}
+
+/// Set `row`'s `step` from height `y` in the lane `lane` of `kind`.
+fn set_from_lane(kind: LaneKind, lane: Rect, slot: &Slot, row: usize, step: usize, y: f32) {
+    match kind {
+        LaneKind::Velocity => slot.set_step_velocity(row, step, velocity_at(lane, y)),
+        LaneKind::Gate => slot.set_step_gate(row, step, gate_at(lane, y)),
+    }
+}
+
+/// The value at height `y` in the lane `lane` of `kind`, as shown.
+fn lane_label(kind: LaneKind, lane: Rect, y: f32) -> String {
+    match kind {
+        LaneKind::Velocity => velocity_at(lane, y).to_string(),
+        LaneKind::Gate => gate_label(gate_at(lane, y)),
+    }
+}
+
+/// What a drag in the lane is doing, for drawing it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum LaneDrag {
     None,
@@ -1462,14 +1542,16 @@ enum LaneDrag {
     Line(VelocityLine),
 }
 
-/// Drags in the velocity lane `lane` of `row`, started by a press in it:
+/// Drags in the lane `lane` (velocity or gate, `kind`) of `row`, started by a press in it:
 /// - plain: draws freely. Every bar the pointer passes gets the pointer's height; between two
 ///   frames the pointer's path is followed as a straight line, so a fast drag skips no bar.
 /// - Ctrl/⌘: a straight line from the press to the pointer, applied on release.
 ///
 /// Either is one Undo step, as a drag is.
-fn follow_velocity_drag(
+#[allow(clippy::too_many_arguments)]
+fn follow_lane_drag(
     ui: &egui::Ui,
+    kind: LaneKind,
     lane: Rect,
     grip: Rect,
     centers: &[f32; NUM_STEPS],
@@ -1486,8 +1568,8 @@ fn follow_velocity_drag(
         )
     });
     let set_along = |from: Pos2, to: Pos2| {
-        for (step, velocity) in velocity_line_steps(lane, centers, from, to) {
-            slot.set_step_velocity(row, step, velocity);
+        for (step, y) in lane_line_steps(centers, from, to) {
+            set_from_lane(kind, lane, slot, row, step, y);
         }
     };
     if pressed {
@@ -1511,7 +1593,7 @@ fn follow_velocity_drag(
         }
         if down {
             editor_ui.velocity_free = Some(now);
-            let (step, _) = velocity_line_steps(lane, centers, now, now)[0];
+            let (step, _) = lane_line_steps(centers, now, now)[0];
             return LaneDrag::Free(step);
         }
         editor_ui.velocity_free = None;
@@ -1533,8 +1615,8 @@ fn follow_velocity_drag(
     LaneDrag::None
 }
 
-/// The line being drawn, and the velocity at its end.
-fn paint_velocity_line(ui: &egui::Ui, s: f32, lane: Rect, line: VelocityLine) {
+/// The line being drawn, and the value at its end.
+fn paint_lane_line(ui: &egui::Ui, kind: LaneKind, s: f32, lane: Rect, line: VelocityLine) {
     let painter = ui.painter();
     let clamp = |p: Pos2| {
         Pos2::new(
@@ -1557,19 +1639,30 @@ fn paint_velocity_line(ui: &egui::Ui, s: f32, lane: Rect, line: VelocityLine) {
         } else {
             Align2::CENTER_TOP
         },
-        velocity_at(lane, end.y).to_string(),
+        lane_label(kind, lane, end.y),
         FontId::proportional(VALUE_FONT_SIZE * s),
         TEXT,
     );
 }
 
-/// One step's velocity bar, faded at the Velocity Normal height while it follows Velocity Normal
-/// (0). Double click returns it to that. Clicks and drags that set it are the lane's (see
-/// [`follow_velocity_drag`]); `drawing` says what the lane's drag does, so the bar under a free
-/// drag shows its value and a straight line leaves double clicks alone.
+/// A faint line across the gate lane at one step's length (100 %).
+fn paint_one_step_mark(ui: &egui::Ui, s: f32, lane: Rect) {
+    let y = lane.bottom() - lane.height() * gate_height(100);
+    ui.painter().line_segment(
+        [Pos2::new(lane.left(), y), Pos2::new(lane.right(), y)],
+        Stroke::new(1.0 * s, crate::theme::DIM_TEXT.gamma_multiply(0.5)),
+    );
+}
+
+/// One step's bar in the lane of `kind`: its velocity, or its note length. While it follows the
+/// default (0: Velocity Normal, or 90 %), faded at that height. Double click returns it to that.
+/// Clicks and drags that set it are the lane's (see [`follow_lane_drag`]); `drawing` says what
+/// the lane's drag does, so the bar under a free drag shows its value and a straight line leaves
+/// double clicks alone.
 #[allow(clippy::too_many_arguments)]
-fn velocity_bar(
+fn lane_bar(
     ui: &egui::Ui,
+    kind: LaneKind,
     column: Rect,
     s: f32,
     slot: &Slot,
@@ -1579,19 +1672,32 @@ fn velocity_bar(
     length: usize,
     drawing: LaneDrag,
 ) {
-    let response = ui.interact(
-        column,
-        Id::new(("velocity", row, step)),
-        Sense::click_and_drag(),
-    );
+    let id = match kind {
+        LaneKind::Velocity => Id::new(("velocity", row, step)),
+        LaneKind::Gate => Id::new(("gate", row, step)),
+    };
+    let response = ui.interact(column, id, Sense::click_and_drag());
     let editing = drawing == LaneDrag::Free(step);
     if !matches!(drawing, LaneDrag::Line(_)) && response.double_clicked() {
-        slot.set_step_velocity(row, step, 0);
+        match kind {
+            LaneKind::Velocity => slot.set_step_velocity(row, step, 0),
+            LaneKind::Gate => slot.set_step_gate(row, step, 0),
+        }
     }
 
-    let velocity = slot.step_velocity(row, step);
-    let follows_global = velocity == 0;
-    let shown = if follows_global { normal } else { velocity };
+    // (Height 0–1, follows the default, the value as shown.)
+    let (height, follows_global, label) = match kind {
+        LaneKind::Velocity => {
+            let velocity = slot.step_velocity(row, step);
+            let shown = if velocity == 0 { normal } else { velocity };
+            (shown as f32 / 127.0, velocity == 0, velocity.to_string())
+        }
+        LaneKind::Gate => {
+            let gate = slot.step_gate(row, step);
+            let shown = if gate == 0 { DEFAULT_GATE } else { gate };
+            (gate_height(shown), gate == 0, gate_label(shown))
+        }
+    };
 
     let painter = ui.painter();
     let radius = corner_radius(s);
@@ -1601,14 +1707,17 @@ fn velocity_bar(
         dim_if_outside(base_fill(step), step, length),
     );
 
-    let mut color = VELOCITY_BAR;
+    let mut color = match kind {
+        LaneKind::Velocity => VELOCITY_BAR,
+        LaneKind::Gate => GATE_BAR,
+    };
     if follows_global {
         color = color.gamma_multiply(FOLLOW_GLOBAL_ALPHA);
     }
     if !slot.is_on(row, step) {
         color = color.gamma_multiply(STEP_OFF_BAR_ALPHA);
     }
-    let bar_h = column.height() * shown as f32 / 127.0;
+    let bar_h = column.height() * height;
     let bar = Rect::from_min_max(
         Pos2::new(column.left(), column.bottom() - bar_h),
         column.max,
@@ -1622,7 +1731,7 @@ fn velocity_bar(
         painter.text(
             text_pos,
             Align2::CENTER_TOP,
-            velocity.to_string(),
+            label,
             FontId::proportional(VALUE_FONT_SIZE * s),
             if on_bar { BACKGROUND } else { TEXT },
         );
@@ -2315,7 +2424,7 @@ mod tests {
         let setter = ParamSetter::new(&host);
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/preview");
         let (min_w, min_h) = (MIN_WIDTH as u32, MIN_HEIGHT as u32);
-        for (file, lang, width, height, velocity_row, import_open) in [
+        for (file, lang, width, height, lane_row, import_open) in [
             ("start.ppm", Lang::En, WIDTH, HEIGHT, None, false),
             ("velocity.ppm", Lang::En, WIDTH, HEIGHT, Some(1), false),
             ("min.ppm", Lang::En, min_w, min_h, None, false),
@@ -2331,14 +2440,15 @@ mod tests {
             }
             let mut editor_ui = EditorUi {
                 patterns: PatternBarUi::new(&params.pattern),
-                velocity_row,
+                lane_row,
+                lane_kind: LaneKind::Velocity,
                 name_edit: None,
                 row_clipboard: None,
                 colours_open: false,
                 draw_every: 1,
                 import,
                 // The longest message: no reply from Bitwig (start size); a match (smallest).
-                pads: PadsUi::preview(velocity_row.is_none() && width == WIDTH, &params.pattern),
+                pads: PadsUi::preview(lane_row.is_none() && width == WIDTH, &params.pattern),
                 paint: None,
                 press_modifiers: egui::Modifiers::NONE,
                 history: History::default(),
@@ -2363,7 +2473,8 @@ mod tests {
             import.close_for_test();
             let mut editor_ui = EditorUi {
                 patterns: PatternBarUi::new(&params.pattern),
-                velocity_row: None,
+                lane_row: None,
+                lane_kind: LaneKind::Velocity,
                 name_edit: None,
                 row_clipboard: None,
                 colours_open: true,
@@ -2409,7 +2520,8 @@ mod tests {
             import.close_for_test();
             let mut editor_ui = EditorUi {
                 patterns: PatternBarUi::new(&params.pattern),
-                velocity_row: None,
+                lane_row: None,
+                lane_kind: LaneKind::Velocity,
                 name_edit: None,
                 row_clipboard: None,
                 colours_open: false,
@@ -2441,7 +2553,7 @@ mod tests {
     /// every message, "Undo import". Panel titles, labels and the texts in buttons.
     /// `import`: the import panel closed (None), or open, spreading over patterns or not.
     /// What the grid panel shows in a layout test.
-    #[derive(Clone, Copy, Debug)]
+    #[derive(Clone, Copy, Debug, PartialEq)]
     enum Shown {
         Grid,
         /// The import browser, spread across patterns or not.
@@ -2455,11 +2567,14 @@ mod tests {
         Colours,
         /// The grid with the last row's velocity lane open, as high as it may be set.
         Velocity,
+        /// The same with its gate lane open.
+        Gate,
     }
 
-    const EVERY_PANEL: [Shown; 10] = [
+    const EVERY_PANEL: [Shown; 11] = [
         Shown::Grid,
         Shown::Velocity,
+        Shown::Gate,
         Shown::Colours,
         Shown::Import(false),
         Shown::Import(true),
@@ -2481,7 +2596,7 @@ mod tests {
         match shown {
             Shown::Import(_) => {}
             Shown::ImportFile(tagged) => import_ui.open_file_for_test(tagged),
-            Shown::Grid | Shown::Colours | Shown::Velocity => {
+            Shown::Grid | Shown::Colours | Shown::Velocity | Shown::Gate => {
                 import_ui.close_for_test();
                 // The longest status, the tip after a drag out.
                 import_ui.set_status(t().drag_out_still_plays.to_owned());
@@ -2496,7 +2611,12 @@ mod tests {
         let import = import_ui;
         let mut editor_ui = EditorUi {
             patterns: PatternBarUi::new(&params.pattern),
-            velocity_row: matches!(shown, Shown::Velocity).then_some(NUM_ROWS - 1),
+            lane_row: matches!(shown, Shown::Velocity | Shown::Gate).then_some(NUM_ROWS - 1),
+            lane_kind: if shown == Shown::Gate {
+                LaneKind::Gate
+            } else {
+                LaneKind::Velocity
+            },
             name_edit: None,
             row_clipboard: None,
             colours_open: matches!(shown, Shown::Colours),
@@ -2594,7 +2714,7 @@ mod tests {
         let (ctx, params, mut ui) = empty_editor();
         let host = crate::preview::NoHost;
         let setter = ParamSetter::new(&host);
-        ui.velocity_row = Some(NUM_ROWS - 1);
+        ui.lane_row = Some(NUM_ROWS - 1);
         let mut layout_at = |width: f32, height: f32, rows: f32| {
             ui.velocity_lane_rows = rows;
             for _ in 0..2 {
@@ -2928,6 +3048,10 @@ mod tests {
             a.set_accent(step, true);
         }
         a.set_row_accent(1, 12, true);
+        // A long kick (an 808) and a short one, for the gate lane.
+        a.set_step_gate(0, 0, 400);
+        a.set_step_gate(0, 6, 150);
+        a.set_step_gate(0, 10, 40);
         // Softer hi-hats off the beat.
         for step in [2, 6, 10] {
             a.set_step_velocity(2, step, 70);
@@ -2945,9 +3069,10 @@ mod tests {
         let host = crate::preview::NoHost;
         let setter = ParamSetter::new(&host);
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/manual");
-        for (file, velocity_row, panel) in [
+        for (file, lane_row, panel) in [
             ("overview.ppm", None, ""),
             ("velocity.ppm", Some(2), ""),
+            ("gate.ppm", Some(0), "gate"),
             ("import.ppm", None, "import"),
             ("export.ppm", None, "export"),
             ("favorites.ppm", None, "favorites"),
@@ -2971,7 +3096,12 @@ mod tests {
             }
             let mut editor_ui = EditorUi {
                 patterns: PatternBarUi::new(pattern),
-                velocity_row,
+                lane_row,
+                lane_kind: if panel == "gate" {
+                    LaneKind::Gate
+                } else {
+                    LaneKind::Velocity
+                },
                 name_edit: None,
                 row_clipboard: None,
                 colours_open: panel == "colours",
@@ -3075,7 +3205,8 @@ mod tests {
         let setter = ParamSetter::new(&host);
         let mut editor_ui = EditorUi {
             patterns: PatternBarUi::new(pattern),
-            velocity_row: Some(2),
+            lane_row: Some(2),
+            lane_kind: LaneKind::Velocity,
             name_edit: None,
             row_clipboard: None,
             colours_open: false,
@@ -3695,7 +3826,8 @@ mod tests {
         ctx.set_fonts(fonts());
         let mut editor_ui = EditorUi {
             patterns: PatternBarUi::new(&params.pattern),
-            velocity_row: None,
+            lane_row: None,
+            lane_kind: LaneKind::Velocity,
             name_edit: None,
             row_clipboard: None,
             colours_open: false,
@@ -3749,7 +3881,8 @@ mod tests {
         ctx.set_fonts(fonts());
         let mut editor_ui = EditorUi {
             patterns: PatternBarUi::new(&params.pattern),
-            velocity_row: None,
+            lane_row: None,
+            lane_kind: LaneKind::Velocity,
             name_edit: None,
             row_clipboard: None,
             colours_open: false,
@@ -3992,7 +4125,7 @@ mod tests {
         let slot = params.pattern.slot(0);
         let none = egui::Modifiers::NONE;
         click(&ctx, &params, &mut ui, Id::new(("vel", 2)), none, none);
-        assert_eq!(ui.velocity_row, Some(2));
+        assert_eq!(ui.lane_row, Some(2));
         // The lane settles in the frame after it opens.
         frame(&ctx, &params, &mut ui, vec![], none);
         let settled = ctx.read_response(Id::new(("velocity", 2, 0))).unwrap().rect;
@@ -4069,6 +4202,119 @@ mod tests {
         assert_eq!(ui.history.undo_label(), Some("Velocity A"));
         ui.history.undo(&params.pattern);
         assert!((0..NUM_STEPS).all(|step| slot.step_velocity(2, step) == 0));
+    }
+
+    #[test]
+    fn gate_values_map_evenly_by_ratio_and_read_as_percents_and_steps() {
+        let lane = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        let y_of = |gate: u16| lane.bottom() - lane.height() * gate_height(gate);
+        assert_eq!(gate_at(lane, lane.bottom()), MIN_GATE);
+        assert_eq!(gate_at(lane, lane.top()), MAX_GATE);
+        for gate in [5, 12, 45, 90, 100, 250, 800] {
+            assert_eq!(gate_at(lane, y_of(gate)), gate, "{gate}");
+        }
+        // Whole percents under a step, tenths of a step over.
+        assert_eq!(gate_at(lane, y_of(253)), 250);
+        i18n::set_lang(Lang::En);
+        assert_eq!(gate_label(45), "45 %");
+        assert_eq!(gate_label(100), "1 step");
+        assert_eq!(gate_label(250), "2.5 steps");
+        assert_eq!(gate_label(800), "8 steps");
+        i18n::set_lang(Lang::Sv);
+        assert_eq!(gate_label(250), "2,5 steg");
+        i18n::set_lang(Lang::En);
+    }
+
+    #[test]
+    fn g_opens_the_gate_lane_in_place_of_v_and_it_draws_lines_and_resets_like_velocity() {
+        i18n::set_lang(Lang::En);
+        let (ctx, params, mut ui) = empty_editor();
+        let slot = params.pattern.slot(0);
+        let none = egui::Modifiers::NONE;
+        // V, then G on the same row: the gate lane in place of the velocity lane.
+        click(&ctx, &params, &mut ui, Id::new(("vel", 3)), none, none);
+        // (The lane settles a frame after it opens.)
+        frame(&ctx, &params, &mut ui, vec![], none);
+        frame(&ctx, &params, &mut ui, vec![], none);
+        click(
+            &ctx,
+            &params,
+            &mut ui,
+            Id::new(("gate-button", 3)),
+            none,
+            none,
+        );
+        assert_eq!((ui.lane_row, ui.lane_kind), (Some(3), LaneKind::Gate));
+        frame(&ctx, &params, &mut ui, vec![], none);
+        frame(&ctx, &params, &mut ui, vec![], none);
+        assert!(ctx.read_response(Id::new(("gate", 3, 0))).is_some());
+        assert!(ctx.read_response(Id::new(("velocity", 3, 0))).is_none());
+        let at = |step: usize, gate: u16| {
+            let rect = ctx
+                .read_response(Id::new(("gate", 3, step)))
+                .expect("gate bar drawn")
+                .rect;
+            Pos2::new(
+                rect.center().x,
+                rect.bottom() - rect.height() * gate_height(gate),
+            )
+        };
+        let near = |step: usize, gate: u16| {
+            let got = slot.step_gate(3, step) as f32;
+            assert!(
+                (got / gate as f32).ln().abs() < 0.08,
+                "step {step}: {got}, not {gate}"
+            );
+        };
+
+        // A free drag sets each bar it passes, one Undo step.
+        drag(
+            &ctx,
+            &params,
+            &mut ui,
+            &[at(4, 30), at(5, 200), at(6, 600)],
+            none,
+            1,
+        );
+        near(4, 30);
+        near(5, 200);
+        near(6, 600);
+        assert_eq!(slot.step_velocity(3, 5), 0, "the velocities stay");
+        assert_eq!(ui.history.undo_label(), Some("Note length A"));
+        ui.history.undo(&params.pattern);
+        assert!((0..NUM_STEPS).all(|step| slot.step_gate(3, step) == 0));
+
+        // Ctrl+drag: a straight line, set on release.
+        frame(&ctx, &params, &mut ui, vec![], none);
+        let ctrl = egui::Modifiers::COMMAND;
+        drag(&ctx, &params, &mut ui, &[at(8, 10), at(12, 400)], ctrl, 4);
+        near(8, 10);
+        near(12, 400);
+        let line: Vec<u16> = (8..=12).map(|step| slot.step_gate(3, step)).collect();
+        assert!(line.windows(2).all(|w| w[1] > w[0]), "rising: {line:?}");
+        assert_eq!(slot.step_gate(3, 13), 0);
+
+        // A double-click on a bar: back to the default.
+        for _ in 0..30 {
+            frame(&ctx, &params, &mut ui, vec![], none);
+        }
+        let bar = Id::new(("gate", 3, 10));
+        click(&ctx, &params, &mut ui, bar, none, none);
+        click(&ctx, &params, &mut ui, bar, none, none);
+        assert_eq!(slot.step_gate(3, 10), 0);
+        assert_ne!(slot.step_gate(3, 11), 0);
+
+        // G again closes it.
+        frame(&ctx, &params, &mut ui, vec![], none);
+        click(
+            &ctx,
+            &params,
+            &mut ui,
+            Id::new(("gate-button", 3)),
+            none,
+            none,
+        );
+        assert_eq!(ui.lane_row, None);
     }
 
     #[test]
