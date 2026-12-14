@@ -2,6 +2,17 @@
 
 All notable changes to Drumany are listed here.
 
+## 0.11.0 – 2026-12-14
+
+- Choose the grid's columns: right-click the column headings (M S V G ▶ Note Acc L Ch), or
+  click **Columns** in the GRID title strip, for a check per column. Hidden columns give the
+  steps more room. M and S always stay. Kept in config.json for every Drumany; all shown by
+  default. (#15)
+- Synth mode's name column is narrower (the piano key and the note name), so the steps get more
+  room. (#15)
+- With help tips on, the **Accent** label explains that the Accent lane is for every row on the
+  step, and that Ctrl+click (Cmd+click on macOS) accents a single row. (#15)
+
 ## 0.10.0 – 2026-12-14
 
 - Synth mode, next to drum mode (which stays exactly as it was): **Drums / Synth** in the

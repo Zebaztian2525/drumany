@@ -8,6 +8,7 @@
 //! [`WIDTH`] × [`HEIGHT`] and scaled with the window: the cells fill the space, and sizes, gaps
 //! and text follow the smaller of the width and height ratios.
 
+use crate::columns::{Column, Columns};
 use crate::export_panel;
 use crate::history::{self, History};
 use crate::i18n::{self, t, Lang};
@@ -166,6 +167,8 @@ const PREVIEW_MARK: f32 = 0.42;
 const VELOCITY_LINE: Color32 = crate::theme::KNOB_POINTER;
 /// Synth mode's lit steps: the plain step colour, the same on every row (no drum families).
 const SYNTH_STEP: Color32 = crate::theme::STEP_ON;
+/// Synth mode's name column: a piano key and a short note name (plus [`NAME_PADDING`]).
+const SYNTH_NAME_WIDTH: f32 = 84.0;
 /// Inner padding of the mode and synth buttons, and the gap between the root, scale and octave
 /// groups (points).
 const MODE_PADDING: f32 = 6.0;
@@ -220,6 +223,8 @@ pub(crate) struct EditorUi {
     /// The velocity lane's height in row heights, as last set by dragging its bottom edge (the
     /// lane is lower if the window has no room for it).
     velocity_lane_rows: f32,
+    /// The row control columns shown (see [`crate::columns`]), from `config.json`.
+    columns: Columns,
 }
 
 /// A straight line in the open velocity lane, from where the Ctrl/⌘ + drag started to the
@@ -276,6 +281,7 @@ pub fn create(
             velocity_line: None,
             velocity_free: None,
             velocity_lane_rows: crate::config::velocity_lane_rows().unwrap_or(VELOCITY_LANE_ROWS),
+            columns: Columns::load(),
         },
         |ctx, _| {
             // The language every Drumany uses, from the config file.
@@ -455,6 +461,14 @@ pub(crate) fn draw_editor(
             colours.left() - DRAW_EVERY_GAP * s,
             &mut editor_ui.draw_every,
         );
+        let columns_left = columns_button(
+            ui,
+            strip,
+            s,
+            draw_left - DRAW_EVERY_GAP * s,
+            editor_ui,
+            synth,
+        );
         if synth {
             synth_controls(ui, strip, s, &params.pattern);
         } else {
@@ -462,7 +476,7 @@ pub(crate) fn draw_editor(
                 ui,
                 strip,
                 s,
-                draw_left - DRAW_EVERY_GAP * s,
+                columns_left - DRAW_EVERY_GAP * s,
                 &mut editor_ui.pads,
             );
         }
@@ -1001,27 +1015,26 @@ fn draw_grid(
     let current = |length: usize| playhead.map(|c| c.rem_euclid(length as i64) as usize);
     let radius = corner_radius(s);
     let (cell_gap, group_gap, bar_gap) = (CELL_GAP * s, GROUP_GAP * s, BAR_GAP * s);
-    let (name_width, button_size_max, button_gap) =
-        (NAME_WIDTH * s, BUTTON_SIZE * s, BUTTON_GAP * s);
-
-    // Synth mode has no accent notes: no Acc column.
     let synth = pattern.is_synth();
-    let accent_column = if synth {
-        0.0
-    } else {
-        ACCENT_NOTE_WIDTH * s + button_gap
-    };
-    // The cells fill the space left over.
-    let grid_left = area.left()
-        + name_width
-        + 5.0 * button_size_max
-        + 6.0 * button_gap
-        + NOTE_WIDTH * s
-        + accent_column
-        + ROW_LENGTH_WIDTH * s
-        + button_gap
-        + CHANNEL_WIDTH * s
-        + BUTTONS_TO_GRID * s;
+    // Synth mode's name column is a piano key and a short note name: narrower.
+    let name_width = if synth { SYNTH_NAME_WIDTH } else { NAME_WIDTH } * s;
+    let (button_size_max, button_gap) = (BUTTON_SIZE * s, BUTTON_GAP * s);
+
+    // The row controls the user shows (synth mode has no Acc column), left to right: each one's
+    // left edge. The cells fill the space left over.
+    let mut column_x: [Option<f32>; 9] = [None; 9];
+    let mut x = area.left() + name_width;
+    for column in Column::ALL {
+        if editor_ui.columns.is_drawn(column, synth) {
+            column_x[column.index()] = Some(x);
+            x += column_width(column, s) + button_gap;
+        }
+    }
+    let controls = Rect::from_min_max(
+        Pos2::new(area.left() + name_width, area.top()),
+        Pos2::new(x - button_gap, area.bottom()),
+    );
+    let grid_left = controls.right() + BUTTONS_TO_GRID * s;
     let groups = (NUM_STEPS / 4) as f32;
     let bars = (NUM_STEPS / STEPS_PER_BAR) as f32;
     let cell_w = (area.right()
@@ -1096,51 +1109,64 @@ fn draw_grid(
 
     // Accent lane.
     let accent_top = area.top();
-    label(
-        ui,
-        area.left() + (FAMILY_STRIP_WIDTH + FAMILY_STRIP_GAP) * s,
-        accent_top + cell_h / 2.0,
-        s,
-        t().accent_lane,
+    let center_y = accent_top + cell_h / 2.0;
+    let accent_label_x = area.left()
+        + if synth {
+            0.0
+        } else {
+            FAMILY_STRIP_WIDTH + FAMILY_STRIP_GAP
+        } * s;
+    label(ui, accent_label_x, center_y, s, t().accent_lane);
+    let accent_label = Rect::from_min_max(
+        Pos2::new(area.left(), accent_top),
+        Pos2::new(
+            area.left() + name_width - NAME_PADDING * s,
+            accent_top + cell_h,
+        ),
     );
+    crate::help::tip_at(ui, accent_label, "accent-label", t().accent_lane_tip);
     // Headings over the row controls, on the accent lane's line (it has no controls).
-    {
-        let mute_x = area.left() + name_width;
-        let column = |i: f32| mute_x + i * (button_size_max + button_gap);
-        let note_x = column(5.0);
-        let accent_x = note_x + NOTE_WIDTH * s + button_gap;
-        let length_x = accent_x + accent_column;
-        let center_y = accent_top + cell_h / 2.0;
-        let preview_heading = Rect::from_center_size(
-            Pos2::new(column(4.0) + button_size_max / 2.0, center_y),
-            Vec2::splat(PREVIEW_HEADING * s),
-        );
-        paint_play_triangle(ui, preview_heading, crate::theme::DIM_TEXT);
-        for (x, text) in [
-            (column(0.0) + button_size_max / 2.0, "M"),
-            (column(1.0) + button_size_max / 2.0, "S"),
-            (column(2.0) + button_size_max / 2.0, "V"),
-            (column(3.0) + button_size_max / 2.0, "G"),
-            (note_x + NOTE_WIDTH * s / 2.0, t().note_heading),
-            (
-                accent_x + ACCENT_NOTE_WIDTH * s / 2.0,
-                if synth { "" } else { t().accent_note_heading },
-            ),
-            (length_x + ROW_LENGTH_WIDTH * s / 2.0, "L"),
-            (
-                length_x + ROW_LENGTH_WIDTH * s + button_gap + CHANNEL_WIDTH * s / 2.0,
-                "Ch",
-            ),
-        ] {
-            ui.painter().text(
-                Pos2::new(x, center_y),
-                Align2::CENTER_CENTER,
-                text,
-                FontId::proportional(BUTTON_FONT_SIZE * s),
-                crate::theme::DIM_TEXT,
+    // Right-click: the column menu.
+    for column in Column::ALL {
+        let Some(x) = column_x[column.index()] else {
+            continue;
+        };
+        let center_x = x + column_width(column, s) / 2.0;
+        if column == Column::Preview {
+            let heading = Rect::from_center_size(
+                Pos2::new(center_x, center_y),
+                Vec2::splat(PREVIEW_HEADING * s),
             );
+            paint_play_triangle(ui, heading, crate::theme::DIM_TEXT);
+            continue;
         }
+        let text = column_heading(column);
+        let drawn = ui.painter().text(
+            Pos2::new(center_x, center_y),
+            Align2::CENTER_CENTER,
+            text,
+            FontId::proportional(BUTTON_FONT_SIZE * s),
+            crate::theme::DIM_TEXT,
+        );
+        let room = Rect::from_min_size(
+            Pos2::new(x, accent_top),
+            Vec2::new(column_width(column, s), cell_h),
+        );
+        crate::widgets::log_text(text, room, drawn, true);
     }
+    let headings = Rect::from_min_max(
+        Pos2::new(controls.left(), accent_top),
+        Pos2::new(controls.right(), accent_top + cell_h),
+    );
+    let response = ui.interact(headings, Id::new("column-headings"), Sense::click());
+    let mut columns = editor_ui.columns;
+    response.context_menu(|ui| {
+        if crate::columns::menu(ui, &mut columns, synth) {
+            ui.ctx().request_repaint();
+        }
+    });
+    crate::help::tip(response, t().column_headings_tip);
+    set_columns(editor_ui, columns);
     // Every step cell, for drawing by dragging (see `paint_by_drag`).
     let mut cells: Vec<(Lane, usize, Rect)> = Vec::with_capacity((NUM_ROWS + 1) * NUM_STEPS);
     for step in 0..NUM_STEPS {
@@ -1184,11 +1210,19 @@ fn draw_grid(
             );
         }
 
-        let mute_x = area.left() + name_width;
-        let solo_x = mute_x + button_size_max + button_gap;
-        let velocity_x = solo_x + button_size_max + button_gap;
+        let at = |column: Column| column_x[column.index()];
+        let (mute_x, solo_x) = (
+            at(Column::Mute).unwrap_or_default(),
+            at(Column::Solo).unwrap_or_default(),
+        );
         let button_y = y + (cell_h - button_size) / 2.0;
         let button = |x: f32| Rect::from_min_size(Pos2::new(x, button_y), Vec2::splat(button_size));
+        let wide = |x: f32, column: Column| {
+            Rect::from_min_size(
+                Pos2::new(x, button_y),
+                Vec2::new(column_width(column, s), button_size),
+            )
+        };
         if toggle_button(
             ui,
             s,
@@ -1213,17 +1247,25 @@ fn draw_grid(
             pattern.set_soloed(row, !pattern.is_soloed(row));
         }
         crate::help::tip_at(ui, button(solo_x), ("solo", row), t().solo_tip);
-        let gate_x = velocity_x + button_size_max + button_gap;
         for (kind, x, id, text, tip) in [
-            (LaneKind::Velocity, velocity_x, "vel", "V", t().velocity_tip),
+            (
+                LaneKind::Velocity,
+                at(Column::Velocity),
+                "vel",
+                "V",
+                t().velocity_tip,
+            ),
             (
                 LaneKind::Gate,
-                gate_x,
+                at(Column::Gate),
                 "gate-button",
                 "G",
                 t().note_length_tip,
             ),
         ] {
+            let Some(x) = x else {
+                continue;
+            };
             let open = editor_ui.lane_row == Some(row) && editor_ui.lane_kind == kind;
             if toggle_button(ui, s, (id, row), button(x), text, open, BLUE) {
                 // One lane at a time: G on a row with V open switches it over.
@@ -1232,40 +1274,33 @@ fn draw_grid(
             }
             crate::help::tip_at(ui, button(x), (id, row), tip);
         }
-        let preview_x = gate_x + button_size_max + button_gap;
-        let now = ui.input(|i| i.time);
-        let sounding = editor_ui
-            .preview_flash
-            .is_some_and(|(r, at)| r == row && now - at < crate::PREVIEW_SECONDS as f64);
-        if preview_button(ui, s, row, button(preview_x), sounding) {
-            pattern.request_preview(row);
-            editor_ui.preview_flash = Some((row, now));
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_secs_f32(crate::PREVIEW_SECONDS));
+        if let Some(preview_x) = at(Column::Preview) {
+            let now = ui.input(|i| i.time);
+            let sounding = editor_ui
+                .preview_flash
+                .is_some_and(|(r, at)| r == row && now - at < crate::PREVIEW_SECONDS as f64);
+            if preview_button(ui, s, row, button(preview_x), sounding) {
+                pattern.request_preview(row);
+                editor_ui.preview_flash = Some((row, now));
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f32(
+                        crate::PREVIEW_SECONDS,
+                    ));
+            }
+            crate::help::tip_at(ui, button(preview_x), ("preview", row), t().preview_tip);
         }
-        crate::help::tip_at(ui, button(preview_x), ("preview", row), t().preview_tip);
-        let note_rect = Rect::from_min_size(
-            Pos2::new(preview_x + button_size_max + button_gap, button_y),
-            Vec2::new(NOTE_WIDTH * s, button_size),
-        );
-        note_display(ui, note_rect, s, pattern, row);
-        let accent_rect = Rect::from_min_size(
-            Pos2::new(note_rect.right() + button_gap, button_y),
-            Vec2::new(ACCENT_NOTE_WIDTH * s, button_size),
-        );
-        if !synth {
-            accent_note_display(ui, accent_rect, s, pattern, row);
+        if let Some(x) = at(Column::Note) {
+            note_display(ui, wide(x, Column::Note), s, pattern, row);
         }
-        let length_rect = Rect::from_min_size(
-            Pos2::new(note_rect.right() + button_gap + accent_column, button_y),
-            Vec2::new(ROW_LENGTH_WIDTH * s, button_size),
-        );
-        row_length_display(ui, length_rect, s, slot, row);
-        let channel_rect = Rect::from_min_size(
-            Pos2::new(length_rect.right() + button_gap, button_y),
-            Vec2::new(CHANNEL_WIDTH * s, button_size),
-        );
-        channel_display(ui, channel_rect, s, pattern, row);
+        if let Some(x) = at(Column::AccentNote) {
+            accent_note_display(ui, wide(x, Column::AccentNote), s, pattern, row);
+        }
+        if let Some(x) = at(Column::Length) {
+            row_length_display(ui, wide(x, Column::Length), s, slot, row);
+        }
+        if let Some(x) = at(Column::Channel) {
+            channel_display(ui, wide(x, Column::Channel), s, pattern, row);
+        }
         let row_length = slot.played_row_length(row, cap);
         let row_current = current(row_length);
         // Lit steps: orange, or (an option) the row's family colour, as its strip.
@@ -1360,6 +1395,95 @@ fn draw_grid(
     ) {
         ui.ctx().request_repaint();
     }
+}
+
+/// A row control column's width (points × `s`).
+fn column_width(column: Column, s: f32) -> f32 {
+    s * match column {
+        Column::Note => NOTE_WIDTH,
+        Column::AccentNote => ACCENT_NOTE_WIDTH,
+        Column::Length => ROW_LENGTH_WIDTH,
+        Column::Channel => CHANNEL_WIDTH,
+        _ => BUTTON_SIZE,
+    }
+}
+
+/// A column's heading over the row controls (▶ is painted).
+fn column_heading(column: Column) -> &'static str {
+    match column {
+        Column::Mute => "M",
+        Column::Solo => "S",
+        Column::Velocity => "V",
+        Column::Gate => "G",
+        Column::Preview => "",
+        Column::Note => t().note_heading,
+        Column::AccentNote => t().accent_note_heading,
+        Column::Length => "L",
+        Column::Channel => "Ch",
+    }
+}
+
+/// The columns as the menu left them: saved in `config.json` when they changed. A lane whose
+/// button (V or G) was hidden closes.
+fn set_columns(editor_ui: &mut EditorUi, columns: Columns) {
+    if columns == editor_ui.columns {
+        return;
+    }
+    editor_ui.columns = columns;
+    let button = match editor_ui.lane_kind {
+        LaneKind::Velocity => Column::Velocity,
+        LaneKind::Gate => Column::Gate,
+    };
+    if !columns.is_shown(button) {
+        editor_ui.lane_row = None;
+    }
+    #[cfg(not(test))]
+    crate::config::set_hidden_columns(&columns.hidden_keys());
+}
+
+/// "Columns" in the GRID title strip, right-aligned at `right`: opens the column menu below it.
+/// Returns its left edge.
+fn columns_button(
+    ui: &egui::Ui,
+    strip: Rect,
+    s: f32,
+    right: f32,
+    editor_ui: &mut EditorUi,
+    synth: bool,
+) -> f32 {
+    let height = LANGUAGE_BUTTON_HEIGHT * s;
+    let text = t().columns_button;
+    let width = crate::widgets::text_width(ui, s, text) + 2.0 * MODE_PADDING * s;
+    let rect = Rect::from_min_size(
+        Pos2::new(right - width, strip.center().y - height / 2.0),
+        Vec2::new(width, height),
+    );
+    let menu = Id::new("columns-menu");
+    let open = ui.memory(|mem| mem.is_popup_open(menu));
+    let clicked = crate::widgets::text_button(ui, s, "columns-button", rect, text, open, true);
+    crate::help::tip_at(ui, rect, "columns-button", t().columns_tip);
+    if clicked {
+        ui.memory_mut(|mem| mem.toggle_popup(menu));
+    }
+    if ui.memory(|mem| mem.is_popup_open(menu)) {
+        let mut columns = editor_ui.columns;
+        let area = egui::Area::new(menu)
+            .order(egui::Order::Foreground)
+            .fade_in(false)
+            .fixed_pos(rect.left_bottom() + Vec2::new(0.0, 2.0 * s))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    crate::columns::menu(ui, &mut columns, synth);
+                });
+            })
+            .response;
+        if !clicked && (ui.input(|i| i.key_pressed(egui::Key::Escape)) || area.clicked_elsewhere())
+        {
+            ui.memory_mut(|mem| mem.close_popup());
+        }
+        set_columns(editor_ui, columns);
+    }
+    rect.left()
 }
 
 /// The accent lane or a drum row.
@@ -2666,6 +2790,7 @@ mod tests {
                 velocity_line: None,
                 velocity_free: None,
                 velocity_lane_rows: VELOCITY_LANE_ROWS,
+                columns: Columns::default(),
             };
             crate::preview::render(width, height, visuals(), fonts(), &dir.join(file), |ui| {
                 draw_editor(ui, &params, &setter, Some(4), &mut editor_ui)
@@ -2698,6 +2823,7 @@ mod tests {
                 velocity_line: None,
                 velocity_free: None,
                 velocity_lane_rows: VELOCITY_LANE_ROWS,
+                columns: Columns::default(),
             };
             crate::preview::render(min_w, min_h, visuals(), fonts(), &dir.join(file), |ui| {
                 draw_editor(ui, &params, &setter, Some(4), &mut editor_ui)
@@ -2745,6 +2871,7 @@ mod tests {
                 velocity_line: None,
                 velocity_free: None,
                 velocity_lane_rows: VELOCITY_LANE_ROWS,
+                columns: Columns::default(),
             };
             crate::preview::render_hovering(
                 min_w,
@@ -2783,10 +2910,23 @@ mod tests {
         Synth,
         /// The import browser in synth mode, on a file.
         SynthImport,
+        /// The grid with only M, S, Note and L shown, in drum or synth mode (true).
+        FewColumns(bool),
     }
 
-    const EVERY_PANEL: [Shown; 13] = [
+    /// Only M, S, Note and L.
+    fn few_columns() -> Columns {
+        let mut columns = Columns::default();
+        for column in Column::ALL {
+            columns.set(column, matches!(column, Column::Note | Column::Length));
+        }
+        columns
+    }
+
+    const EVERY_PANEL: [Shown; 15] = [
         Shown::Grid,
+        Shown::FewColumns(false),
+        Shown::FewColumns(true),
         Shown::Synth,
         Shown::SynthImport,
         Shown::Velocity,
@@ -2807,7 +2947,7 @@ mod tests {
         params.pattern.set_midi_control(true);
         // Its widest Rate, in the stepper and in A's corner.
         params.pattern.slot(0).set_rate(crate::rate::parse("1/32T"));
-        if shown == Shown::SynthImport {
+        if matches!(shown, Shown::SynthImport | Shown::FewColumns(true)) {
             params.pattern.set_synth(true);
         }
         if shown == Shown::Synth {
@@ -2829,7 +2969,12 @@ mod tests {
             Shown::Import(_) => {}
             Shown::ImportFile(tagged) => import_ui.open_file_for_test(tagged),
             Shown::SynthImport => import_ui.open_file_for_test(false),
-            Shown::Grid | Shown::Colours | Shown::Velocity | Shown::Gate | Shown::Synth => {
+            Shown::Grid
+            | Shown::Colours
+            | Shown::Velocity
+            | Shown::Gate
+            | Shown::Synth
+            | Shown::FewColumns(_) => {
                 import_ui.close_for_test();
                 // The longest status, the tip after a drag out.
                 import_ui.set_status(t().drag_out_still_plays.to_owned());
@@ -2864,6 +3009,10 @@ mod tests {
             velocity_line: None,
             velocity_free: None,
             velocity_lane_rows: MAX_VELOCITY_LANE_ROWS,
+            columns: match shown {
+                Shown::FewColumns(_) => few_columns(),
+                _ => Columns::default(),
+            },
         };
         // Names of 32 characters, too wide: they end in "…" (after the match above).
         params
@@ -3349,6 +3498,7 @@ mod tests {
                 velocity_line: None,
                 velocity_free: None,
                 velocity_lane_rows: VELOCITY_LANE_ROWS,
+                columns: Columns::default(),
             };
             crate::preview::render(WIDTH, HEIGHT, visuals(), fonts(), &dir.join(file), |ui| {
                 draw_editor(ui, &params, &setter, Some(4), &mut editor_ui)
@@ -3405,6 +3555,7 @@ mod tests {
             velocity_line: None,
             velocity_free: None,
             velocity_lane_rows: VELOCITY_LANE_ROWS,
+            columns: Columns::default(),
         };
         crate::preview::render(WIDTH, HEIGHT, visuals(), fonts(), path, |ui| {
             draw_editor(ui, &params, &setter, Some(4), &mut editor_ui)
@@ -3508,6 +3659,7 @@ mod tests {
             velocity_line: None,
             velocity_free: None,
             velocity_lane_rows: VELOCITY_LANE_ROWS,
+            columns: Columns::default(),
         };
         crate::preview::render(WIDTH, HEIGHT, visuals(), fonts(), path, |ui| {
             draw_editor(ui, &params, &setter, Some(4), &mut editor_ui)
@@ -3999,6 +4151,85 @@ mod tests {
     }
 
     #[test]
+    fn the_column_headings_and_the_columns_button_open_the_menu_and_hidden_columns_give_the_steps_room(
+    ) {
+        i18n::set_lang(Lang::En);
+        let (ctx, params, mut ui) = empty_editor();
+        let none = egui::Modifiers::NONE;
+        let left = |ctx: &egui::Context, id: Id| ctx.read_response(id).map(|r| r.rect.left());
+        let step_left = left(&ctx, Id::new(("step", 0, 0))).unwrap();
+
+        // Right-click on the headings.
+        crate::columns::MENU_SHOWN.set(false);
+        let at = ctx
+            .read_response(Id::new("column-headings"))
+            .unwrap()
+            .rect
+            .center();
+        let right = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: none,
+        };
+        let moved = egui::Event::PointerMoved(at);
+        frame(&ctx, &params, &mut ui, vec![moved, right(true)], none);
+        frame(&ctx, &params, &mut ui, vec![right(false)], none);
+        frame(&ctx, &params, &mut ui, vec![], none);
+        assert!(
+            crate::columns::MENU_SHOWN.take(),
+            "the menu from the headings"
+        );
+        let esc = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: none,
+        };
+        frame(&ctx, &params, &mut ui, vec![esc.clone()], none);
+        frame(&ctx, &params, &mut ui, vec![], none);
+        crate::columns::MENU_SHOWN.set(false);
+
+        // The Columns button.
+        click(
+            &ctx,
+            &params,
+            &mut ui,
+            Id::new("columns-button"),
+            none,
+            none,
+        );
+        assert!(crate::columns::MENU_SHOWN.take(), "the menu from Columns");
+        frame(&ctx, &params, &mut ui, vec![esc], none);
+        crate::columns::MENU_SHOWN.set(false);
+        frame(&ctx, &params, &mut ui, vec![], none);
+        assert!(!crate::columns::MENU_SHOWN.take(), "Esc closes it");
+
+        // Hiding V closes an open velocity lane; the steps start further left.
+        ui.lane_row = Some(0);
+        ui.lane_kind = LaneKind::Velocity;
+        let mut columns = ui.columns;
+        for column in [Column::Velocity, Column::Channel, Column::Mute] {
+            columns.set(column, false);
+        }
+        set_columns(&mut ui, columns);
+        assert_eq!(ui.lane_row, None);
+        frame(&ctx, &params, &mut ui, vec![], none);
+        frame(&ctx, &params, &mut ui, vec![], none);
+        assert!(left(&ctx, Id::new(("vel", 0))).is_none());
+        assert!(left(&ctx, Id::new(("mute", 0))).is_some(), "M stays");
+        let wider = left(&ctx, Id::new(("step", 0, 0))).unwrap();
+        assert!(wider < step_left - 40.0, "{wider} {step_left}");
+
+        // Synth mode: the narrower name column moves the steps further.
+        params.pattern.set_synth(true);
+        frame(&ctx, &params, &mut ui, vec![], none);
+        frame(&ctx, &params, &mut ui, vec![], none);
+        assert!(left(&ctx, Id::new(("step", 0, 0))).unwrap() < wider - 60.0);
+    }
+
+    #[test]
     fn colours_opens_a_panel_that_turns_family_colours_on_and_closes_with_esc_or_outside() {
         let (ctx, params, mut ui) = empty_editor();
         let none = egui::Modifiers::NONE;
@@ -4129,6 +4360,7 @@ mod tests {
             velocity_line: None,
             velocity_free: None,
             velocity_lane_rows: VELOCITY_LANE_ROWS,
+            columns: Columns::default(),
         };
         frame(&ctx, &params, &mut editor_ui, vec![], egui::Modifiers::NONE);
         let slot = params.pattern.slot(0);
@@ -4184,6 +4416,7 @@ mod tests {
             velocity_line: None,
             velocity_free: None,
             velocity_lane_rows: VELOCITY_LANE_ROWS,
+            columns: Columns::default(),
         };
         frame(&ctx, &params, &mut editor_ui, vec![], egui::Modifiers::NONE);
         (ctx, params, editor_ui)

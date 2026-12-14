@@ -205,7 +205,11 @@ The grid is where the beat lives.
   status line appears to the right of the title; hover over it for the details.
 - **Colours** (top right) opens the colours panel: lit steps in their row's drum family colour,
   and your own colour per family (see [Family colours](#family-colours)).
-- **Accent**, the top lane: an accented step makes *every* row that plays on it louder.
+- **Columns** (left of Draw) chooses which row controls are shown (see
+  [Choosing the columns](#choosing-the-columns)).
+- **Accent**, the top lane: an accented step makes *every* row that plays on it louder. For a
+  single row, Ctrl+click its step instead (Cmd+click on macOS; see
+  [Accents](#accents-two-kinds)).
 - **The rows**: up to 16 sounds. Each row has:
   - a **colour strip**, chosen from the name (kick, snare, hi-hat, tom, cymbal, percussion), so you can find your way at a glance. With **Steps in family colours** on, the row's lit steps have the same family colour (see [Family colours](#family-colours));
   - its **name**. Double-click to rename it. A name is shown in **red** when your kit has no pad for it; a row shown as "–" is empty and plays nothing;
@@ -224,6 +228,16 @@ The grid is where the beat lives.
 While the transport runs, a discreet playhead marks the current step: an empty step gets a little lighter, a lit step gets a thin grey frame. Rows with their own length have their own playhead.
 
 Row names can be up to 32 characters. A name that doesn't fit ends in "…"; hover over it to see it whole.
+
+### Choosing the columns
+
+**Right-click** the column headings (M S V G ▶ Note Acc L Ch), or click **Columns** in the GRID
+title strip, for a menu with a check per column. Uncheck the ones you don't use: the steps get
+their room, so they are wider. **M** and **S** always stay. The choice is kept for every Drumany
+(in the settings file, like the language). All columns are shown at first.
+
+A hidden column only hides its control: a row's note, length and channel still play as set.
+Hiding **V** or **G** closes its lane if it is open.
 
 ### Family colours
 
@@ -300,6 +314,8 @@ Why two? Because sometimes you want the whole band to hit hard on the one, and s
 - **A row accent** accents *one row on one step*. **Ctrl+click** a step (**⌘+click** on macOS),
   or Ctrl+drag (⌘+drag), to set it. The step turns on if it was off, and gets a light orange
   frame. Dragging like that from an accented step removes accents but leaves the steps on. A plain click that turns a step off removes its accent too.
+
+With help tips on (**?**), hovering over the **Accent** label says the same in short.
 
 An accented step plays at **Velocity Accent** (the Accent knob) instead of **Velocity Normal**.
 If the step has its own velocity, the louder of the two wins.
@@ -704,7 +720,8 @@ Drum mode is everything this manual describes elsewhere, exactly as it always wa
 In synth mode the rows are notes:
 
 - Each row shows a **piano key** (white or black) and the note's name (C3, D#3) instead of a
-  drum name. Like a piano roll, the highest note is at the top.
+  drum name. Like a piano roll, the highest note is at the top. The name column is narrower
+  than in drum mode, so the steps get more room.
 - **The scale**, at the left of the GRID title strip, fills the 16 rows: the **root** note
   (**−** and **+** move it a semitone; it is the lowest row) and the **scale**: Chromatic, Major,
   Minor, Dorian, Pentatonic major, Pentatonic minor or Blues (**−** and **+** go through them).
@@ -822,6 +839,7 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
 | Row name | Double-click | Rename (Enter keeps, Escape cancels) |
 | Row name | Hover | The whole name, when it ends in "…" |
 | Row name | Right-click | Row menu: copy, paste, move, fill or clear the row's steps (shown pattern) |
+| Column headings, or Columns | Right-click / Click | Choose the columns shown (M and S always stay) |
 | M / S | Click | Mute / solo the row (all patterns) |
 | V | Click | Open/close the row's velocity lane |
 | ▶ | Click | Play the row's note once (stopped or muted too) |

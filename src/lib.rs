@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 mod bitwig;
 mod colours_panel;
+mod columns;
 mod config;
 mod drag_out;
 mod editor;

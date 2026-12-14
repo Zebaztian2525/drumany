@@ -6,7 +6,8 @@
 //! - macOS: `~/Library/Application Support/drumany`
 //!
 //! The last import and export folders, the language, help tips on or off, family colours (on or
-//! off, and the user's own colours), the favorite MIDI files and the velocity lane's height.
+//! off, and the user's own colours), the favorite MIDI files, the velocity lane's height and the
+//! grid's hidden columns.
 //!
 //! GUI thread only. Reading is tolerant (a missing or broken file means defaults), and writing
 //! keeps keys it doesn't know about. Tests use a settings map in memory instead of the file.
@@ -22,6 +23,7 @@ const FAMILY_COLOURS: &str = "family_colours";
 const OWN_FAMILY_COLOURS: &str = "own_family_colours";
 const FAVORITES: &str = "favorites";
 const VELOCITY_LANE_ROWS: &str = "velocity_lane_rows";
+const HIDDEN_COLUMNS: &str = "hidden_columns";
 
 /// The user's home folder (`/` if there is none).
 pub fn home_dir() -> PathBuf {
@@ -182,6 +184,27 @@ pub fn set_velocity_lane_rows(rows: f32) {
     write(VELOCITY_LANE_ROWS, rows.into());
 }
 
+/// The grid columns the user hid (see [`crate::columns`]), by name.
+pub fn hidden_columns() -> Vec<String> {
+    read()
+        .get(HIDDEN_COLUMNS)
+        .and_then(Value::as_array)
+        .map(|keys| {
+            keys.iter()
+                .filter_map(|key| key.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg_attr(test, allow(dead_code))]
+pub fn set_hidden_columns(keys: &[String]) {
+    write(
+        HIDDEN_COLUMNS,
+        Value::Array(keys.iter().cloned().map(Value::from).collect()),
+    );
+}
+
 /// Whether lit steps take their family's colour, if saved.
 #[cfg_attr(test, allow(dead_code))]
 pub fn family_colours() -> Option<bool> {
@@ -308,6 +331,22 @@ mod tests {
         set_own_family_colours(&[]);
         assert!(!read().contains_key(OWN_FAMILY_COLOURS));
         assert_eq!(language().as_deref(), Some("SV"));
+    }
+
+    #[test]
+    fn hidden_columns_are_saved_by_name() {
+        assert!(hidden_columns().is_empty(), "all shown by default");
+        set_language("EN");
+        set_hidden_columns(&["velocity".into(), "channel".into()]);
+        assert_eq!(
+            read()[HIDDEN_COLUMNS],
+            serde_json::json!(["velocity", "channel"])
+        );
+        assert_eq!(hidden_columns(), ["velocity", "channel"]);
+        // Edited by hand: what isn't a name is left out.
+        write(HIDDEN_COLUMNS, serde_json::json!(["note", 3]));
+        assert_eq!(hidden_columns(), ["note"]);
+        assert_eq!(language().as_deref(), Some("EN"));
     }
 
     #[test]

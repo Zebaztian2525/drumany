@@ -189,6 +189,13 @@ pub struct Text {
     pub mode_drums: &'static str,
     pub mode_synth: &'static str,
     pub mode_tip: &'static str,
+    /// The grid's column menu: a line per column, the Columns button, its tip and the headings'.
+    pub column_names: [&'static str; 9],
+    pub columns_button: &'static str,
+    pub columns_tip: &'static str,
+    pub column_headings_tip: &'static str,
+    /// The "Accent" label at the left of the accent lane.
+    pub accent_lane_tip: &'static str,
     /// The import panel in synth mode, in place of the layout choice.
     pub import_synth: &'static str,
     /// Synth mode: a row's piano key and note name.
@@ -487,6 +494,24 @@ note no pad uses; give it a note or a name that is in the kit.",
                    release.",
     velocity_lane_grip_tip: "Drag to make the lane higher or lower.",
     import_synth: "Synth: the file's notes as they are, the highest at the top.",
+    column_names: [
+        "M  Mute",
+        "S  Solo",
+        "V  Velocity",
+        "G  Note length",
+        "Play: hear the row",
+        "Note",
+        "Acc  Accent note",
+        "L  Row length",
+        "Ch  MIDI channel",
+    ],
+    columns_button: "Columns",
+    columns_tip: "Choose which row controls are shown. Hidden ones give the steps more room. M \
+                  and S always stay. For every Drumany.",
+    column_headings_tip: "Right-click: choose which columns are shown.",
+    accent_lane_tip: "Accent on this lane is for every row that plays on the step. For a single \
+                      row, Ctrl+click (Cmd+click on macOS) its step: a light frame marks the \
+                      row's own accent.",
     mode_drums: "Drums",
     mode_synth: "Synth",
     mode_tip: "Drums: the rows are drum sounds. Synth: the rows are notes of a scale, for a \
@@ -819,6 +844,24 @@ kitet.",
                    när du släpper.",
     velocity_lane_grip_tip: "Dra för att göra fältet högre eller lägre.",
     import_synth: "Synth: filens toner som de är, den högsta överst.",
+    column_names: [
+        "M  Tysta",
+        "S  Solo",
+        "V  Velocity",
+        "G  Notlängd",
+        "Spela: lyssna på raden",
+        "Note  Ton",
+        "Acc  Accentton",
+        "L  Radlängd",
+        "Ch  MIDI-kanal",
+    ],
+    columns_button: "Kolumner",
+    columns_tip: "Välj vilka radkontroller som visas. Dolda ger stegen mer plats. M och S finns \
+                  alltid kvar. För alla Drumany.",
+    column_headings_tip: "Högerklick: välj vilka kolumner som visas.",
+    accent_lane_tip: "Accent i det här fältet gäller alla rader som spelar på steget. För en \
+                      enskild rad: Ctrl+klicka (Cmd+klick på macOS) radens steg, en ljus ram \
+                      visar radens egen accent.",
     mode_drums: "Trummor",
     mode_synth: "Synth",
     mode_tip: "Trummor: raderna är trumljud. Synth: raderna är toner i en skala, för en basgång \
