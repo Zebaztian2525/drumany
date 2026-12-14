@@ -37,6 +37,8 @@ pub struct Snapshot {
     mute: u16,
     solo: u16,
     slots: [SlotState; NUM_PATTERNS],
+    /// Drum or synth mode, its root and scale.
+    synth: crate::pattern::SynthState,
 }
 
 impl Snapshot {
@@ -49,10 +51,12 @@ impl Snapshot {
             mute: pattern.mute_mask(),
             solo: pattern.solo_mask(),
             slots: std::array::from_fn(|p| pattern.slot(p).snapshot()),
+            synth: pattern.synth_state(),
         }
     }
 
     fn write_to(&self, pattern: &Pattern) {
+        pattern.set_synth_state(&self.synth);
         pattern.set_rows(&self.notes, &self.names);
         pattern.set_accent_notes(&self.accent_notes);
         pattern.set_channels(&self.channels);

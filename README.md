@@ -11,6 +11,8 @@ Bitwig's transport.
 - 16 rows × 32 steps with accents, ratchets, velocity and note length (gate) per step, all in
   the grid; Ctrl+drag draws a straight line (a crescendo or a fade in one stroke)
 - A ▶ button per row to hear its sound, also while stopped
+- Synth mode: the rows become the notes of a scale (root, scale, octave), shown as piano keys,
+  for bass lines and melodies; a Gate knob for every note's length
 - Two kinds of accent: a whole step, or one row on one step, plus accent notes for kits with
   accent samples (such as 808 "BD Acc" pads)
 - Eight patterns A–H, each with its own length and Rate as a note value (1/1 to 1/32T,

@@ -172,7 +172,7 @@ pub struct Text {
     pub language_tooltip: &'static str,
     pub help_tooltip: &'static str,
     /// Help tips for the GROOVE knobs, in their order, and how every knob is used.
-    pub knob_tips: [&'static str; 9],
+    pub knob_tips: [&'static str; 10],
     pub knob_use: &'static str,
     /// How the number boxes with − / + are used.
     pub stepper_use: &'static str,
@@ -185,6 +185,24 @@ pub struct Text {
     pub velocity_lane_grip_tip: &'static str,
     /// A row's G button.
     pub note_length_tip: &'static str,
+    /// The mode switch in the PATTERN panel: drum mode, synth mode, and its tip.
+    pub mode_drums: &'static str,
+    pub mode_synth: &'static str,
+    pub mode_tip: &'static str,
+    /// The import panel in synth mode, in place of the layout choice.
+    pub import_synth: &'static str,
+    /// Synth mode: a row's piano key and note name.
+    pub synth_row_tip: &'static str,
+    /// Synth mode's root note, scale and octave buttons.
+    pub root_tip: &'static str,
+    pub scales: [&'static str; 7],
+    pub scale_tip: &'static str,
+    pub octave_down: &'static str,
+    pub octave_up: &'static str,
+    pub octave_tip: &'static str,
+    pub undo_mode: &'static str,
+    pub undo_scale: &'static str,
+    pub undo_octave: &'static str,
     /// A note length of one step or more: "1 step", "2.5 steps".
     pub gate_steps: fn(f32) -> String,
     /// The on/off button.
@@ -451,6 +469,8 @@ note no pad uses; give it a note or a name that is in the kit.",
         "Velocity of ordinary steps.",
         "Velocity of accented steps.",
         "Delays every second step. 50 % = straight, 66.7 % = triplet feel, 75 % = dotted.",
+        "Every note's length, in percent of a step: 90 % as always, lower for shorter, tighter \
+         notes. It scales the steps' own note lengths (G) too.",
         "Small random differences per hit in velocity and timing (never early).",
         "A slow, shared wave in velocity and timing over about two bars.",
         "Leaves out steps and adds ghost notes on the snare and hi-hat rows. Accented steps are \
@@ -466,6 +486,32 @@ note no pad uses; give it a note or a name that is in the kit.",
                    across the steps. Ctrl+drag (Cmd+drag on macOS): a straight line, set on \
                    release.",
     velocity_lane_grip_tip: "Drag to make the lane higher or lower.",
+    import_synth: "Synth: the file's notes as they are, the highest at the top.",
+    mode_drums: "Drums",
+    mode_synth: "Synth",
+    mode_tip: "Drums: the rows are drum sounds. Synth: the rows are notes of a scale, for a \
+               bass line or a melody. Switching changes only the rows' notes, never the \
+               patterns.",
+    synth_row_tip: "The row's note (set the root and scale above the grid, or the Note box). \
+                    Right-click: the row menu.",
+    root_tip: "The scale's root note, the lowest row: − and + move it a semitone. The rows are \
+               filled again.",
+    scales: [
+        "Chromatic",
+        "Major",
+        "Minor",
+        "Dorian",
+        "Pent. major",
+        "Pent. minor",
+        "Blues",
+    ],
+    scale_tip: "The scale the 16 rows are filled with, from the root up, the highest at the top.",
+    octave_down: "Oct −",
+    octave_up: "Oct +",
+    octave_tip: "Every row an octave down or up, notes you set by hand too.",
+    undo_mode: "Drums / Synth",
+    undo_scale: "Scale",
+    undo_octave: "Octave",
     note_length_tip:
         "Open the row's note length lane (gate): how long each step's note sounds, 5 % to 8 \
                steps. Click or drag to draw, Ctrl+drag (Cmd+drag on macOS) for a straight line, \
@@ -755,6 +801,8 @@ kitet.",
         "Velocity för vanliga steg.",
         "Velocity för accentsteg.",
         "Fördröjer vartannat steg. 50 % = rakt, 66,7 % = triolkänsla, 75 % = punkterat.",
+        "Alla toners längd, i procent av ett steg: 90 % som alltid, lägre för kortare, tajtare \
+         toner. Den skalar stegens egna notlängder (G) också.",
         "Små slumpvisa skillnader per slag i velocity och timing (aldrig för tidigt).",
         "En långsam, gemensam våg i velocity och timing över ungefär två takter.",
         "Utelämnar steg och lägger till spökslag på virvel- och hihat-raderna. Accentsteg \
@@ -770,6 +818,31 @@ kitet.",
                    att rita över stegen. Ctrl+dra (Cmd+dra på macOS): en rak linje, som sätts \
                    när du släpper.",
     velocity_lane_grip_tip: "Dra för att göra fältet högre eller lägre.",
+    import_synth: "Synth: filens toner som de är, den högsta överst.",
+    mode_drums: "Trummor",
+    mode_synth: "Synth",
+    mode_tip: "Trummor: raderna är trumljud. Synth: raderna är toner i en skala, för en basgång \
+               eller en melodi. Ett byte ändrar bara radernas toner, aldrig mönstren.",
+    synth_row_tip: "Radens ton (ställ grundton och skala ovanför rutnätet, eller Note-rutan). \
+                    Högerklick: radmenyn.",
+    root_tip: "Skalans grundton, den lägsta raden: − och + flyttar den ett halvtonsteg. Raderna \
+               fylls på nytt.",
+    scales: [
+        "Kromatisk",
+        "Dur",
+        "Moll",
+        "Dorisk",
+        "Pent. dur",
+        "Pent. moll",
+        "Blues",
+    ],
+    scale_tip: "Skalan som de 16 raderna fylls med, från grundtonen och uppåt, den högsta överst.",
+    octave_down: "Okt −",
+    octave_up: "Okt +",
+    octave_tip: "Alla rader en oktav ned eller upp, även toner du ställt för hand.",
+    undo_mode: "Trummor / Synth",
+    undo_scale: "Skala",
+    undo_octave: "Oktav",
     note_length_tip:
         "Öppna radens notlängdsfält (gate): hur länge varje stegs ton klingar, 5 % till 8 \
                steg. Klicka eller dra för att rita, Ctrl+dra (Cmd+dra på macOS) för en rak \

@@ -29,6 +29,7 @@ mod preview;
 mod random;
 mod rate;
 mod state;
+mod synth;
 mod theme;
 mod widgets;
 use groove::{Groove, StepPlan};
@@ -182,6 +183,11 @@ pub struct DrumanyParams {
     /// Seed for all randomness. Same seed, same performance.
     #[id = "seed"]
     pub seed: IntParam,
+    /// Every note's length, in percent of a step: 5–100, 90 as Drumany has always played. It
+    /// scales the steps' own note lengths (gates) the same way: at 45 a step set to 200 % plays
+    /// 100 %.
+    #[id = "gate"]
+    pub gate: FloatParam,
     /// Drumany switched off: the CLAP bypass, so it is Bitwig's own on/off button for the device
     /// too. Off, Drumany plays nothing of its own and passes every incoming note on (see
     /// [`Drumany::run_bypassed`]).
@@ -191,6 +197,21 @@ pub struct DrumanyParams {
     /// Editor window size, saved with the host project.
     #[persist = "editor-state"]
     editor_state: Arc<EguiState>,
+}
+
+/// The Gate knob, starting at `percent` (tests start it elsewhere).
+fn gate_param(percent: f32) -> FloatParam {
+    FloatParam::new(
+        "Gate",
+        percent,
+        FloatRange::Linear {
+            min: pattern::MIN_GATE as f32,
+            max: 100.0,
+        },
+    )
+    .with_unit(" %")
+    .with_step_size(1.0)
+    .with_value_to_string(formatters::v2s_f32_rounded(0))
 }
 
 fn percent_param(name: &str) -> FloatParam {
@@ -265,6 +286,7 @@ impl Default for DrumanyParams {
             drift: percent_param("Drift"),
             chaos: percent_param("Chaos"),
             seed: IntParam::new("Seed", 0, IntRange::Linear { min: 0, max: 999 }),
+            gate: gate_param(pattern::DEFAULT_GATE as f32),
             bypass: BoolParam::new("Bypass", false).make_bypass(),
             editor_state: EguiState::from_size(editor::WIDTH, editor::HEIGHT),
         }
@@ -934,6 +956,7 @@ impl Drumany {
             chaos: params.chaos.value() as f64 / 100.0,
             velocity_normal: params.velocity_normal.value() as f64,
             velocity_accent: params.velocity_accent.value() as f64,
+            gate: params.gate.value() as f64,
         };
         // delay = (2 × swing − 1) steps: 50 % → 0, 66.7 % → 1/3, 75 % → 1/2.
         let delay = (2.0 * params.swing.value() as f64 / 100.0 - 1.0).clamp(0.0, 0.5);
@@ -2591,6 +2614,41 @@ mod engine_tests {
             .map(|e| e.1)
             .collect();
         assert_eq!(at_6, [false, true], "the NoteOff first, then the NoteOn");
+    }
+
+    #[test]
+    fn in_synth_mode_every_row_plays_its_scale_note_and_accent_notes_are_left_out() {
+        let mut plugin = setup();
+        let pattern = &plugin.params.pattern;
+        let a = pattern.slot(0);
+        a.clear();
+        a.set_step(0, 0, true);
+        a.set_step(5, 2, true);
+        a.set_accent(0, true);
+        pattern.set_accent_note(0, Some(99));
+        pattern.set_name(5, "");
+        pattern.set_synth(true);
+        pattern.set_scale(48, synth::Scale::Major);
+        let ons: Vec<u8> = raw_notes(&mut plugin, 0, at_step(4.0))
+            .into_iter()
+            .filter(|e| e.1)
+            .map(|e| e.2)
+            .collect();
+        let notes = synth::row_notes(48, synth::Scale::Major);
+        // Row 0's own note on its accent step (not 99), and the nameless row 5 plays too.
+        assert_eq!(ons, [notes[0], notes[5]]);
+    }
+
+    #[test]
+    fn the_gate_knob_scales_every_notes_length() {
+        let mut plugin = setup();
+        Arc::get_mut(&mut plugin.params).unwrap().gate = gate_param(45.0);
+        let a = plugin.params.pattern.slot(0);
+        a.set_row_steps(0, 1 << 0 | 1 << 4);
+        a.set_step_gate(0, 4, 200);
+        let spans = note_spans(&raw_notes(&mut plugin, 0, at_step(8.0)), 36);
+        // The default (90 %) at half: 45 %; 200 % at half: 100 %.
+        assert_eq!(spans, [(0, at_step(0.45)), (at_step(4.0), at_step(5.0))]);
     }
 
     #[test]

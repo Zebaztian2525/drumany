@@ -28,6 +28,9 @@ pub struct Groove {
     /// MIDI velocities 1–127.
     pub velocity_normal: f64,
     pub velocity_accent: f64,
+    /// The Gate knob, in percent (5–100): every note's length scaled by it against the default
+    /// (90).
+    pub gate: f64,
 }
 
 /// What a row plays on one step.
@@ -76,6 +79,11 @@ fn base_velocity(step_velocity: u8, accent: bool, normal: f64, accent_velocity: 
 }
 
 impl Groove {
+    /// What the Gate knob does to every note's length: 1 at its default.
+    fn gate_scale(&self) -> f64 {
+        self.gate / crate::pattern::DEFAULT_GATE as f64
+    }
+
     /// What `row` plays on global step `step`, if anything: pattern `p`'s step `index` for the
     /// accent lane, and the row's own step `row_index` (they differ when the row has its own
     /// length) for everything else.
@@ -111,9 +119,10 @@ impl Groove {
             let drift = DRIFT_MAX_VELOCITY
                 * self.drift
                 * value_noise(self.seed, step, DRIFT_PERIOD_STEPS, Salt::DriftVelocity);
-            // On an accent step a row with an accent note plays it (every ratchet hit too).
+            // On an accent step a row with an accent note plays it (every ratchet hit too), in
+            // drum mode.
             let note = match pattern.accent_note(row) {
-                Some(note) if accent => note,
+                Some(note) if accent && !pattern.is_synth() => note,
                 _ => pattern.note(row),
             };
             return Some(StepPlan {
@@ -122,7 +131,7 @@ impl Groove {
                 ghost: false,
                 hits: slot.ratchet(row, index),
                 delay_ms,
-                gate: gate_fraction(slot.step_gate(row, index)),
+                gate: gate_fraction(slot.step_gate(row, index)) * self.gate_scale(),
             });
         }
 
@@ -136,7 +145,7 @@ impl Groove {
                 ghost: true,
                 hits: 1,
                 delay_ms,
-                gate: gate_fraction(0),
+                gate: gate_fraction(0) * self.gate_scale(),
             });
         }
 
@@ -179,6 +188,7 @@ mod tests {
             chaos,
             velocity_normal: 100.0,
             velocity_accent: 127.0,
+            gate: crate::pattern::DEFAULT_GATE as f64,
         }
     }
 

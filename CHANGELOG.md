@@ -2,6 +2,22 @@
 
 All notable changes to Drumany are listed here.
 
+## 0.10.0 – 2026-12-14
+
+- Synth mode, next to drum mode (which stays exactly as it was): **Drums / Synth** in the
+  PATTERN title strip, saved per instance. In synth mode the rows are notes, shown as piano keys
+  with note names, the highest at the top like a piano roll. A root note and a scale (Chromatic,
+  Major, Minor, Dorian, Pentatonic major and minor, Blues) fill the 16 rows; Oct − / + move them
+  all; each row's Note box still sets a single note. Get pad names, Match by name, the Acc
+  column and the family colours are hidden; every row plays, with no accent notes and no ghost
+  notes. Switching changes only the rows' notes (drum mode gets its own back) and is one Undo
+  step. Importing in synth mode keeps the file's notes as they are, the highest at the top.
+  (#14)
+- A **Gate** knob in GROOVE (5–100 %, 90 % by default, automatable) that scales every note's
+  length, the steps' own note lengths too, in both modes. Exports say what it was, so their note
+  lengths still import back exactly.
+- Saved states are version 16; older ones load in drum mode.
+
 ## 0.9.0 – 2026-12-14
 
 - Note length (gate) per step. **G** after V on every row opens a note length lane in place of

@@ -207,6 +207,7 @@ impl ImportUi {
             version: "0.1.0".into(),
             gm: false,
             swing: 0,
+            gate: crate::pattern::DEFAULT_GATE,
             rows: (0..crate::pattern::NUM_ROWS)
                 .map(|row| crate::export_tag::TagRow {
                     note: 36 + row as u8,
@@ -866,10 +867,23 @@ pub fn draw_panel(
         let room = Rect::from_min_size(Pos2::new(side.left(), y), Vec2::new(width, line_h));
         crate::widgets::log_text(text, room, drawn, false);
     };
+    // Synth mode: the notes as they are, no choice of layout.
+    let synth = params.pattern.is_synth();
     label(ui, y, t().mode, side.width());
     y += line_h + 2.0 * s;
     let mode_w = (side.width() - 2.0 * 6.0 * s) / 3.0;
-    for (i, option) in Mode::ALL.into_iter().enumerate() {
+    if synth {
+        y = paragraph(
+            ui,
+            Pos2::new(side.left(), y),
+            side.width(),
+            s,
+            t().import_synth.into(),
+            TEXT,
+        ) - (MODE_BUTTON_HEIGHT + 12.0) * s
+            + 6.0 * s;
+    }
+    for (i, option) in Mode::ALL.into_iter().enumerate().filter(|_| !synth) {
         let rect = Rect::from_min_size(
             Pos2::new(side.left() + i as f32 * (mode_w + 6.0 * s), y),
             Vec2::new(mode_w, MODE_BUTTON_HEIGHT * s),
@@ -888,7 +902,7 @@ pub fn draw_panel(
     }
     y += (MODE_BUTTON_HEIGHT + 12.0) * s;
 
-    let mode = import.mode;
+    let mode = if synth { Mode::Synth } else { import.mode };
     let width = side.width();
     let mut can_import = false;
     let text_at = |ui: &egui::Ui, y: f32, text: String, color: Color32| {
@@ -1010,19 +1024,29 @@ pub fn draw_panel(
                     }
                     y += control_h + 6.0 * s;
                     let match_rect = distribute_rect.translate(Vec2::new(0.0, control_h + 6.0 * s));
-                    if text_button(
-                        ui,
-                        s,
-                        "import-match-kit",
-                        match_rect,
-                        t().match_kit,
-                        import.match_kit,
-                        true,
-                    ) {
+                    // (Synth mode has no kit to match.)
+                    if !synth
+                        && text_button(
+                            ui,
+                            s,
+                            "import-match-kit",
+                            match_rect,
+                            t().match_kit,
+                            import.match_kit,
+                            true,
+                        )
+                    {
                         import.match_kit = !import.match_kit;
                     }
-                    crate::help::tip_at(ui, match_rect, "import-match-kit", t().match_kit_tooltip);
-                    y += control_h + 12.0 * s;
+                    if !synth {
+                        crate::help::tip_at(
+                            ui,
+                            match_rect,
+                            "import-match-kit",
+                            t().match_kit_tooltip,
+                        );
+                        y += control_h + 12.0 * s;
+                    }
                     selected.range = range.clamped(bars);
                     let key = (mode, selected.range, import.distribute, shown);
                     if selected.preview_for != Some(key) {
@@ -1149,7 +1173,14 @@ fn apply(params: &DrumanyParams, shown: usize, import: &mut ImportUi) {
     let targets = shown..(shown + imported.patterns.len()).min(NUM_PATTERNS);
     crate::history::label((t().undo_import_file)(&file_name(&selected.path)));
     import.imported = true;
-    pattern.set_rows(&imported.notes, &imported.names);
+    if imported.mode == Mode::Synth {
+        // Synth mode: the notes only; the names are the drum rows'.
+        for (row, &note) in imported.notes.iter().enumerate() {
+            pattern.set_note(row, note);
+        }
+    } else {
+        pattern.set_rows(&imported.notes, &imported.names);
+    }
     if let Some(accent_notes) = &imported.accent_notes {
         pattern.set_accent_notes(accent_notes);
     }

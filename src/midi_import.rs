@@ -38,6 +38,9 @@ pub enum Mode {
     Bitwig,
     /// General MIDI drums (Cubase and most other DAWs): mapped onto the Bitwig layout.
     Gm,
+    /// Synth mode: the file's notes as they are, one row each, the highest at the top. Not one
+    /// of the panel's choices: the import uses it whenever Drumany is in synth mode.
+    Synth,
 }
 
 impl Mode {
@@ -48,6 +51,7 @@ impl Mode {
             Mode::Auto => "Auto",
             Mode::Bitwig => "Bitwig",
             Mode::Gm => "General MIDI",
+            Mode::Synth => "Synth",
         }
     }
 }
@@ -466,10 +470,16 @@ pub fn build(file: &MidiFile, mode: Mode, ranges: &[BarRange]) -> Imported {
             .tag
             .as_ref()
             .map_or(0.0, |tag| tag.swing as f64 / 10_000.0);
+        // (The Gate knob scaled every length: take it back out.)
+        let gate_scale = file.tag.as_ref().map_or(1.0, |tag| {
+            tag.gate as f64 / crate::pattern::DEFAULT_GATE as f64
+        });
         let quantized: Vec<(i64, u8, u8, u16)> = quantize(&note_hits)
             .into_iter()
             .map(|(step, ratchet, velocity, length)| {
-                let gate = length.map_or(0, |length| gate_of(length, step, ratchet, swing));
+                let gate = length.map_or(0, |length| {
+                    gate_of(length / gate_scale, step, ratchet, swing)
+                });
                 (step, ratchet, velocity, gate)
             })
             .collect();
@@ -501,6 +511,7 @@ pub fn build(file: &MidiFile, mode: Mode, ranges: &[BarRange]) -> Imported {
 
     // Which row each file note goes to, and that row's note and name.
     let mut layout = match (tag, mode) {
+        (_, Mode::Synth) => synth_layout(&counts),
         (Some(tag), _) => tag_layout(tag),
         (None, Mode::Gm) => gm_layout(&counts),
         (None, _) => bitwig_layout(&counts),
@@ -680,6 +691,37 @@ fn most_used(notes: NoteCounts, keep: usize) -> (NoteCounts, NoteCounts) {
 
 /// Notes as they are: 36–51 on their own row (row = note − 36), other notes in the free rows in
 /// ascending order. Kick/Snare/HH Closed/HH Open for 36–39, otherwise "Pad N".
+/// Synth mode: the (up to 16 most used) notes as they are, the highest on row 1. Rows left over
+/// go on down by semitones below the lowest, so every row has a note.
+fn synth_layout(counts: &BTreeMap<u8, usize>) -> Layout {
+    let (kept, rest) = most_used(counts.iter().map(|(&n, &c)| (n, c)).collect(), NUM_ROWS);
+    let mut notes: Vec<u8> = kept.iter().map(|&(note, _)| note).collect();
+    notes.sort_unstable_by(|a, b| b.cmp(a));
+    let mut rows: [Option<(u8, String)>; NUM_ROWS] = Default::default();
+    let mut row_of = BTreeMap::new();
+    for (row, &note) in notes.iter().enumerate() {
+        rows[row] = Some((note, note_name(note)));
+        row_of.insert(note, row);
+    }
+    let mut below = notes.last().copied().unwrap_or(60);
+    for row in rows.iter_mut().skip(notes.len()) {
+        below = below.saturating_sub(1);
+        *row = Some((below, note_name(below)));
+    }
+    Layout {
+        row_of,
+        rows,
+        dropped: rest
+            .into_iter()
+            .map(|(note, hits)| Dropped {
+                note,
+                name: note_name(note),
+                hits,
+            })
+            .collect(),
+    }
+}
+
 fn bitwig_layout(counts: &BTreeMap<u8, usize>) -> Layout {
     let (kept, rest) = most_used(counts.iter().map(|(&n, &c)| (n, c)).collect(), NUM_ROWS);
     let mut rows: [Option<(u8, String)>; NUM_ROWS] = Default::default();
@@ -925,6 +967,28 @@ mod tests {
             header: Header::new(Format::SingleTrack, Timing::Metrical(u15::new(96))),
             tracks: vec![track],
         }
+    }
+
+    #[test]
+    fn synth_mode_keeps_the_notes_as_they_are_the_highest_on_top() {
+        // A melody on general MIDI drum notes would be mapped in drum mode; here it stays.
+        let smf = test_file(
+            &[(0.0, 60), (2.0, 67), (4.0, 64), (6.0, 72), (8.0, 60)],
+            16.0,
+        );
+        let mut bytes = Vec::new();
+        smf.write_std(&mut bytes).unwrap();
+        let file = read(&bytes).unwrap();
+        let imported = build(&file, Mode::Synth, &[BarRange { from: 1, count: 1 }]);
+        assert_eq!(imported.mode, Mode::Synth);
+        assert_eq!(imported.notes[..6], [72, 67, 64, 60, 59, 58]);
+        let slot = &imported.patterns[0];
+        let on = |row: usize| steps_of(slot.steps[row]);
+        assert_eq!(on(0), [6]);
+        assert_eq!(on(1), [2]);
+        assert_eq!(on(2), [4]);
+        assert_eq!(on(3), [0, 8]);
+        assert!(imported.accent_notes.is_none() && imported.channels.is_none());
     }
 
     #[test]

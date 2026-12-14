@@ -7,6 +7,7 @@
 //! Drumany 0.1.0
 //! Drumany layout: rows                      (or: gm)
 //! Drumany swing: 0.1667                      (only with swing baked in: odd steps' delay)
+//! Drumany gate: 45                           (only when the Gate knob isn't at 90)
 //! Drumany row 1: note 36 accent - file 36 channel 1 name Kick
 //! Drumany row 5: note 42 accent 50 file 42 channel 3 name Snare 2
 //! ```
@@ -20,6 +21,7 @@ use crate::pattern::NUM_ROWS;
 const PREFIX: &str = "Drumany ";
 const LAYOUT: &str = "Drumany layout: ";
 const SWING: &str = "Drumany swing: ";
+const GATE: &str = "Drumany gate: ";
 const ROW: &str = "Drumany row ";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,6 +32,8 @@ pub struct Tag {
     /// Swing baked into the file: how far odd steps are late, in ten-thousandths of a step (0 =
     /// none, or not baked in).
     pub swing: u16,
+    /// The Gate knob in percent when it was written, which scales every note's length.
+    pub gate: u16,
     /// Every row, in order.
     pub rows: Vec<TagRow>,
 }
@@ -55,6 +59,9 @@ impl Tag {
         if self.swing > 0 {
             texts.push(format!("{SWING}{:.4}", self.swing as f64 / 10_000.0));
         }
+        if self.gate != crate::pattern::DEFAULT_GATE {
+            texts.push(format!("{GATE}{}", self.gate));
+        }
         for (i, row) in self.rows.iter().enumerate() {
             let accent = row.accent.map_or("-".to_owned(), |note| note.to_string());
             texts.push(format!(
@@ -74,6 +81,7 @@ impl Tag {
         let mut version = None;
         let mut gm = None;
         let mut swing = 0;
+        let mut gate = crate::pattern::DEFAULT_GATE;
         let mut rows: Vec<Option<TagRow>> = vec![None; NUM_ROWS];
         for text in texts {
             if let Some(rest) = text.strip_prefix(LAYOUT) {
@@ -89,6 +97,15 @@ impl Tag {
                     .ok()
                     .filter(|d| (0.0..=0.5).contains(d))
                     .map_or(0, |d| (d * 10_000.0).round() as u16);
+            } else if let Some(rest) = text.strip_prefix(GATE) {
+                if let Some(percent) = rest
+                    .trim()
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|p| (crate::pattern::MIN_GATE..=100).contains(p))
+                {
+                    gate = percent;
+                }
             } else if let Some(rest) = text.strip_prefix(ROW) {
                 let (number, row) = parse_row(rest)?;
                 *rows.get_mut(number.checked_sub(1)?)? = Some(row);
@@ -100,6 +117,7 @@ impl Tag {
             version: version?,
             gm: gm?,
             swing,
+            gate,
             rows: rows.into_iter().collect::<Option<Vec<_>>>()?,
         })
     }
@@ -152,6 +170,7 @@ mod tests {
             version: "0.1.0".into(),
             gm: false,
             swing: 0,
+            gate: crate::pattern::DEFAULT_GATE,
             rows: (0..NUM_ROWS as u8)
                 .map(|i| TagRow {
                     note: 36 + i,
@@ -189,6 +208,9 @@ mod tests {
         };
         assert_eq!(swung.texts()[2], "Drumany swing: 0.1667");
         assert_eq!(Tag::parse(&swung.texts()), Some(swung));
+        let gated = Tag { gate: 45, ..tag() };
+        assert_eq!(gated.texts()[2], "Drumany gate: 45");
+        assert_eq!(Tag::parse(&gated.texts()), Some(gated));
         // Other text in the file doesn't matter.
         let mut more = vec!["Made with love".to_owned()];
         more.extend(texts.iter().cloned());

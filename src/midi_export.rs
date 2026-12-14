@@ -72,6 +72,8 @@ pub struct Settings {
     pub rate: i32,
     /// Swing in percent (50–75).
     pub swing: f64,
+    /// The Gate knob in percent (5–100).
+    pub gate: f64,
 }
 
 impl Settings {
@@ -82,6 +84,7 @@ impl Settings {
             cap: params.length.value().max(1) as usize,
             rate: params.rate.value(),
             swing: params.swing.value() as f64,
+            gate: params.gate.value() as f64,
         }
     }
 }
@@ -134,6 +137,7 @@ pub fn notes(pattern: &Pattern, settings: &Settings, options: Options) -> Vec<No
         chaos: 0.0,
         velocity_normal: settings.velocity_normal,
         velocity_accent: settings.velocity_accent,
+        gate: settings.gate,
     };
     let delay = swing_delay(settings, options);
     // Odd steps counted from the bar start, as the plugin plays (nothing swings at 1/1).
@@ -253,6 +257,7 @@ pub fn write(pattern: &Pattern, settings: &Settings, options: Options) -> Vec<u8
 
     let mut tag = tag(pattern, options.layout);
     tag.swing = (swing_delay(settings, options) * 10_000.0).round() as u16;
+    tag.gate = settings.gate.round() as u16;
     let texts = tag.texts();
     let mut track = vec![meta(0, MetaMessage::TrackName(b"Drumany"))];
     // The label that tells Drumany's import how to read the file back (see `export_tag`).
@@ -303,6 +308,7 @@ fn tag(pattern: &Pattern, layout: Layout) -> Tag {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         gm: layout == Layout::Gm,
         swing: 0,
+        gate: crate::pattern::DEFAULT_GATE,
         rows: (0..NUM_ROWS)
             .map(|row| {
                 let (note, name) = (pattern.note(row), pattern.name(row));
@@ -433,6 +439,7 @@ mod tests {
             cap: 32,
             rate: crate::rate::DEFAULT_RATE,
             swing: 50.0,
+            gate: crate::pattern::DEFAULT_GATE as f64,
         }
     }
 
@@ -466,7 +473,12 @@ mod tests {
 
     #[test]
     fn note_lengths_follow_the_gates_end_at_the_next_hit_and_import_back_exactly() {
-        for (swing, percent) in [(false, 50.0), (true, 58.0), (true, 66.0)] {
+        for (swing, percent, knob) in [
+            (false, 50.0, 90.0),
+            (true, 58.0, 90.0),
+            (true, 66.0, 90.0),
+            (false, 50.0, 45.0),
+        ] {
             let pattern = Pattern::default();
             gated(&pattern, !swing);
             // A long one that meets the next hit two steps on: ends right there.
@@ -475,14 +487,17 @@ mod tests {
             pattern.slot(0).set_step(0, 15, true);
             let settings = Settings {
                 swing: percent,
+                gate: knob,
                 ..settings()
             };
+            // The Gate knob scales every length; the import takes it back out.
+            let scale = knob / 90.0;
             let options = Options { swing, ..STRAIGHT };
             let notes = notes(&pattern, &settings, options);
             let delay = swing_delay(&settings, options);
             let first = notes.iter().find(|n| n.start == 0.0).unwrap();
             assert!(
-                (first.length - 0.45 * (1.0 + delay)).abs() < 1e-9,
+                (first.length - 0.45 * scale * (1.0 + delay)).abs() < 1e-9,
                 "{first:?}"
             );
             let at_14 = notes.iter().find(|n| n.start == 14.0).unwrap();
@@ -499,7 +514,9 @@ mod tests {
                     assert_eq!(gates[step], gate, "swing {percent} {mode:?} step {step}");
                 }
                 // The one that met the next hit: as long as it played.
-                assert_eq!(gates[14], 100, "swing {percent} {mode:?}");
+                if knob == 90.0 {
+                    assert_eq!(gates[14], 100, "swing {percent} {mode:?}");
+                }
                 assert_eq!(gates[1], 0);
             }
         }

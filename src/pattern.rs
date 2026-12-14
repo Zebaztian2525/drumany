@@ -9,6 +9,7 @@
 
 use crate::midi_control::{Quantize, MAX_BASE_NOTE};
 use crate::state::{PatternState, SlotState};
+use crate::synth::Scale;
 use crate::theme::Family;
 use nih_plug::params::persist::PersistentField;
 use std::sync::atomic::{
@@ -484,6 +485,34 @@ pub struct Pattern {
     /// Bit `n`: the GUI wants row `n` heard once (its ▶ button). The audio thread takes them all
     /// at the start of a block: a lock-free queue of at most one request per row. Not saved.
     previews: AtomicU16,
+    /// Synth mode (see [`crate::synth`]): the rows are notes of a scale. Rows play whatever their
+    /// name, no ghost notes, no accent notes.
+    synth: AtomicBool,
+    /// Synth mode's root note (the lowest row) and scale index.
+    synth_root: AtomicU8,
+    synth_scale: AtomicU8,
+    /// The rows' notes in drum mode, kept while synth mode has its own; back with drum mode.
+    drum_notes: [AtomicU8; NUM_ROWS],
+}
+
+/// Synth mode's settings, for saving and Undo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SynthState {
+    pub on: bool,
+    pub root: u8,
+    pub scale: Scale,
+    pub drum_notes: [u8; NUM_ROWS],
+}
+
+impl Default for SynthState {
+    fn default() -> Self {
+        Self {
+            on: false,
+            root: crate::synth::DEFAULT_ROOT,
+            scale: crate::synth::DEFAULT_SCALE,
+            drum_notes: DEFAULT_NOTES,
+        }
+    }
 }
 
 /// Note name with Bitwig's octave numbering: 36 = "C1", 60 = "C3", 0 = "C-2", 127 = "G8".
@@ -564,6 +593,10 @@ impl Default for Pattern {
             midi_thru: AtomicBool::new(true),
             silent: AtomicBool::new(false),
             previews: AtomicU16::new(0),
+            synth: AtomicBool::new(false),
+            synth_root: AtomicU8::new(crate::synth::DEFAULT_ROOT),
+            synth_scale: AtomicU8::new(crate::synth::DEFAULT_SCALE.index() as u8),
+            drum_notes: DEFAULT_NOTES.map(AtomicU8::new),
         };
         pattern.set(state);
         pattern
@@ -610,13 +643,108 @@ impl Pattern {
     }
 
     /// Chaos may add ghost notes on this row: a snare or hi-hat by name (see `ghost_rows`).
+    /// Never in synth mode.
     pub fn is_ghost_row(&self, row: usize) -> bool {
-        self.ghost_rows.load(Ordering::Relaxed) & (1 << row) != 0
+        !self.is_synth() && self.ghost_rows.load(Ordering::Relaxed) & (1 << row) != 0
     }
 
-    /// A row without a name: blank, plays nothing, shown as "–".
+    /// A row without a name: blank, plays nothing, shown as "–". Never in synth mode, where
+    /// every row is a note.
     pub fn is_blank(&self, row: usize) -> bool {
-        self.blank.load(Ordering::Relaxed) & (1 << row) != 0
+        !self.is_synth() && self.blank.load(Ordering::Relaxed) & (1 << row) != 0
+    }
+
+    /// Synth mode is on.
+    pub fn is_synth(&self) -> bool {
+        self.synth.load(Ordering::Relaxed)
+    }
+
+    pub fn synth_root(&self) -> u8 {
+        self.synth_root.load(Ordering::Relaxed).min(127)
+    }
+
+    pub fn synth_scale(&self) -> Scale {
+        Scale::from_index(self.synth_scale.load(Ordering::Relaxed) as usize)
+    }
+
+    pub fn synth_state(&self) -> SynthState {
+        SynthState {
+            on: self.is_synth(),
+            root: self.synth_root(),
+            scale: self.synth_scale(),
+            drum_notes: std::array::from_fn(|row| self.drum_notes[row].load(Ordering::Relaxed)),
+        }
+    }
+
+    /// Put synth mode's settings back as they were (loading, Undo). The rows' notes are the
+    /// caller's.
+    pub fn set_synth_state(&self, state: &SynthState) {
+        self.synth.store(state.on, Ordering::Relaxed);
+        self.synth_root
+            .store(state.root.min(127), Ordering::Relaxed);
+        self.synth_scale
+            .store(state.scale.index() as u8, Ordering::Relaxed);
+        for (stored, &note) in self.drum_notes.iter().zip(&state.drum_notes) {
+            stored.store(note.min(127), Ordering::Relaxed);
+        }
+    }
+
+    /// Switch between drum and synth mode. Nothing in the patterns changes, only the rows'
+    /// notes: synth mode fills them from its root and scale (the drum notes kept aside), drum mode
+    /// gets its own back.
+    pub fn set_synth(&self, on: bool) {
+        if on == self.is_synth() {
+            return;
+        }
+        if on {
+            for (kept, note) in self.drum_notes.iter().zip(self.notes()) {
+                kept.store(note, Ordering::Relaxed);
+            }
+            self.synth.store(true, Ordering::Relaxed);
+            self.fill_from_scale();
+        } else {
+            self.synth.store(false, Ordering::Relaxed);
+            for (row, kept) in self.drum_notes.iter().enumerate() {
+                self.set_note(row, kept.load(Ordering::Relaxed));
+            }
+        }
+    }
+
+    /// Synth mode's root note and scale; in synth mode the rows are filled from them.
+    pub fn set_scale(&self, root: u8, scale: Scale) {
+        self.synth_root
+            .store(root.min(crate::synth::max_root(scale)), Ordering::Relaxed);
+        self.synth_scale
+            .store(scale.index() as u8, Ordering::Relaxed);
+        if self.is_synth() {
+            self.fill_from_scale();
+        }
+    }
+
+    fn fill_from_scale(&self) {
+        let notes = crate::synth::row_notes(self.synth_root(), self.synth_scale());
+        for (row, note) in notes.into_iter().enumerate() {
+            self.set_note(row, note);
+        }
+    }
+
+    /// Every row's note (and the root) an octave up (`up`) or down, if they all stay within
+    /// 0–127. Single notes changed by hand move with the rest. Returns whether they moved.
+    pub fn shift_octave(&self, up: bool) -> bool {
+        let notes = self.notes();
+        let fits = |note: u8| if up { note <= 115 } else { note >= 12 };
+        if !notes.into_iter().all(fits) {
+            return false;
+        }
+        let shift = |note: u8| if up { note + 12 } else { note - 12 };
+        for (row, note) in notes.into_iter().enumerate() {
+            self.set_note(row, shift(note));
+        }
+        let root = self.synth_root();
+        if fits(root) {
+            self.synth_root.store(shift(root), Ordering::Relaxed);
+        }
+        true
     }
 
     pub fn mute_mask(&self) -> u16 {
@@ -889,6 +1017,7 @@ impl Pattern {
             midi_quantize: self.midi_quantize(),
             midi_base_note: self.midi_base_note(),
             midi_thru: self.midi_thru(),
+            synth: self.synth_state(),
         }
     }
 }
@@ -898,6 +1027,7 @@ impl<'a> PersistentField<'a, PatternState> for Pattern {
         for (slot, state) in self.slots.iter().zip(&new_value.patterns) {
             slot.set(state);
         }
+        self.set_synth_state(&new_value.synth);
         self.set_rows(&new_value.notes, &new_value.names);
         self.set_accent_notes(&new_value.accent_notes);
         self.set_channels(&new_value.channels);
@@ -938,6 +1068,47 @@ mod tests {
         slot.set_step_gate(1, 0, 300);
         slot.set_row_length(1, 7);
         slot.row(1)
+    }
+
+    #[test]
+    fn synth_mode_fills_the_rows_from_the_scale_and_drum_mode_gets_its_notes_back() {
+        let pattern = Pattern::default();
+        pattern.set_name(5, "");
+        pattern.set_note(2, 61);
+        let drums = pattern.notes();
+        let steps = pattern.slot(0).snapshot();
+        assert!(pattern.is_blank(5) && pattern.is_ghost_row(2));
+
+        pattern.set_synth(true);
+        assert_eq!(
+            pattern.notes(),
+            crate::synth::row_notes(crate::synth::DEFAULT_ROOT, crate::synth::DEFAULT_SCALE)
+        );
+        // Every row plays; no ghost notes; the patterns are untouched.
+        assert!(!pattern.is_blank(5) && pattern.is_audible(5));
+        assert!(!pattern.is_ghost_row(2));
+        assert_eq!(pattern.slot(0).snapshot(), steps);
+
+        // A new scale refills the rows; an octave moves them all, a hand-set note too.
+        pattern.set_scale(45, Scale::PentatonicMinor);
+        assert_eq!(pattern.note(NUM_ROWS - 1), 45);
+        pattern.set_note(0, 110);
+        assert!(pattern.shift_octave(true));
+        assert_eq!((pattern.note(0), pattern.note(NUM_ROWS - 1)), (122, 57));
+        assert_eq!(pattern.synth_root(), 57);
+        assert!(
+            !pattern.shift_octave(true),
+            "122 + 12 is past 127: nothing moves"
+        );
+        assert_eq!(pattern.note(0), 122);
+
+        pattern.set_synth(false);
+        assert_eq!(pattern.notes(), drums);
+        assert!(pattern.is_blank(5) && pattern.is_ghost_row(2));
+        // Back to synth: the same root and scale as left.
+        pattern.set_synth(true);
+        assert_eq!(pattern.note(NUM_ROWS - 1), 57);
+        assert_eq!(pattern.synth_scale(), Scale::PentatonicMinor);
     }
 
     #[test]

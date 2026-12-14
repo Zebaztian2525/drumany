@@ -164,6 +164,20 @@ const PREVIEW_HEADING: f32 = 8.0;
 const PREVIEW_MARK: f32 = 0.42;
 /// A straight line in the velocity lane: its colour, width and the dots at its ends (points).
 const VELOCITY_LINE: Color32 = crate::theme::KNOB_POINTER;
+/// Synth mode's lit steps: the plain step colour, the same on every row (no drum families).
+const SYNTH_STEP: Color32 = crate::theme::STEP_ON;
+/// Inner padding of the mode and synth buttons, and the gap between the root, scale and octave
+/// groups (points).
+const MODE_PADDING: f32 = 6.0;
+const SYNTH_GROUP_GAP: f32 = 10.0;
+/// Synth mode's piano keys in the name column: width (points), height (part of a row), a black
+/// key's width (part of a white one), the gap to the note name, and the colours.
+const PIANO_KEY_WIDTH: f32 = 30.0;
+const PIANO_KEY_HEIGHT: f32 = 0.9;
+const PIANO_BLACK_KEY: f32 = 0.62;
+const PIANO_KEY_GAP: f32 = 8.0;
+const PIANO_WHITE: Color32 = Color32::from_rgb(0xc8, 0xc8, 0xc8);
+const PIANO_BLACK: Color32 = Color32::from_rgb(0x14, 0x14, 0x14);
 /// Note length bars in the gate lane: Bitwig's blue, as for G (and the V and G buttons).
 const GATE_BAR: Color32 = BLUE;
 const VELOCITY_LINE_WIDTH: f32 = 2.0;
@@ -345,6 +359,13 @@ pub(crate) fn draw_editor(
     editor_ui.patterns.follow(&params.pattern);
     let patterns = panel(ui, pattern_panel, s, t().pattern_panel);
     language_buttons(ui, pattern_panel, s);
+    mode_buttons(
+        ui,
+        pattern_panel,
+        s,
+        &params.pattern,
+        &mut editor_ui.colours_open,
+    );
     // (The A–H control notes go under the buttons, in the room below them.)
     let mut drag = pattern_bar::draw(
         ui,
@@ -392,7 +413,8 @@ pub(crate) fn draw_editor(
     );
 
     // An answer from Bitwig, whatever is shown; after an import, the match to the kit.
-    if editor_ui.import.take_imported() && editor_ui.import.match_kit {
+    if editor_ui.import.take_imported() && editor_ui.import.match_kit && !params.pattern.is_synth()
+    {
         editor_ui.pads.match_after_import();
     }
     pad_names::poll(ui.ctx(), &params.pattern, &mut editor_ui.pads);
@@ -419,7 +441,13 @@ pub(crate) fn draw_editor(
             Pos2::new(grid_area.left(), grid_panel.top()),
             Pos2::new(grid_area.right(), grid_area.top()),
         );
-        let colours = family_colours_button(ui, strip, s, &mut editor_ui.colours_open);
+        // Synth mode: the scale instead of the pad names, and no family colours.
+        let synth = params.pattern.is_synth();
+        let colours = if synth {
+            Rect::from_min_size(strip.right_center(), Vec2::ZERO)
+        } else {
+            family_colours_button(ui, strip, s, &mut editor_ui.colours_open)
+        };
         let draw_left = draw_every_buttons(
             ui,
             strip,
@@ -427,15 +455,21 @@ pub(crate) fn draw_editor(
             colours.left() - DRAW_EVERY_GAP * s,
             &mut editor_ui.draw_every,
         );
-        pad_names::draw(
-            ui,
-            strip,
-            s,
-            draw_left - DRAW_EVERY_GAP * s,
-            &mut editor_ui.pads,
-        );
+        if synth {
+            synth_controls(ui, strip, s, &params.pattern);
+        } else {
+            pad_names::draw(
+                ui,
+                strip,
+                s,
+                draw_left - DRAW_EVERY_GAP * s,
+                &mut editor_ui.pads,
+            );
+        }
         draw_grid(ui, grid_area, s, params, playhead, editor_ui);
-        crate::colours_panel::show(ui, s, colours, &mut editor_ui.colours_open);
+        if !synth {
+            crate::colours_panel::show(ui, s, colours, &mut editor_ui.colours_open);
+        }
     }
     let controls = panel(ui, groove_panel, s, t().groove_panel);
     draw_controls(ui, controls, s, params, setter);
@@ -673,6 +707,121 @@ fn draw_every_buttons(ui: &egui::Ui, strip: Rect, s: f32, right: f32, every: &mu
 
 /// "Colours" at the right end of the GRID title strip: opens and closes the colours panel (lit
 /// while open). Returns where it is.
+/// "Drums" and "Synth" in the PATTERN title strip, left of the help button: the mode, lit. A
+/// switch is one Undo step; it changes the rows' notes, never the patterns (see
+/// [`Pattern::set_synth`]).
+fn mode_buttons(ui: &egui::Ui, panel: Rect, s: f32, pattern: &Pattern, colours_open: &mut bool) {
+    let height = LANGUAGE_BUTTON_HEIGHT * s;
+    let help_left = panel.right()
+        - PANEL_PADDING * s
+        - 2.0 * LANGUAGE_BUTTON_WIDTH * s
+        - BUTTON_GAP * s
+        - HELP_BUTTON_GAP * s
+        - height;
+    let y = panel.top() + (PANEL_HEADER * s - height) / 2.0;
+    let labels = [(false, t().mode_drums), (true, t().mode_synth)];
+    let width = |label: &str| crate::widgets::text_width(ui, s, label) + 2.0 * MODE_PADDING * s;
+    let mut x = help_left
+        - HELP_BUTTON_GAP * s
+        - labels.iter().map(|(_, label)| width(label)).sum::<f32>()
+        - BUTTON_GAP * s;
+    for (synth, label) in labels {
+        let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width(label), height));
+        let id = ("mode", synth);
+        if crate::widgets::text_button(ui, s, id, rect, label, pattern.is_synth() == synth, true)
+            && pattern.is_synth() != synth
+        {
+            pattern.set_synth(synth);
+            *colours_open = false;
+            crate::history::label(t().undo_mode.to_owned());
+        }
+        crate::help::tip_at(ui, rect, id, t().mode_tip);
+        x = rect.right() + BUTTON_GAP * s;
+    }
+}
+
+/// Synth mode's scale, at the left of the GRID title strip: the root note (− C2 +), the scale
+/// (− Major +) and Oct − / Oct +. Each change fills the rows again (the octave buttons move
+/// them), one Undo step.
+fn synth_controls(ui: &egui::Ui, strip: Rect, s: f32, pattern: &Pattern) {
+    let height = LANGUAGE_BUTTON_HEIGHT * s;
+    let y = strip.center().y - height / 2.0;
+    let mut x = strip.left();
+    let mut next = |width: f32, gap: f32| {
+        let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
+        x = rect.right() + gap;
+        rect
+    };
+    let small = height;
+    let padded = |text: &str| crate::widgets::text_width(ui, s, text) + 2.0 * MODE_PADDING * s;
+    let (root, scale) = (pattern.synth_root(), pattern.synth_scale());
+
+    // A value between − and +.
+    let value = |rect: Rect, text: &str| {
+        ui.painter().rect_filled(rect, corner_radius(s), STEP_OFF);
+        let drawn = ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            text,
+            FontId::proportional(BUTTON_FONT_SIZE * s),
+            TEXT,
+        );
+        crate::widgets::log_text(text, rect, drawn, true);
+    };
+    let root_width = ["C#-2", "G#8"].map(padded).into_iter().fold(0.0, f32::max);
+    let scale_width = t().scales.map(padded).into_iter().fold(0.0, f32::max);
+    let gap = BUTTON_GAP * s;
+    let group = SYNTH_GROUP_GAP * s;
+    let (root_down, root_box, root_up) =
+        (next(small, gap), next(root_width, gap), next(small, group));
+    let (scale_down, scale_box, scale_up) =
+        (next(small, gap), next(scale_width, gap), next(small, group));
+    let octave_down = next(padded(t().octave_down), gap);
+    let octave_up = next(padded(t().octave_up), gap);
+
+    let button = |id: &str, rect: Rect, text: &str| {
+        crate::widgets::text_button(ui, s, id, rect, text, false, true)
+    };
+    if button("synth-root-down", root_down, "−") && root > 0 {
+        pattern.set_scale(root - 1, scale);
+        crate::history::label(t().undo_scale.to_owned());
+    }
+    value(root_box, &note_name(root));
+    if button("synth-root-up", root_up, "+") && root < crate::synth::max_root(scale) {
+        pattern.set_scale(root + 1, scale);
+        crate::history::label(t().undo_scale.to_owned());
+    }
+    let index = scale.index();
+    let count = crate::synth::Scale::ALL.len();
+    if button("synth-scale-down", scale_down, "−") {
+        pattern.set_scale(
+            root,
+            crate::synth::Scale::from_index((index + count - 1) % count),
+        );
+        crate::history::label(t().undo_scale.to_owned());
+    }
+    value(scale_box, t().scales[index]);
+    if button("synth-scale-up", scale_up, "+") {
+        pattern.set_scale(root, crate::synth::Scale::from_index((index + 1) % count));
+        crate::history::label(t().undo_scale.to_owned());
+    }
+    for (id, rect, text, up) in [
+        ("synth-octave-down", octave_down, t().octave_down, false),
+        ("synth-octave-up", octave_up, t().octave_up, true),
+    ] {
+        if button(id, rect, text) && pattern.shift_octave(up) {
+            crate::history::label(t().undo_octave.to_owned());
+        }
+        crate::help::tip_at(ui, rect, id, t().octave_tip);
+    }
+    for rect in [root_down, root_box, root_up] {
+        crate::help::tip_at(ui, rect, ("synth-root", rect.left() as i32), t().root_tip);
+    }
+    for rect in [scale_down, scale_box, scale_up] {
+        crate::help::tip_at(ui, rect, ("synth-scale", rect.left() as i32), t().scale_tip);
+    }
+}
+
 fn family_colours_button(ui: &egui::Ui, strip: Rect, s: f32, open: &mut bool) -> Rect {
     let height = LANGUAGE_BUTTON_HEIGHT * s;
     let text = t().family_colours;
@@ -855,14 +1004,20 @@ fn draw_grid(
     let (name_width, button_size_max, button_gap) =
         (NAME_WIDTH * s, BUTTON_SIZE * s, BUTTON_GAP * s);
 
+    // Synth mode has no accent notes: no Acc column.
+    let synth = pattern.is_synth();
+    let accent_column = if synth {
+        0.0
+    } else {
+        ACCENT_NOTE_WIDTH * s + button_gap
+    };
     // The cells fill the space left over.
     let grid_left = area.left()
         + name_width
         + 5.0 * button_size_max
         + 6.0 * button_gap
         + NOTE_WIDTH * s
-        + button_gap
-        + ACCENT_NOTE_WIDTH * s
+        + accent_column
         + ROW_LENGTH_WIDTH * s
         + button_gap
         + CHANNEL_WIDTH * s
@@ -954,7 +1109,7 @@ fn draw_grid(
         let column = |i: f32| mute_x + i * (button_size_max + button_gap);
         let note_x = column(5.0);
         let accent_x = note_x + NOTE_WIDTH * s + button_gap;
-        let length_x = accent_x + ACCENT_NOTE_WIDTH * s + button_gap;
+        let length_x = accent_x + accent_column;
         let center_y = accent_top + cell_h / 2.0;
         let preview_heading = Rect::from_center_size(
             Pos2::new(column(4.0) + button_size_max / 2.0, center_y),
@@ -969,7 +1124,7 @@ fn draw_grid(
             (note_x + NOTE_WIDTH * s / 2.0, t().note_heading),
             (
                 accent_x + ACCENT_NOTE_WIDTH * s / 2.0,
-                t().accent_note_heading,
+                if synth { "" } else { t().accent_note_heading },
             ),
             (length_x + ROW_LENGTH_WIDTH * s / 2.0, "L"),
             (
@@ -1008,7 +1163,7 @@ fn draw_grid(
             Pos2::new(area.left(), y),
             Vec2::new(name_width - NAME_PADDING * s, cell_h),
         );
-        let no_pad = editor_ui.pads.is_no_pad(pattern, row);
+        let no_pad = !synth && editor_ui.pads.is_no_pad(pattern, row);
         let action = row_name(
             ui,
             name_rect,
@@ -1098,9 +1253,11 @@ fn draw_grid(
             Pos2::new(note_rect.right() + button_gap, button_y),
             Vec2::new(ACCENT_NOTE_WIDTH * s, button_size),
         );
-        accent_note_display(ui, accent_rect, s, pattern, row);
+        if !synth {
+            accent_note_display(ui, accent_rect, s, pattern, row);
+        }
         let length_rect = Rect::from_min_size(
-            Pos2::new(accent_rect.right() + button_gap, button_y),
+            Pos2::new(note_rect.right() + button_gap + accent_column, button_y),
             Vec2::new(ROW_LENGTH_WIDTH * s, button_size),
         );
         row_length_display(ui, length_rect, s, slot, row);
@@ -1112,7 +1269,11 @@ fn draw_grid(
         let row_length = slot.played_row_length(row, cap);
         let row_current = current(row_length);
         // Lit steps: orange, or (an option) the row's family colour, as its strip.
-        let lit = crate::family_colours::lit_step(&pattern.name(row));
+        let lit = if synth {
+            SYNTH_STEP
+        } else {
+            crate::family_colours::lit_step(&pattern.name(row))
+        };
 
         for step in 0..NUM_STEPS {
             let rect = step_rect(y, step);
@@ -1794,6 +1955,9 @@ fn row_name(
     can_paste: bool,
     name_edit: &mut Option<NameEdit>,
 ) -> Option<RowAction> {
+    if pattern.is_synth() {
+        return synth_row_key(ui, rect, s, pattern, row, can_paste);
+    }
     // The family strip, then the name.
     let name = pattern.name(row);
     let strip_h = rect.height() * FAMILY_STRIP_HEIGHT;
@@ -1876,6 +2040,51 @@ fn row_name(
     } else {
         crate::help::tip(response, t().row_name_tip);
     }
+    action
+}
+
+/// Synth mode's name column: a piano key for the row's note (white or black, like a piano
+/// roll's keyboard) and the note's name. Right-click: the row menu; the note is the Note box's.
+fn synth_row_key(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    s: f32,
+    pattern: &Pattern,
+    row: usize,
+    can_paste: bool,
+) -> Option<RowAction> {
+    let note = pattern.note(row);
+    let black = crate::synth::is_black_key(note);
+    let key_h = rect.height() * PIANO_KEY_HEIGHT;
+    let full = Rect::from_min_size(
+        Pos2::new(rect.left(), rect.center().y - key_h / 2.0),
+        Vec2::new(PIANO_KEY_WIDTH * s, key_h),
+    );
+    let key = if black {
+        full.with_max_x(full.left() + full.width() * PIANO_BLACK_KEY)
+    } else {
+        full
+    };
+    let painter = ui.painter();
+    painter.rect_filled(
+        key,
+        CornerRadius::same(2),
+        if black { PIANO_BLACK } else { PIANO_WHITE },
+    );
+    let text = note_name(note);
+    let font = FontId::proportional(FONT_SIZE * s);
+    let text_rect = rect.with_min_x(full.right() + PIANO_KEY_GAP * s);
+    let drawn = painter.text(
+        Pos2::new(text_rect.left(), text_rect.center().y),
+        Align2::LEFT_CENTER,
+        &text,
+        font,
+        TEXT,
+    );
+    crate::widgets::log_text(&text, text_rect, drawn, false);
+    let response = ui.interact(rect, Id::new(("name", row)), Sense::click());
+    let action = row_menu(&response, pattern, row, can_paste);
+    crate::help::tip(response, t().synth_row_tip);
     action
 }
 
@@ -2275,10 +2484,10 @@ fn draw_controls(
     params: &DrumanyParams,
     setter: &ParamSetter,
 ) {
-    // Nine equal columns sized from the window: timing and velocity (five), then randomness
-    // (four).
-    const COLUMNS: usize = 9;
-    const FIRST_GROUP: usize = 5;
+    // Ten equal columns sized from the window: timing, velocity and note length (six), then
+    // randomness (four).
+    const COLUMNS: usize = 10;
+    const FIRST_GROUP: usize = 6;
     let column_w = (area.width() - KNOB_GROUP_GAP * s) / COLUMNS as f32;
     let cell = |column: usize| {
         let group_gap = if column >= FIRST_GROUP {
@@ -2296,7 +2505,7 @@ fn draw_controls(
     };
 
     // Help tips: what each knob does and how knobs are used.
-    for i in 0..9 {
+    for i in 0..COLUMNS {
         let tip = format!("{}\n\n{}", t().knob_tips[i], t().knob_use);
         crate::help::tip_at(ui, cell(i), ("knob", i), tip);
     }
@@ -2305,10 +2514,11 @@ fn draw_controls(
     knob(ui, cell(2), s, "Velocity", &params.velocity_normal, setter);
     knob(ui, cell(3), s, "Accent", &params.velocity_accent, setter);
     knob(ui, cell(4), s, "Swing", &params.swing, setter);
-    knob(ui, cell(5), s, "Humanize", &params.humanize, setter);
-    knob(ui, cell(6), s, "Drift", &params.drift, setter);
-    knob(ui, cell(7), s, "Chaos", &params.chaos, setter);
-    knob(ui, cell(8), s, "Seed", &params.seed, setter);
+    knob(ui, cell(5), s, "Gate", &params.gate, setter);
+    knob(ui, cell(6), s, "Humanize", &params.humanize, setter);
+    knob(ui, cell(7), s, "Drift", &params.drift, setter);
+    knob(ui, cell(8), s, "Chaos", &params.chaos, setter);
+    knob(ui, cell(9), s, "Seed", &params.seed, setter);
 }
 
 #[cfg(test)]
@@ -2569,10 +2779,16 @@ mod tests {
         Velocity,
         /// The same with its gate lane open.
         Gate,
+        /// Synth mode, at its widest scale name, with the last row's gate lane open.
+        Synth,
+        /// The import browser in synth mode, on a file.
+        SynthImport,
     }
 
-    const EVERY_PANEL: [Shown; 11] = [
+    const EVERY_PANEL: [Shown; 13] = [
         Shown::Grid,
+        Shown::Synth,
+        Shown::SynthImport,
         Shown::Velocity,
         Shown::Gate,
         Shown::Colours,
@@ -2591,12 +2807,29 @@ mod tests {
         params.pattern.set_midi_control(true);
         // Its widest Rate, in the stepper and in A's corner.
         params.pattern.slot(0).set_rate(crate::rate::parse("1/32T"));
+        if shown == Shown::SynthImport {
+            params.pattern.set_synth(true);
+        }
+        if shown == Shown::Synth {
+            params.pattern.set_synth(true);
+            // The longest note names (C#-2 … and a sharp on every key) and scale name.
+            let widest = crate::synth::Scale::ALL
+                .into_iter()
+                .max_by(|a, b| {
+                    let len = |s: &crate::synth::Scale| t().scales[s.index()].len();
+                    len(a).cmp(&len(b))
+                })
+                .unwrap();
+            params.pattern.set_scale(1, widest);
+            params.pattern.set_note(0, 1);
+        }
         let mut import_ui = ImportUi::default();
         import_ui.open_for_test(matches!(shown, Shown::Import(true)));
         match shown {
             Shown::Import(_) => {}
             Shown::ImportFile(tagged) => import_ui.open_file_for_test(tagged),
-            Shown::Grid | Shown::Colours | Shown::Velocity | Shown::Gate => {
+            Shown::SynthImport => import_ui.open_file_for_test(false),
+            Shown::Grid | Shown::Colours | Shown::Velocity | Shown::Gate | Shown::Synth => {
                 import_ui.close_for_test();
                 // The longest status, the tip after a drag out.
                 import_ui.set_status(t().drag_out_still_plays.to_owned());
@@ -2611,8 +2844,9 @@ mod tests {
         let import = import_ui;
         let mut editor_ui = EditorUi {
             patterns: PatternBarUi::new(&params.pattern),
-            lane_row: matches!(shown, Shown::Velocity | Shown::Gate).then_some(NUM_ROWS - 1),
-            lane_kind: if shown == Shown::Gate {
+            lane_row: matches!(shown, Shown::Velocity | Shown::Gate | Shown::Synth)
+                .then_some(NUM_ROWS - 1),
+            lane_kind: if matches!(shown, Shown::Gate | Shown::Synth) {
                 LaneKind::Gate
             } else {
                 LaneKind::Velocity
@@ -3121,6 +3355,60 @@ mod tests {
             });
         }
         render_readme_overview(&dir.join("readme.ppm"));
+        render_synth(&dir.join("synth.ppm"));
+    }
+
+    /// Synth mode for the manual: G minor from G1, a bass line with long and short notes, and its
+    /// note length lane open.
+    fn render_synth(path: &std::path::Path) {
+        let params = Arc::new(DrumanyParams::default());
+        let pattern = &params.pattern;
+        pattern.set_synth(true);
+        pattern.set_scale(43, crate::synth::Scale::Minor);
+        let a = pattern.slot(0);
+        a.clear();
+        a.set_length(16);
+        // (row, step, gate): row 15 is the root G1, row 8 an octave up (G2).
+        for (row, step, gate) in [
+            (15, 0, 180),
+            (15, 3, 40),
+            (8, 4, 40),
+            (15, 6, 60),
+            (13, 8, 150),
+            (12, 10, 40),
+            (11, 11, 40),
+            (10, 12, 200),
+            (12, 14, 60),
+            (8, 15, 30),
+        ] {
+            a.set_step(row, step, true);
+            a.set_step_gate(row, step, gate);
+        }
+        a.set_accent(0, true);
+        a.set_accent(8, true);
+        let host = crate::preview::NoHost;
+        let setter = ParamSetter::new(&host);
+        let mut editor_ui = EditorUi {
+            patterns: PatternBarUi::new(pattern),
+            lane_row: Some(15),
+            lane_kind: LaneKind::Gate,
+            name_edit: None,
+            row_clipboard: None,
+            colours_open: false,
+            draw_every: 1,
+            import: ImportUi::default(),
+            pads: PadsUi::default(),
+            paint: None,
+            press_modifiers: egui::Modifiers::NONE,
+            history: History::default(),
+            preview_flash: None,
+            velocity_line: None,
+            velocity_free: None,
+            velocity_lane_rows: VELOCITY_LANE_ROWS,
+        };
+        crate::preview::render(WIDTH, HEIGHT, visuals(), fonts(), path, |ui| {
+            draw_editor(ui, &params, &setter, Some(4), &mut editor_ui)
+        });
     }
 
     /// The overview picture for the README and the top of the manual: family colours on, and a
@@ -4202,6 +4490,66 @@ mod tests {
         assert_eq!(ui.history.undo_label(), Some("Velocity A"));
         ui.history.undo(&params.pattern);
         assert!((0..NUM_STEPS).all(|step| slot.step_velocity(2, step) == 0));
+    }
+
+    #[test]
+    fn synth_mode_switches_with_its_button_fills_the_rows_and_undo_takes_each_step_back() {
+        i18n::set_lang(Lang::En);
+        let (ctx, params, mut ui) = empty_editor();
+        let pattern = &params.pattern;
+        let none = egui::Modifiers::NONE;
+        let drums = pattern.notes();
+        let steps = pattern.slot(0).snapshot();
+
+        click(&ctx, &params, &mut ui, Id::new(("mode", true)), none, none);
+        assert!(pattern.is_synth());
+        assert_eq!(pattern.note(NUM_ROWS - 1), crate::synth::DEFAULT_ROOT);
+        assert_eq!(pattern.slot(0).snapshot(), steps, "the pattern stays");
+        assert_eq!(ui.history.undo_label(), Some(t().undo_mode));
+        frame(&ctx, &params, &mut ui, vec![], none);
+        // Get pad names and Colours are gone; the scale is there.
+        assert!(ctx.read_response(Id::new("pads-names")).is_none());
+        assert!(ctx.read_response(Id::new("family-colours")).is_none());
+
+        // Root up, the next scale, an octave up: each one Undo step.
+        click(&ctx, &params, &mut ui, Id::new("synth-root-up"), none, none);
+        assert_eq!(pattern.note(NUM_ROWS - 1), crate::synth::DEFAULT_ROOT + 1);
+        click(
+            &ctx,
+            &params,
+            &mut ui,
+            Id::new("synth-scale-up"),
+            none,
+            none,
+        );
+        assert_eq!(pattern.synth_scale(), crate::synth::Scale::Minor);
+        click(
+            &ctx,
+            &params,
+            &mut ui,
+            Id::new("synth-octave-up"),
+            none,
+            none,
+        );
+        assert_eq!(pattern.note(NUM_ROWS - 1), crate::synth::DEFAULT_ROOT + 13);
+        assert_eq!(ui.history.undo_label(), Some(t().undo_octave));
+        ui.history.undo(pattern);
+        assert_eq!(pattern.note(NUM_ROWS - 1), crate::synth::DEFAULT_ROOT + 1);
+        assert_eq!(ui.history.undo_label(), Some(t().undo_scale));
+        ui.history.undo(pattern);
+        ui.history.undo(pattern);
+        assert_eq!(pattern.note(NUM_ROWS - 1), crate::synth::DEFAULT_ROOT);
+        // Undo the switch: drum mode, its own notes.
+        ui.history.undo(pattern);
+        assert!(!pattern.is_synth());
+        assert_eq!(pattern.notes(), drums);
+
+        // Drums again by its button, after Synth: the drum notes back.
+        frame(&ctx, &params, &mut ui, vec![], none);
+        click(&ctx, &params, &mut ui, Id::new(("mode", true)), none, none);
+        click(&ctx, &params, &mut ui, Id::new(("mode", false)), none, none);
+        assert!(!pattern.is_synth());
+        assert_eq!(pattern.notes(), drums);
     }
 
     #[test]

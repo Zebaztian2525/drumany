@@ -48,10 +48,13 @@ use serde_json::{Map, Value};
 /// - 15: note length per step: `gates` in each of `patterns[n]`, per row and step a percent of
 ///   the time to the next hit, 5–800, or 0 = the default (90 %, as every note played before).
 ///   Older states get 0 everywhere and play exactly as before.
+/// - 16: synth mode: `mode` ("drums" or "synth"), `synth_root` (a note 0–127), `synth_scale`
+///   (see [`crate::synth::Scale::key`]) and `drum_notes` (the rows' notes kept for drum mode while
+///   synth mode has its own). Older states are in drum mode with the defaults.
 ///
 /// Bump this when fields are added or their meaning changes, and add the conversion to
 /// [`migrate`].
-pub const STATE_VERSION: u32 = 15;
+pub const STATE_VERSION: u32 = 16;
 
 /// Added to a pre-version-5 pattern by `Plugin::filter_state`: the Length parameter's value, which
 /// becomes pattern A's own length. (The pattern field can't see the parameters otherwise.)
@@ -211,6 +214,23 @@ pub struct PatternState {
     pub midi_base_note: u8,
     /// Other incoming notes are passed on.
     pub midi_thru: bool,
+    /// Drum or synth mode, synth mode's root and scale, and the drum notes kept meanwhile.
+    #[serde(flatten, serialize_with = "synth_fields")]
+    pub synth: crate::pattern::SynthState,
+}
+
+/// Synth mode as saved: `mode`, `synth_root`, `synth_scale`, `drum_notes`.
+fn synth_fields<S: Serializer>(
+    synth: &crate::pattern::SynthState,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeMap;
+    let mut map = serializer.serialize_map(Some(4))?;
+    map.serialize_entry("mode", if synth.on { "synth" } else { "drums" })?;
+    map.serialize_entry("synth_root", &synth.root)?;
+    map.serialize_entry("synth_scale", synth.scale.key())?;
+    map.serialize_entry("drum_notes", &synth.drum_notes)?;
+    map.end()
 }
 
 impl Serialize for Quantize {
@@ -238,6 +258,7 @@ impl Default for PatternState {
             midi_quantize: Quantize::Bar,
             midi_base_note: 0,
             midi_thru: true,
+            synth: crate::pattern::SynthState::default(),
         }
     }
 }
@@ -316,6 +337,20 @@ impl PatternState {
             v.as_u64().map(|v| v.min(MAX_BASE_NOTE as u64) as u8)
         });
         read(&map, "midi_thru", &mut state.midi_thru, Value::as_bool);
+        read(&map, "mode", &mut state.synth.on, |v| match v.as_str() {
+            Some("synth") => Some(true),
+            Some("drums") => Some(false),
+            _ => None,
+        });
+        read(&map, "synth_root", &mut state.synth.root, |v| {
+            v.as_u64().map(|v| v.min(127) as u8)
+        });
+        read(&map, "synth_scale", &mut state.synth.scale, |v| {
+            v.as_str().and_then(crate::synth::Scale::from_key)
+        });
+        read_array(&map, "drum_notes", &mut state.synth.drum_notes, |v| {
+            v.as_u64().map(|v| v.min(127) as u8)
+        });
         state
     }
 }
@@ -513,6 +548,16 @@ fn migrate(mut map: Map<String, Value>, version: u32) -> Map<String, Value> {
                     }
                 }
             }
+        }
+    }
+    if version < 16 {
+        // Version 15 → 16: no synth mode. Drum mode, whatever the data says; the drum notes kept
+        // are the rows' own.
+        for key in ["mode", "synth_root", "synth_scale"] {
+            map.remove(key);
+        }
+        if let Some(notes) = map.get("notes").cloned() {
+            map.insert("drum_notes".into(), notes);
         }
     }
     if version < 15 {
@@ -1098,6 +1143,32 @@ mod tests {
             &labels[..6],
             ["follow", "1/32", "1/16T", "1/4", "1/1", "1/8T"]
         );
+    }
+
+    #[test]
+    fn version_15_and_older_are_in_drum_mode_and_synth_mode_round_trips() {
+        let (_, state) = load_like_plugin(include_str!("../tests/fixtures/state-version14.json"));
+        assert!(!state.synth.on);
+        assert_eq!(
+            state.synth.drum_notes, state.notes,
+            "the drum notes are the rows'"
+        );
+        assert_eq!(state.synth.scale, crate::synth::DEFAULT_SCALE);
+
+        let saved = PatternState {
+            synth: crate::pattern::SynthState {
+                on: true,
+                root: 57,
+                scale: crate::synth::Scale::Dorian,
+                drum_notes: std::array::from_fn(|row| 30 + row as u8),
+            },
+            ..PatternState::default()
+        };
+        let json = serde_json::to_value(&saved).unwrap();
+        assert_eq!(json["mode"], "synth");
+        assert_eq!(json["synth_scale"], "dorian");
+        let loaded: PatternState = serde_json::from_value(json).unwrap();
+        assert_eq!(loaded.synth, saved.synth);
     }
 
     #[test]

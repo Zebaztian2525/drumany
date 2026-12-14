@@ -15,9 +15,10 @@
 9. [Exporting MIDI](#9-exporting-midi)
 10. [Drumany Helper](#10-drumany-helper)
 11. [Groove](#11-groove)
-12. [Recipes](#12-recipes)
-13. [Tips & troubleshooting](#13-tips--troubleshooting)
-14. [Quick reference](#14-quick-reference)
+12. [Synth mode](#12-synth-mode)
+13. [Recipes](#13-recipes)
+14. [Tips & troubleshooting](#14-tips--troubleshooting)
+15. [Quick reference](#15-quick-reference)
 
 ---
 
@@ -180,6 +181,8 @@ From left to right:
   (see [Undo and Redo](#undo-and-redo)).
 - **Copy**, **Paste**, **Clear**: for the shown pattern (see [Copy, Paste and
   Clear](#copy-paste-and-clear)).
+- **Drums / Synth**, in the title strip left of **?**: drum mode or synth mode, where the rows
+  are notes of a scale (see [Synth mode](#12-synth-mode)).
 
 ### MIDI
 
@@ -197,7 +200,8 @@ From left to right:
 
 The grid is where the beat lives.
 
-- **Get pad names** and **Match by name** (top left) fetch names from your Drum Machine. A
+- **Get pad names** and **Match by name** (top left) fetch names from your Drum Machine (in
+  synth mode the scale is there instead, see [Synth mode](#12-synth-mode)). A
   status line appears to the right of the title; hover over it for the details.
 - **Colours** (top right) opens the colours panel: lit steps in their row's drum family colour,
   and your own colour per family (see [Family colours](#family-colours)).
@@ -242,7 +246,7 @@ colours apply to every Drumany, and are kept for next time.
 
 ![The GROOVE panel](images/groove.png)
 
-Nine knobs that shape how the pattern is played. They are ordinary Bitwig parameters, so you can automate and modulate them. See [Groove](#11-groove).
+Ten knobs that shape how the pattern is played. They are ordinary Bitwig parameters, so you can automate and modulate them. See [Groove](#11-groove).
 
 ### Undo and Redo
 
@@ -255,7 +259,8 @@ changed in the window, one step at a time, up to 100 steps:
 - **Paste** and **Clear**, and the row menu's **Paste steps**, **Move steps to row…**,
   **Fill every…** and **Clear row**;
 - a MIDI import (with **Split across patterns** and **Match to kit**: one step);
-- **Get pad names** and **Match by name**.
+- **Get pad names** and **Match by name**;
+- **Drums / Synth**, and synth mode's root, scale and octave.
 
 A whole drag (drawing or erasing steps, a velocity or note length lane or a straight line in it, dragging a
 Note, Acc, L or Ch box) is one step, and so are mouse-wheel turns on one box close together.
@@ -675,6 +680,7 @@ All knobs: **drag** up/down (hold **Shift** for fine steps), **scroll** the mous
 | **Velocity** | 1–127 | Velocity Normal: the velocity of ordinary steps. |
 | **Accent** | 1–127 | Velocity Accent: the velocity of accented steps. |
 | **Swing** | 50–75 % | Delays every second step. 50 % is straight, 66.7 % a triplet feel, 75 % a dotted feel. It follows the steps at any Rate (except 1/1, a step per bar, which doesn't swing). |
+| **Gate** | 5–100 % | Every note's length, in percent of a step: 90 % is how Drumany has always played; lower makes every note shorter and tighter. It scales the steps' own note lengths (**G**) the same way: at 45 % a step set to 200 % plays 100 %. In drum and synth mode alike. |
 | **Humanize** | 0–100 % | Small random differences per hit: velocity up to ±20, and up to 15 ms later. Never early, so the beat doesn't rush. |
 | **Drift** | 0–100 % | A slow, shared wave over about two bars: velocity up to ±25 and up to 15 ms later. Feels like a drummer pushing and relaxing, where Humanize feels like small hand differences. |
 | **Chaos** | 0–100 % | Leaves out up to 30 % of the steps and adds ghost notes (soft hits, velocity 30–50) on up to 15 % of the empty steps of the snare and hi-hat rows. Accented steps are never left out. |
@@ -687,7 +693,48 @@ has such a name do rows 2 and 3 get them.
 
 ---
 
-## 12 Recipes
+## 12 Synth mode
+
+![Synth mode](images/synth.png)
+
+Drumany can play a bass line or a melody too. **Drums / Synth**, at the top right of the
+PATTERN panel (left of **?**), switches the mode for this Drumany; it is saved with your project.
+Drum mode is everything this manual describes elsewhere, exactly as it always was.
+
+In synth mode the rows are notes:
+
+- Each row shows a **piano key** (white or black) and the note's name (C3, D#3) instead of a
+  drum name. Like a piano roll, the highest note is at the top.
+- **The scale**, at the left of the GRID title strip, fills the 16 rows: the **root** note
+  (**−** and **+** move it a semitone; it is the lowest row) and the **scale**: Chromatic, Major,
+  Minor, Dorian, Pentatonic major, Pentatonic minor or Blues (**−** and **+** go through them).
+  The rows hold the scale from the root up: in C major the bottom row is C, the next D, E and so
+  on, over two octaves.
+- **Oct −** and **Oct +** move every row an octave down or up, notes you set by hand too.
+- Each row's **Note** box is still there, to change a single note. A new root or scale fills the
+  rows again.
+- The drum things are hidden: **Get pad names**, **Match by name**, the **Acc** column (accent
+  notes) and the family colours. Lit steps all have the same colour. Every row plays, named or
+  not, and Chaos adds no ghost notes.
+
+Everything else works as in drum mode: steps and accents, ratchets, velocity and note length
+per step (**V** and **G**: note length matters to most synths, see
+[Note length per step](#note-length-per-step-gate)), patterns A–H, MIDI control, Export and
+dragging out, Undo.
+
+**Switching** changes only the rows' notes, never the patterns: Synth fills the rows from its
+scale, and Drums gives the rows back the notes they had in drum mode. A switch is one step in
+[Undo](#undo-and-redo), like each change of the root, scale or octave.
+
+**Importing** in synth mode takes the file's notes as they are: no General MIDI mapping and no
+guessing, one row per note (the 16 most used), the highest at the top. Rows left over go on down
+by semitones. **Match to kit** isn't there.
+
+Put Drumany on an instrument track in front of a synth, as you would in front of a Drum Machine.
+
+---
+
+## 13 Recipes
 
 ### Seven-step shuffle
 
@@ -730,7 +777,7 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
 
 ---
 
-## 13 Tips & troubleshooting
+## 14 Tips & troubleshooting
 
 - **After updating Drumany, restart Bitwig.** Bitwig keeps a loaded plugin in memory, so the new version only loads after a restart.
 - **A preset doesn't reload?** Bitwig doesn't load a preset again that the device is already
@@ -761,7 +808,7 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
 
 ---
 
-## 14 Quick reference
+## 15 Quick reference
 
 | Where | Action | Does |
 |-------|--------|------|
@@ -794,6 +841,10 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
 | L box | Double-click | Follow the pattern's length ("–") |
 | Ch box | Scroll / drag | Set the row's MIDI channel (1–16) |
 | Ch box | Double-click | Channel 1 |
+| Drums / Synth, PATTERN panel | Click | Drum mode or synth mode (see [Synth mode](#12-synth-mode)) |
+| Root − / +, GRID strip (Synth) | Click | The scale's root a semitone down or up; the rows filled again |
+| Scale − / +, GRID strip (Synth) | Click | The previous or next scale; the rows filled again |
+| Oct − / Oct + (Synth) | Click | Every row an octave down or up |
 | ⏻, PATTERN panel | Click | Drumany on/off (Bitwig's on/off for the device); off, notes pass through |
 | A–H | Click | Show the pattern (and queue it, without Auto-Advance or MIDI control) |
 | A–H (Linux, Windows) | Drag onto Bitwig | A MIDI clip of the pattern |
