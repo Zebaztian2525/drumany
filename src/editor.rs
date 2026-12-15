@@ -3728,8 +3728,13 @@ mod tests {
     /// the hi-hats' velocity lane open (a crescendo). Its own pattern, so the other pictures stay
     /// as they are.
     fn render_readme_overview(path: &std::path::Path) {
-        let params = Arc::new(DrumanyParams::default());
+        // Note mode with Hold on, so the button shows.
+        let params = Arc::new(DrumanyParams {
+            hold: nih_plug::prelude::BoolParam::new("Hold", true),
+            ..Default::default()
+        });
         let pattern = &params.pattern;
+        pattern.set_play_mode(PlayMode::Note);
         pattern.set_tempo(120.0);
         let names = [
             "Kick",
