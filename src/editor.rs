@@ -296,6 +296,7 @@ pub fn create(
         move |ctx, setter, editor_ui| {
             let counter = playhead.load(Ordering::Relaxed);
             let playhead = (counter != crate::PLAYHEAD_STOPPED).then_some(counter);
+            redraw_on_change(ctx, &params.pattern, playhead.is_some());
 
             ResizableWindow::new("drumany-window")
                 .min_size(Vec2::new(MIN_WIDTH, MIN_HEIGHT))
@@ -309,6 +310,26 @@ pub fn create(
             }
         },
     )
+}
+
+/// The window is only redrawn when asked to (or on input): ask when what the audio thread tells
+/// has changed, such as the tempo while Bitwig is stopped.
+fn redraw_on_change(ctx: &egui::Context, pattern: &Pattern, playing: bool) {
+    let now = (
+        pattern.tempo().map(f32::to_bits),
+        pattern.running().to_u8(),
+        playing,
+    );
+    let id = Id::new("told-by-audio-thread");
+    if ctx.data(|data| data.get_temp(id)) != Some(now) {
+        ctx.data_mut(|data| data.insert_temp(id, now));
+        ctx.request_repaint();
+    }
+}
+
+/// The host's tempo as shown: "120.00 BPM", or "– BPM" before the host has told one.
+fn tempo_text(tempo: Option<f32>) -> String {
+    tempo.map_or_else(|| "– BPM".to_owned(), |tempo| format!("{tempo:.2} BPM"))
 }
 
 /// The whole editor in the window's `ui`: panels, grid (or import browser) and knobs.
@@ -650,7 +671,7 @@ fn reset_button(ui: &egui::Ui, panel: Rect, left: f32, s: f32, pattern: &Pattern
 }
 
 /// "Transport" and "Free" from `left` in the PATTERN title strip, the one in use lit, and in Free
-/// the Run button: "Run", or "Stop" (lit) while Drumany runs on its own clock. Dimmed while
+/// the Run button after the host's tempo: "Run", or "Stop" (lit) while Drumany runs on its own clock. Dimmed while
 /// Bitwig plays, as Drumany then follows it.
 fn play_mode_buttons(
     ui: &egui::Ui,
@@ -687,6 +708,25 @@ fn play_mode_buttons(
         crate::help::tip_at(ui, rect, id, tip);
         x = rect.right() + BUTTON_GAP * s;
     }
+
+    // The host's tempo, only to look at: no box around it. Room for the widest, so Run stays put.
+    let text = tempo_text(pattern.tempo());
+    let widest = crate::widgets::text_width(ui, s, &tempo_text(Some(888.88)));
+    let room = Rect::from_min_size(
+        Pos2::new(x + MODE_PADDING * s, y),
+        Vec2::new(widest + 1.0, height),
+    );
+    let drawn = ui.painter().text(
+        room.left_center(),
+        Align2::LEFT_CENTER,
+        &text,
+        FontId::proportional(BUTTON_FONT_SIZE * s),
+        TEXT,
+    );
+    crate::widgets::log_text(&text, room, drawn, false);
+    crate::help::tip_at(ui, room, "tempo", t().tempo_tip);
+    x = room.right() + MODE_PADDING * s;
+
     if mode != PlayMode::Free {
         return;
     }
@@ -694,7 +734,7 @@ fn play_mode_buttons(
     let own = running == Running::Own;
     let label = if own { "Stop" } else { "Run" };
     let size = Vec2::new(width("Run").max(width("Stop")), height);
-    let rect = Rect::from_min_size(Pos2::new(x + BUTTON_GAP * s, y), size);
+    let rect = Rect::from_min_size(Pos2::new(x, y), size);
     let enabled = running != Running::Host;
     if crate::widgets::text_button(ui, s, "run", rect, label, own, enabled) {
         if !own {
@@ -3047,6 +3087,7 @@ mod tests {
         params.pattern.set_midi_control(true);
         params.pattern.set_play_mode(PlayMode::Free);
         params.pattern.set_running(Running::Own);
+        params.pattern.set_tempo(666.66);
         // Its widest Rate, in the stepper and in A's corner.
         params.pattern.slot(0).set_rate(crate::rate::parse("1/32T"));
         if matches!(shown, Shown::SynthImport | Shown::FewColumns(true)) {
@@ -4048,6 +4089,37 @@ mod tests {
         assert_eq!(params.pattern.midi_base_note(), 36);
         // A typed value is one step in the history too.
         assert_eq!(ui.history.undo_label(), Some("Rate A"));
+    }
+
+    #[test]
+    fn the_tempo_is_shown_and_a_new_one_redraws_the_window() {
+        assert_eq!(tempo_text(None), "– BPM");
+        assert_eq!(tempo_text(Some(120.0)), "120.00 BPM");
+        assert_eq!(tempo_text(Some(87.654)), "87.65 BPM");
+
+        // Whether a frame (with nothing else going on) asks for another one at once.
+        let ctx = egui::Context::default();
+        let pattern = Pattern::default();
+        let redraws = || {
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                redraw_on_change(ctx, &pattern, false)
+            });
+            output.viewport_output[&egui::ViewportId::ROOT]
+                .repaint_delay
+                .is_zero()
+        };
+        for _ in 0..4 {
+            redraws();
+        }
+        assert!(!redraws());
+        pattern.set_tempo(121.0);
+        assert!(redraws());
+        for _ in 0..3 {
+            redraws();
+        }
+        assert!(!redraws());
+        pattern.set_running(Running::Own);
+        assert!(redraws());
     }
 
     #[test]

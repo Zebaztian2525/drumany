@@ -12,7 +12,8 @@ All notable changes to Drumany are listed here.
 - Play mode: **Transport** (the default, as always) or **Free**, in the PATTERN title strip, saved
   per instance. In Free, **Run** starts Drumany on its own from step 1 while Bitwig is stopped, in
   Bitwig's tempo, and **Stop** stops it. When Bitwig starts, Drumany follows it, and stops when it
-  stops. Run is also a parameter. A project never opens running. (Part of #16)
+  stops. Run is also a parameter. A project never opens running. The tempo
+  Drumany gets from Bitwig is shown next to it. (Part of #16)
 - Saved states are version 17; older ones load with no reset note, in Transport.
 
 ## 0.11.0 – 2026-12-14

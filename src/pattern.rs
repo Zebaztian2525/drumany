@@ -491,6 +491,8 @@ pub struct Pattern {
     run: AtomicBool,
     /// Audio thread → GUI: a [`Running`].
     running: AtomicU8,
+    /// Audio thread → GUI: the host's tempo in BPM (the bits of an f32), 0 = none told yet.
+    tempo: AtomicU32,
     /// Set by the audio thread: MIDI control in Gate mode with no note held, nothing plays.
     /// Not saved.
     silent: AtomicBool,
@@ -608,6 +610,7 @@ impl Default for Pattern {
             play_mode: AtomicU8::new(PlayMode::default().to_u8()),
             run: AtomicBool::new(false),
             running: AtomicU8::new(Running::default().to_u8()),
+            tempo: AtomicU32::new(0),
             silent: AtomicBool::new(false),
             previews: AtomicU16::new(0),
             synth: AtomicBool::new(false),
@@ -1017,6 +1020,16 @@ impl Pattern {
 
     pub fn set_running(&self, running: Running) {
         self.running.store(running.to_u8(), Ordering::Relaxed);
+    }
+
+    /// GUI: the last tempo the host told, in BPM, if it has told one.
+    pub fn tempo(&self) -> Option<f32> {
+        let tempo = f32::from_bits(self.tempo.load(Ordering::Relaxed));
+        (tempo > 0.0).then_some(tempo)
+    }
+
+    pub fn set_tempo(&self, tempo: f32) {
+        self.tempo.store(tempo.to_bits(), Ordering::Relaxed);
     }
 
     /// MIDI control is silencing the pattern (Gate, no note held).

@@ -163,6 +163,8 @@ From left to right:
   step (see [Reset to step 1](#reset-to-step-1)).
 - **Transport / Free**, and **Run** in Free: what makes Drumany play (see
   [Play mode](#play-mode-transport-or-free)).
+- **120.00 BPM**: the tempo Drumany gets from Bitwig, only to look at. "– BPM" until Bitwig has
+  told one.
 - **A–H**: the eight patterns. The note under each button is the note that selects it with MIDI
   control. A pattern with its own Rate shows it in the corner, in short (here "32" on B, for
   1/32; "16T" would be 1/16T; hover over the button to see "Rate 1/32"). The pattern you see has a frame. The one that plays has a small amber bar at the bottom. A pattern waiting to start blinks softly, and empty patterns are dimmed.

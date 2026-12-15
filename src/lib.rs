@@ -679,6 +679,7 @@ impl Drumany {
         self.run_was_on = on;
         if let Some(tempo) = host.tempo.filter(|&tempo| tempo > 0.0) {
             self.last_tempo = tempo;
+            pattern.set_tempo(tempo as f32);
         }
 
         if host.playing || pattern.play_mode() != PlayMode::Free || stop {
@@ -2130,6 +2131,7 @@ mod engine_tests {
         plugin.test_run = true;
         let mut at = 0;
         let mut notes = Vec::new();
+        assert_eq!(plugin.params.pattern.tempo(), None);
         // 60 BPM for a while, then no tempo (the last known), then 240 BPM.
         for (tempo, blocks) in [(Some(60.0), 60), (None, 40), (Some(240.0), 100)] {
             for _ in 0..blocks {
@@ -2146,6 +2148,9 @@ mod engine_tests {
                 });
                 at += BLOCK as i64;
             }
+            // Shown: what the host told last.
+            let shown = tempo.unwrap_or(60.0) as f32;
+            assert_eq!(plugin.params.pattern.tempo(), Some(shown));
         }
         // 51200 samples at 12000 a step, then 51200 at 3000.
         let expected: Vec<i64> = (0..5)

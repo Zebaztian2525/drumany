@@ -239,6 +239,7 @@ pub struct Text {
     pub play_transport_tip: &'static str,
     pub play_free_tip: &'static str,
     pub run_tip: &'static str,
+    pub tempo_tip: &'static str,
     pub run_host_tip: &'static str,
     pub reset_note_tip: &'static str,
     pub pass_through_tip: &'static str,
@@ -588,6 +589,7 @@ note no pad uses; give it a note or a name that is in the kit.",
     base_note_tip: "The note for pattern A; the others follow it.",
     play_transport_tip: "Play with Bitwig's transport, as always.",
     play_free_tip: "Play with Bitwig's transport, or on its own with Run while Bitwig is stopped.",
+    tempo_tip: "The tempo Drumany gets from Bitwig. In Free, Run plays in it.",
     run_tip: "Start Drumany on its own from step 1, in Bitwig's tempo, and stop it again. When \
               Bitwig starts, Drumany follows it, and stops when Bitwig stops. Also as the \
               parameter Run.",
@@ -948,6 +950,7 @@ kitet.",
     base_note_tip: "Noten för mönster A; de andra följer efter.",
     play_transport_tip: "Spela med Bitwigs transport, som alltid.",
     play_free_tip: "Spela med Bitwigs transport, eller på egen hand med Run när Bitwig står still.",
+    tempo_tip: "Tempot som Drumany får från Bitwig. I Free spelar Run i det.",
     run_tip: "Starta Drumany på egen hand från steg 1, i Bitwigs tempo, och stoppa den igen. När \
               Bitwig startar följer Drumany med, och stoppar när Bitwig stoppar. Finns också \
               som parametern Run.",
