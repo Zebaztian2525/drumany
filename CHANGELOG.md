@@ -2,7 +2,7 @@
 
 All notable changes to Drumany are listed here.
 
-## Unreleased
+## 0.13.0 – 2026-12-15
 
 - Note mode: **Hold**, a button beside Note, keeps the pattern playing after the key is let go.
   A new key takes over at the next step, and Hold off stops. Also a parameter, for automation or a
