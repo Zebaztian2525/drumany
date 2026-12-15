@@ -4,7 +4,7 @@ All notable changes to Drumany are listed here.
 
 ## Unreleased
 
-- Note mode: **Hold**, a button beside the tempo, keeps the pattern playing after the key is let go.
+- Note mode: **Hold**, a button beside Note, keeps the pattern playing after the key is let go.
   A new key takes over at the next step, and Hold off stops. Also a parameter, for automation or a
   controller.
 - Note mode: a new key while the pattern plays no longer starts it over. The pattern plays on where

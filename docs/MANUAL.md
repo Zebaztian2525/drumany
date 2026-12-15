@@ -505,7 +505,7 @@ whether it plays.
 - With MIDI control on **Gate**, a pattern only plays while its note is held too, so hold both, or
   use **Latch**.
 
-**Hold**, beside the tempo, keeps the pattern playing after you let the key go. The last key
+**Hold**, beside Note, keeps the pattern playing after you let the key go. The last key
 pressed counts until you press another, which takes over at the next step as above. Turn Hold off to
 stop; if a key is still down, the pattern plays until you let it go. Hold is saved with your project,
 but nothing plays until the first key. It is also a parameter, for automation or a controller, and

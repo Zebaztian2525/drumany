@@ -672,7 +672,8 @@ fn reset_button(ui: &egui::Ui, panel: Rect, left: f32, s: f32, pattern: &Pattern
 
 /// "Transport", "Free" and "Note" from `left` in the PATTERN title strip, the one in use lit, then
 /// the host's tempo, and in Free the Run button: "Run", or "Stop" (lit) while Drumany runs on its
-/// own clock. Dimmed while Bitwig plays, as Drumany then follows it. In Note the Hold button is there.
+/// own clock. Dimmed while Bitwig plays, as Drumany then follows it. In Note the Hold
+/// button comes right after the modes.
 fn play_mode_buttons(
     ui: &egui::Ui,
     panel: Rect,
@@ -710,6 +711,18 @@ fn play_mode_buttons(
         x = rect.right() + BUTTON_GAP * s;
     }
 
+    if mode == PlayMode::Note {
+        let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width("Hold"), height));
+        let on = params.hold.value();
+        if crate::widgets::text_button(ui, s, "hold", rect, "Hold", on, true) {
+            setter.begin_set_parameter(&params.hold);
+            setter.set_parameter(&params.hold, !on);
+            setter.end_set_parameter(&params.hold);
+        }
+        crate::help::tip_at(ui, rect, "hold", t().hold_tip);
+        x = rect.right() + BUTTON_GAP * s;
+    }
+
     // The host's tempo, only to look at: no box around it. Room for the widest, so Run stays put.
     let text = tempo_text(pattern.tempo());
     let widest = crate::widgets::text_width(ui, s, &tempo_text(Some(888.88)));
@@ -728,16 +741,6 @@ fn play_mode_buttons(
     crate::help::tip_at(ui, room, "tempo", t().tempo_tip);
     x = room.right() + MODE_PADDING * s;
 
-    if mode == PlayMode::Note {
-        let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width("Hold"), height));
-        let on = params.hold.value();
-        if crate::widgets::text_button(ui, s, "hold", rect, "Hold", on, true) {
-            setter.begin_set_parameter(&params.hold);
-            setter.set_parameter(&params.hold, !on);
-            setter.end_set_parameter(&params.hold);
-        }
-        crate::help::tip_at(ui, rect, "hold", t().hold_tip);
-    }
     if mode != PlayMode::Free {
         return;
     }
@@ -4173,7 +4176,7 @@ mod tests {
         click(&ctx, &params, &mut ui, run, none, none);
         assert!(set().is_empty() && !pattern.take_run());
 
-        // Note has Hold in its place.
+        // Note has Hold instead.
         let hold = Id::new("hold");
         assert!(ctx.read_response(hold).is_none(), "no Hold in Free");
         click(
