@@ -70,6 +70,11 @@ pub(crate) const PREVIEW_SECONDS: f32 = 0.2;
 /// is seldom a whole number of samples, so the key can come a sample after it). Only step 1 by the
 /// new note plays, not both. Too short to hear, or to hit by hand.
 const TRIGGER_SLACK_SECONDS: f64 = 0.001;
+/// Note mode: keys pressed this soon after the one that started the pattern are one chord with it.
+/// Step 1 already sounds in the first one's key, and starting over would play it in two: however
+/// soon its notes end, a synth lets them ring out. So the first one counts. Fingers landing
+/// together are up to some 40 ms apart, also as Bitwig's Note Latch sends them again.
+const CHORD_SECONDS: f64 = 0.05;
 /// The tempo of Drumany's own clock if the host has never told one.
 const FALLBACK_TEMPO: f64 = 120.0;
 
@@ -159,6 +164,8 @@ struct Drumany {
     /// Note: the trigger notes held, and how far the one that counts moves the notes (synth mode).
     triggers: Triggers,
     transpose: i32,
+    /// Note: samples since a trigger note last started the pattern over.
+    trigger_age: u64,
     /// The play mode in the previous block.
     mode_was: PlayMode,
     /// Note: the incoming events that are not trigger notes. Allocated once.
@@ -374,6 +381,7 @@ impl Default for Drumany {
             hold_from: u64::MAX,
             triggers: Triggers::default(),
             transpose: 0,
+            trigger_age: 0,
             mode_was: PlayMode::default(),
             untriggered: Vec::with_capacity(MAX_INPUT_EVENTS),
             run_was_on: false,
@@ -903,8 +911,8 @@ impl Drumany {
 
     /// A block in Note mode: the clock starts at step 1 on the very sample a trigger note is
     /// pressed, and stops when the last one is let go. The last one pressed counts: in synth mode
-    /// it transposes the pattern, the scale's root playing it as written. The notes for patterns
-    /// A–H (MIDI control on or off) and the reset note are never triggers.
+    /// it transposes the pattern, the scale's root playing it as written. Of keys pressed together
+    /// the first counts (see [`CHORD_SECONDS`]). The notes for patterns A–H (MIDI control on or off) and the reset note are never triggers.
     fn run_triggered(
         &mut self,
         num_samples: u64,
@@ -958,9 +966,16 @@ impl Drumany {
                     break;
                 }
                 events.next();
-                if pressed {
+                let chord = (self.sample_rate as f64 * CHORD_SECONDS) as u64;
+                if pressed
+                    && self.triggers.current().is_some()
+                    && (1..chord).contains(&self.trigger_age)
+                {
+                    self.triggers.press_under(note);
+                } else if pressed {
                     self.triggers.press(note);
                     self.start_clock();
+                    self.trigger_age = 0;
                 } else {
                     self.triggers.release(note);
                 }
@@ -982,8 +997,10 @@ impl Drumany {
                 }
             }
 
-            // A step just before the next press waits for it: the press starts over.
+            // A step just before the next press that starts over waits for it.
             let slack = self.trigger_slack();
+            let chord = (self.sample_rate as f64 * CHORD_SECONDS) as u64;
+            let age = self.trigger_age;
             self.hold_from = input
                 .iter()
                 .filter(|event| match **event {
@@ -995,10 +1012,11 @@ impl Drumany {
                     _ => false,
                 })
                 .map(|event| (event.timing() as u64).min(num_samples - 1))
-                .find(|&at| at > from)
+                .find(|&at| at > from && age + (at - from) >= chord)
                 .map_or(u64::MAX, |at| at.saturating_sub(slack).saturating_sub(from));
 
             let len = to - from;
+            self.trigger_age = self.trigger_age.saturating_add(len);
             let transport = self.clock(len).unwrap_or(BlockTransport {
                 playing: false,
                 pos_beats: None,
@@ -2581,7 +2599,7 @@ mod engine_tests {
             ),
             (
                 "let go, back to the one held",
-                vec![(0, c), (10, d), (change, note_off(50))],
+                vec![(0, c), (3000, d), (change, note_off(50))],
                 48,
             ),
             (
@@ -2630,7 +2648,7 @@ mod engine_tests {
                         NoteEvent::NoteOff { note, .. } => {
                             assert!(sounding.remove(&note), "{what}");
                             let root = what.starts_with("the scale");
-                            assert!(at == change || at == 10 || root, "{what}: {at}");
+                            assert!(at == change || at == 3000 || root, "{what}: {at}");
                         }
                         _ => {}
                     }
@@ -2646,6 +2664,155 @@ mod engine_tests {
         }
     }
 
+    /// However many keys are held, and in whatever order they come and go: one transposition at a
+    /// time, the last key's, for every note that sounds. The chords themselves stay chords.
+    #[test]
+    fn many_keys_held_never_sound_in_two_keys() {
+        // Small steps of a fixed sequence, the same every time.
+        let mut seed = 1u64;
+        let mut random = move |below: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % below
+        };
+        let mut chords = 0;
+        for round in 0..60 {
+            let mut plugin = note_mode();
+            let pattern = &plugin.params.pattern;
+            pattern.set_synth(true);
+            pattern.set_scale(48, crate::synth::Scale::Major);
+            // Three-note chords on every fourth step, up to two bars long: always some sounding.
+            pattern.slot(0).clear();
+            for row in [NUM_ROWS - 1, NUM_ROWS - 3, NUM_ROWS - 5] {
+                pattern.slot(0).set_row_steps(row, 0x1111_1111);
+                for step in 0..NUM_STEPS {
+                    let gate = [90, 400, 800][random(3) as usize];
+                    pattern.slot(0).set_step_gate(row, step, gate);
+                }
+            }
+            // The keys held, the last one pressed last.
+            let mut held: Vec<u8> = Vec::new();
+            let mut started = 0;
+            let mut sounding: Vec<u8> = Vec::new();
+            for block in 0..400 {
+                let mut timings: Vec<u32> = (0..random(5)).map(|_| random(BLOCK) as u32).collect();
+                if round % 2 == 0 {
+                    // Like a latch: several events on one sample.
+                    let first = timings.first().copied().unwrap_or(0);
+                    timings.fill(first);
+                }
+                if random(4) > 0 {
+                    timings.clear();
+                }
+                timings.sort_unstable();
+                let mut input = Vec::new();
+                // The key that counts from each event on.
+                let mut counts = vec![(0, held.last().copied())];
+                for timing in timings {
+                    let note = 43 + random(12) as u8;
+                    let was_held = held.contains(&note);
+                    held.retain(|&n| n != note);
+                    let event = if was_held {
+                        note_off(note)
+                    } else {
+                        let now = block as u64 * BLOCK + timing as u64;
+                        // Of a chord, the first one counts (50 ms).
+                        if !held.is_empty() && (1..2400).contains(&(now - started)) {
+                            held.insert(held.len() - 1, note);
+                        } else {
+                            held.push(note);
+                            started = now;
+                        }
+                        note_on(note)
+                    };
+                    input.push(with_timing(event, timing));
+                    counts.push((timing, held.last().copied()));
+                }
+                let transport = BlockTransport {
+                    playing: round % 3 == 0,
+                    pos_beats: Some(block as f64 * BLOCK as f64 / (4 * STEP) as f64),
+                    tempo: Some(TEMPO),
+                    loop_range: None,
+                };
+                let mut sent = Vec::new();
+                plugin.run_block(transport, BLOCK, &input, &mut |e| sent.push(e));
+                let mut sent = sent.into_iter().peekable();
+                for sample in 0..BLOCK as u32 {
+                    let mut changed = false;
+                    while let Some(event) = sent.next_if(|e| e.timing() == sample) {
+                        changed = true;
+                        match event {
+                            NoteEvent::NoteOn { note, .. } => {
+                                assert!(!sounding.contains(&note));
+                                sounding.push(note);
+                            }
+                            NoteEvent::NoteOff { note, .. } => {
+                                assert!(sounding.contains(&note));
+                                sounding.retain(|&n| n != note);
+                            }
+                            other => panic!("unexpected {other:?}"),
+                        }
+                    }
+                    let key_changed = counts.iter().any(|&(at, _)| at == sample);
+                    if !(changed || key_changed) {
+                        continue;
+                    }
+                    // Only the last key's chord: root, third and fifth of its own major scale.
+                    let key = counts.iter().rev().find(|c| c.0 <= sample).unwrap().1;
+                    for &note in &sounding {
+                        let key = key.expect("sounds with no key held");
+                        assert!(
+                            [key, key + 4, key + 7].contains(&note),
+                            "round {round}, block {block}, sample {sample}: {note} in key {key}"
+                        );
+                    }
+                    chords += (sounding.len() == 3) as usize;
+                }
+            }
+        }
+        assert!(chords > 1000, "the chords play: {chords}");
+    }
+
+    /// Fingers never land on the same sample: step 1 plays once, in the key of the first, and not
+    /// for a moment in each.
+    #[test]
+    fn keys_pressed_together_play_step_1_in_one_key() {
+        let synth = || {
+            let plugin = note_mode();
+            let pattern = &plugin.params.pattern;
+            pattern.set_synth(true);
+            pattern.set_scale(48, crate::synth::Scale::Major);
+            pattern.slot(0).set_row_steps(0, 0);
+            pattern.slot(0).set_row_steps(NUM_ROWS - 1, u32::MAX);
+            plugin
+        };
+        for late in [1, 20, 400, 1848, 2398] {
+            let mut plugin = synth();
+            let again = at_step(4.0) + 100;
+            let events = [
+                (0, note_on(50)),
+                (late, note_on(48)),
+                (late + 1, note_on(52)),
+                // A latch lets go of them all for the next chord.
+                (again, note_off(50)),
+                (again, note_off(48)),
+                (again, note_off(52)),
+                (again, note_on(53)),
+                (again + late, note_on(55)),
+                // The first one let go: on with the other, not from the start.
+                (again + at_step(1.5), note_off(53)),
+            ];
+            let notes = sent_notes(&mut plugin, again + at_step(2.5), &events);
+            assert_eq!(notes, [50, 50, 50, 50, 50, 53, 53, 55], "late {late}");
+        }
+        // On the same sample (a clip) and after the chord, the last one counts.
+        let mut plugin = synth();
+        let events = [(0, note_on(50)), (0, note_on(48)), (2400, note_on(52))];
+        let notes = sent_notes(&mut plugin, at_step(1.0), &events);
+        assert_eq!(notes, [48, 52]);
+    }
+
     /// The same key again, or drums: nothing is cut when a trigger is let go.
     #[test]
     fn letting_a_trigger_go_cuts_nothing_when_the_notes_stay_the_same() {
@@ -2654,7 +2821,7 @@ mod engine_tests {
         plugin.params.pattern.slot(0).set_step_gate(0, 0, 800);
         let events = [
             (0, note_on(48)),
-            (10, note_on(50)),
+            (3000, note_on(50)),
             (at_step(4.0), note_off(50)),
         ];
         let out = run(&mut plugin, 0, at_step(12.0), false, &events);
@@ -2663,7 +2830,8 @@ mod engine_tests {
             .filter(|(_, o)| *o == Out::Off)
             .map(|o| o.0)
             .collect();
-        assert_eq!(offs, [10 + 8 * STEP]);
+        // The first one by starting over, the second at its own end.
+        assert_eq!(offs, [3000, 3000 + 8 * STEP]);
     }
 
     /// The notes sent (not through [`run`], which reads them as rows), stopped.

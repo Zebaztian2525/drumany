@@ -489,6 +489,9 @@ whether it plays.
 
 - **A new note** while one is held starts over from step 1. Let the new one go, and the pattern
   plays on with the one still held.
+- **One key counts at a time**, however many are held: the last one pressed. Keys pressed together
+  (within 50 ms) count as one chord, and the first of them decides. The pattern's own chords play
+  as usual.
 - **In synth mode the note transposes the pattern.** The scale's root (C2 to begin with) plays it
   as written, the key above it a semitone higher, and so on. Notes that end up off the keyboard
   aren't played. In drum mode every key plays the same.

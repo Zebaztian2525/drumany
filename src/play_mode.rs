@@ -108,6 +108,15 @@ impl Triggers {
         }
     }
 
+    /// Held too, but the one that counts still does.
+    pub fn press_under(&mut self, note: u8) {
+        let current = self.current();
+        self.press(note);
+        if let Some(current) = current {
+            self.press(current);
+        }
+    }
+
     pub fn release(&mut self, note: u8) {
         if let Some(held) = self.held.get_mut(note as usize) {
             *held = 0;
@@ -146,7 +155,13 @@ mod tests {
         assert_eq!(triggers.current(), Some(127));
         triggers.release(127);
         assert_eq!(triggers.current(), Some(60));
+        triggers.press_under(70);
+        triggers.press_under(72);
+        assert_eq!(triggers.current(), Some(60));
         triggers.release(60);
+        assert_eq!(triggers.current(), Some(72));
+        triggers.release(72);
+        triggers.release(70);
         assert_eq!(triggers.current(), None);
     }
 

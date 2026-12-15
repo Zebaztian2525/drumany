@@ -9,6 +9,10 @@ All notable changes to Drumany are listed here.
   both played. The same goes for any other step: only step 1, by the new key, plays.
 - Note mode in synth mode: long notes end the moment the key changes, also when a key is let go and
   the pattern plays on with the one still held. They used to sound on in the old key.
+- Note mode: keys pressed together, within 50 ms, count as one chord and step 1 plays once, in the
+  key of the first. Each used to start the pattern over, so a synth rang in several keys. This is
+  also how Bitwig's Note Latch sends several held keys. After that the last key pressed counts, as
+  before.
 
 ## 0.12.0 – 2026-12-15
 
