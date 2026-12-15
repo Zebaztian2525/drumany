@@ -968,10 +968,19 @@ impl Drumany {
                     self.free_beat = None;
                 }
             }
-            self.transpose = match self.triggers.current() {
+            let transpose = match self.triggers.current() {
                 Some(note) if pattern.is_synth() => note as i32 - pattern.synth_root() as i32,
                 _ => 0,
             };
+            if transpose != self.transpose {
+                // Nothing sounds on in the old key, also when the pattern plays on without
+                // starting over (a key let go, with another still held).
+                self.transpose = transpose;
+                self.out_offset = from as u32;
+                for row in 0..NUM_ROWS {
+                    self.send_note_off(out, row, 0);
+                }
+            }
 
             // A step just before the next press waits for it: the press starts over.
             let slack = self.trigger_slack();
@@ -2550,6 +2559,111 @@ mod engine_tests {
         let events = [(0, note_on(48)), (key, note_off(48)), (key, note_on(50))];
         let notes = sent_notes(&mut plugin, at_step(5.5), &events);
         assert_eq!(notes, [48, 48, 48, 48, 50, 50]);
+    }
+
+    /// Long notes sounding in the old key end on the sample the key changes, however it does.
+    #[test]
+    fn a_new_key_ends_every_note_of_the_old_one() {
+        let change = at_step(6.0) + 37;
+        let (c, d) = (note_on(48), note_on(50));
+        type Case = (&'static str, Vec<(i64, NoteEvent<()>)>, u8);
+        let cases: [Case; 6] = [
+            ("pressed", vec![(0, c), (change, d)], 50),
+            (
+                "latch, off first",
+                vec![(0, c), (change, note_off(48)), (change, d)],
+                50,
+            ),
+            (
+                "latch, on first",
+                vec![(0, c), (change, d), (change, note_off(48))],
+                50,
+            ),
+            (
+                "let go, back to the one held",
+                vec![(0, c), (10, d), (change, note_off(50))],
+                48,
+            ),
+            (
+                "a chord let go one by one",
+                vec![(0, c), (0, d), (change, note_off(50))],
+                48,
+            ),
+            ("the scale's root moved", vec![(0, c)], 46),
+        ];
+        for (what, events, key) in cases {
+            let mut plugin = note_mode();
+            let pattern = &plugin.params.pattern;
+            pattern.set_synth(true);
+            pattern.set_scale(48, crate::synth::Scale::Major);
+            // A chord on step 1, eight steps long.
+            pattern.slot(0).set_row_steps(0, 0);
+            for row in [NUM_ROWS - 1, NUM_ROWS - 3, NUM_ROWS - 5] {
+                pattern.slot(0).set_row_steps(row, 1);
+                pattern.slot(0).set_step_gate(row, 0, 800);
+            }
+            let mut sounding = std::collections::BTreeSet::new();
+            let mut start = 0;
+            while start < change + 2000 {
+                if what.starts_with("the scale") && start > change {
+                    // The same rows, two semitones up: the held key now means two down.
+                    plugin
+                        .params
+                        .pattern
+                        .set_scale(50, crate::synth::Scale::Major);
+                }
+                let input: Vec<_> = events
+                    .iter()
+                    .filter(|(at, _)| (start..start + BLOCK as i64).contains(at))
+                    .map(|&(at, e)| with_timing(e, (at - start) as u32))
+                    .collect();
+                let transport = BlockTransport {
+                    playing: false,
+                    pos_beats: None,
+                    tempo: Some(TEMPO),
+                    loop_range: None,
+                };
+                plugin.run_block(transport, BLOCK, &input, &mut |e| {
+                    let at = start + e.timing() as i64;
+                    match e {
+                        NoteEvent::NoteOn { note, .. } => assert!(sounding.insert(note)),
+                        NoteEvent::NoteOff { note, .. } => {
+                            assert!(sounding.remove(&note), "{what}");
+                            let root = what.starts_with("the scale");
+                            assert!(at == change || at == 10 || root, "{what}: {at}");
+                        }
+                        _ => {}
+                    }
+                });
+                start += BLOCK as i64;
+            }
+            // Started over: the chord in the new key. Otherwise nothing until its next step.
+            let expected: Vec<u8> = match key {
+                50 => vec![50, 54, 57],
+                _ => vec![],
+            };
+            assert_eq!(sounding.into_iter().collect::<Vec<_>>(), expected, "{what}");
+        }
+    }
+
+    /// The same key again, or drums: nothing is cut when a trigger is let go.
+    #[test]
+    fn letting_a_trigger_go_cuts_nothing_when_the_notes_stay_the_same() {
+        let mut plugin = note_mode();
+        plugin.params.pattern.slot(0).set_row_steps(0, 1);
+        plugin.params.pattern.slot(0).set_step_gate(0, 0, 800);
+        let events = [
+            (0, note_on(48)),
+            (10, note_on(50)),
+            (at_step(4.0), note_off(50)),
+        ];
+        let out = run(&mut plugin, 0, at_step(12.0), false, &events);
+        let offs: Vec<i64> = out
+            .iter()
+            .filter(|(_, o)| *o == Out::Off)
+            .map(|o| o.0)
+            .collect();
+        assert_eq!(offs, [10 + 8 * STEP]);
     }
 
     /// The notes sent (not through [`run`], which reads them as rows), stopped.

@@ -7,6 +7,8 @@ All notable changes to Drumany are listed here.
 - Note mode: a new key right where the pattern comes round to step 1 no longer plays step 1 twice.
   A bar is seldom a whole number of samples, so the key could come a sample after the step, and
   both played. The same goes for any other step: only step 1, by the new key, plays.
+- Note mode in synth mode: long notes end the moment the key changes, also when a key is let go and
+  the pattern plays on with the one still held. They used to sound on in the old key.
 
 ## 0.12.0 – 2026-12-15
 
