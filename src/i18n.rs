@@ -594,7 +594,8 @@ note no pad uses; give it a note or a name that is in the kit.",
     play_note_tip:
         "Play while a MIDI note is held, from step 1 each time, whether Bitwig plays or \
                     not. Any note but the ones for A–H and the Reset note. In Synth mode the note \
-                    transposes the pattern: the scale's root plays it as written.",
+                    transposes the pattern: the scale's root plays it as written. A new key while \
+                    it plays takes over at the next step, without starting over.",
     run_tip: "Start Drumany on its own from step 1, in Bitwig's tempo, and stop it again. When \
               Bitwig starts, Drumany follows it, and stops when Bitwig stops. Also as the \
               parameter Run.",
@@ -958,7 +959,8 @@ kitet.",
     tempo_tip: "Tempot som Drumany får från Bitwig. I Free spelar Run i det.",
     play_note_tip: "Spela medan en MIDI-not hålls nere, från steg 1 varje gång, vare sig Bitwig \
                     spelar eller inte. Alla noter utom de för A–H och Resetnoten. I Synth-läge \
-                    transponerar noten mönstret: skalans grundton spelar det som det är skrivet.",
+                    transponerar noten mönstret: skalans grundton spelar det som det är skrivet. \
+                    En ny tangent medan det spelar tar över vid nästa steg, utan omstart.",
     run_tip: "Starta Drumany på egen hand från steg 1, i Bitwigs tempo, och stoppa den igen. När \
               Bitwig startar följer Drumany med, och stoppar när Bitwig stoppar. Finns också \
               som parametern Run.",

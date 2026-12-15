@@ -487,11 +487,13 @@ Hold a note, from a keyboard or in a clip, and the pattern plays from step 1, st
 with the note. Let go and it stops. It goes in Bitwig's tempo but doesn't care where Bitwig is, or
 whether it plays.
 
-- **A new note** while one is held starts over from step 1. Let the new one go, and the pattern
-  plays on with the one still held.
+- **A new key** while one is held doesn't start over: the pattern plays on where it is and changes
+  key at the next step, so it stays in time however loosely you play. What sounds in the old key
+  ends there. Let the new key go, and it changes back to the one still held, also at the next step.
+- **To start over** from step 1, let go of every key first, or use [Reset](#reset-to-step-1).
 - **One key counts at a time**, however many are held: the last one pressed. Keys pressed together
-  (within 50 ms) count as one chord, and the first of them decides. The pattern's own chords play
-  as usual.
+  to start the pattern (within 50 ms) count as one, and the first of them decides. The pattern's
+  own chords play as usual.
 - **In synth mode the note transposes the pattern.** The scale's root (C2 to begin with) plays it
   as written, the key above it a semitone higher, and so on. Notes that end up off the keyboard
   aren't played. In drum mode every key plays the same.
