@@ -89,6 +89,8 @@ pub struct Triggers {
     /// Per note: when it was pressed (a counter, so the latest wins), 0 = not held.
     held: [u64; 128],
     presses: u64,
+    /// Hold: the note that counted when it was let go. It still does, until the next press.
+    kept: Option<u8>,
 }
 
 impl Default for Triggers {
@@ -96,12 +98,14 @@ impl Default for Triggers {
         Self {
             held: [0; 128],
             presses: 0,
+            kept: None,
         }
     }
 }
 
 impl Triggers {
     pub fn press(&mut self, note: u8) {
+        self.kept = None;
         self.presses += 1;
         if let Some(held) = self.held.get_mut(note as usize) {
             *held = self.presses;
@@ -110,11 +114,29 @@ impl Triggers {
 
     /// Held too, but the one that counts still does.
     pub fn press_under(&mut self, note: u8) {
+        let kept = self.kept;
         let current = self.current();
         self.press(note);
-        if let Some(current) = current {
+        if kept.is_some() {
+            self.kept = kept;
+        } else if let Some(current) = current {
             self.press(current);
         }
+    }
+
+    /// Let go with Hold on: the note that counts goes on counting.
+    pub fn release_and_keep(&mut self, note: u8) {
+        self.kept = self.current();
+        self.release(note);
+    }
+
+    /// Hold off: only the notes really held count.
+    pub fn drop_kept(&mut self) {
+        self.kept = None;
+    }
+
+    pub fn any_held(&self) -> bool {
+        self.held.iter().any(|&held| held != 0)
     }
 
     pub fn release(&mut self, note: u8) {
@@ -129,13 +151,16 @@ impl Triggers {
 
     /// The note that counts now.
     pub fn current(&self) -> Option<u8> {
-        (0..128u8)
-            .filter(|&note| self.holds(note))
-            .max_by_key(|&note| self.held[note as usize])
+        self.kept.or_else(|| {
+            (0..128u8)
+                .filter(|&note| self.holds(note))
+                .max_by_key(|&note| self.held[note as usize])
+        })
     }
 
     pub fn clear(&mut self) {
         self.held = [0; 128];
+        self.kept = None;
     }
 }
 
@@ -162,6 +187,26 @@ mod tests {
         assert_eq!(triggers.current(), Some(72));
         triggers.release(72);
         triggers.release(70);
+        assert_eq!(triggers.current(), None);
+    }
+
+    #[test]
+    fn a_kept_trigger_counts_until_the_next_press() {
+        let mut triggers = Triggers::default();
+        triggers.press(60);
+        triggers.press_under(64);
+        triggers.release_and_keep(60);
+        assert_eq!(triggers.current(), Some(60));
+        // Not held any more, so nothing is left of it after.
+        triggers.press_under(67);
+        assert!(triggers.current() == Some(60) && !triggers.holds(60));
+        triggers.release_and_keep(64);
+        triggers.release_and_keep(67);
+        assert!(triggers.current() == Some(60) && !triggers.any_held());
+        triggers.press(62);
+        assert_eq!(triggers.current(), Some(62));
+        triggers.release_and_keep(62);
+        triggers.drop_kept();
         assert_eq!(triggers.current(), None);
     }
 

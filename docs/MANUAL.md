@@ -161,7 +161,7 @@ From left to right:
   patterns as one MIDI clip (see [Dragging to Bitwig](#dragging-to-bitwig-linux-and-windows)).
 - **Reset** (above the pattern buttons): start the playing pattern over from step 1 at the next
   step (see [Reset to step 1](#reset-to-step-1)).
-- **Transport / Free / Note**, and **Run** in Free: what makes Drumany play (see
+- **Transport / Free / Note**, **Run** in Free and **Hold** in Note: what makes Drumany play (see
   [Play mode](#play-mode-transport-free-or-note)).
 - **120.00 BPM**: the tempo Drumany gets from Bitwig, only to look at. "– BPM" until Bitwig has
   told one.
@@ -490,7 +490,8 @@ whether it plays.
 - **A new key** while one is held doesn't start over: the pattern plays on where it is and changes
   key at the next step, so it stays in time however loosely you play. What sounds in the old key
   ends there. Let the new key go, and it changes back to the one still held, also at the next step.
-- **To start over** from step 1, let go of every key first, or use [Reset](#reset-to-step-1).
+- **To start over** from step 1, let go of every key first (with Hold on, turn it off), or use
+  [Reset](#reset-to-step-1).
 - **One key counts at a time**, however many are held: the last one pressed. Keys pressed together
   to start the pattern (within 50 ms) count as one, and the first of them decides. The pattern's
   own chords play as usual.
@@ -503,6 +504,15 @@ whether it plays.
 - The trigger notes aren't passed on, whatever **Pass through** says.
 - With MIDI control on **Gate**, a pattern only plays while its note is held too, so hold both, or
   use **Latch**.
+
+**Hold**, beside the tempo, keeps the pattern playing after you let the key go. The last key
+pressed counts until you press another, which takes over at the next step as above. Turn Hold off to
+stop; if a key is still down, the pattern plays until you let it go. Hold is saved with your project,
+but nothing plays until the first key. It is also a parameter, for automation or a controller, and
+has nothing to do with **Latch** under MIDI control, which is about the notes for A–H.
+
+Tip: Bitwig's **Note Latch** before Drumany also keeps the pattern playing after you release the
+key. Use one of them: with both on, turning one off doesn't stop the pattern.
 
 ### Copy, Paste and Clear
 
@@ -874,7 +884,7 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
   marked with. Load a different preset, then the one you want.
 - **"No reply" from Get pad names or Match by name.** Drumany Helper must be added in Bitwig under *Settings → Controllers* (see [Installation](#the-drumany-helper-script-optional-recommended)). The script file alone is not enough.
 - **"No track selected" or "no Drum Machine".** Select the drum track in Bitwig. The Drum Machine must be the first instrument on that track.
-- **No sound.** Drumany only plays while the transport runs, or in **Free** with **Run** on, or in **Note** while a key is held (a row's **▶** excepted). Check that it sits *before* the Drum Machine, and that no rows are muted or other rows soloed.
+- **No sound.** Drumany only plays while the transport runs, or in **Free** with **Run** on, or in **Note** while a key is held or kept by **Hold** (a row's **▶** excepted). Check that it sits *before* the Drum Machine, and that no rows are muted or other rows soloed.
 - **No difference when you change velocity?** Check the drum sound itself: many kits have low
   velocity sensitivity (e.g. "Vel Sens." on Bitwig's drum devices, or the velocity amount in a
   Sampler). Drumany sends the right velocity – the sound decides how much it reacts.
@@ -942,6 +952,7 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
 | Grip A–H, PATTERN panel (Linux, Windows) | Drag onto Bitwig | One MIDI clip of A–H, 2 bars each |
 | Transport / Free / Note, PATTERN panel | Click | Play with Bitwig's transport only, also on its own with Run, or while a MIDI note is held |
 | Run / Stop, PATTERN panel (Free) | Click | Start from step 1 or stop, while Bitwig is stopped |
+| Hold, PATTERN panel (Note) | Click | Keep playing after the key is let go; off stops |
 | Reset, PATTERN panel | Click | The playing pattern starts over from step 1 at the next step |
 | Length / Rate / Bars / Start note / Reset note | − / +, scroll, or drag up/down on the value (Shift: slower) | Change the value |
 | Length / Rate / Bars / Start note / Reset note | Double-click the value | Type a value (Enter keeps it, Esc cancels) |

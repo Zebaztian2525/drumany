@@ -242,6 +242,7 @@ pub struct Text {
     pub run_tip: &'static str,
     pub tempo_tip: &'static str,
     pub run_host_tip: &'static str,
+    pub hold_tip: &'static str,
     pub reset_note_tip: &'static str,
     pub pass_through_tip: &'static str,
     pub import_tip: &'static str,
@@ -600,6 +601,9 @@ note no pad uses; give it a note or a name that is in the kit.",
               Bitwig starts, Drumany follows it, and stops when Bitwig stops. Also as the \
               parameter Run.",
     run_host_tip: "Bitwig is playing, and Drumany follows it. Run is for when Bitwig is stopped.",
+    hold_tip:
+        "Keep the pattern playing after you let the key go. A new key takes over at the next \
+               step, without starting over. Turn Hold off to stop. Also as the parameter Hold.",
     reset_tip: "Reset to step 1: every row starts over at the next step, in time. Only while \
                 Drumany plays. Also as the parameter Reset to step 1 and the Reset note in MIDI.",
     reset_note_tip: "A MIDI note that does the same as Reset: every row starts over at the next \
@@ -965,6 +969,9 @@ kitet.",
               Bitwig startar följer Drumany med, och stoppar när Bitwig stoppar. Finns också \
               som parametern Run.",
     run_host_tip: "Bitwig spelar, och Drumany följer med. Run är till för när Bitwig står still.",
+    hold_tip: "Låt mönstret spela vidare när du släpper tangenten. En ny tangent tar över vid \
+               nästa steg, utan omstart. Slå av Hold för att stoppa. Finns också som parametern \
+               Hold.",
     reset_tip: "Börja om från steg 1: alla rader börjar om vid nästa steg, i takt. Bara medan \
                 Drumany spelar. Finns också som parametern Reset to step 1 och som Resetnot \
                 under MIDI.",

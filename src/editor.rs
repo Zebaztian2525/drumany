@@ -672,7 +672,7 @@ fn reset_button(ui: &egui::Ui, panel: Rect, left: f32, s: f32, pattern: &Pattern
 
 /// "Transport", "Free" and "Note" from `left` in the PATTERN title strip, the one in use lit, then
 /// the host's tempo, and in Free the Run button: "Run", or "Stop" (lit) while Drumany runs on its
-/// own clock. Dimmed while Bitwig plays, as Drumany then follows it.
+/// own clock. Dimmed while Bitwig plays, as Drumany then follows it. In Note the Hold button is there.
 fn play_mode_buttons(
     ui: &egui::Ui,
     panel: Rect,
@@ -728,6 +728,16 @@ fn play_mode_buttons(
     crate::help::tip_at(ui, room, "tempo", t().tempo_tip);
     x = room.right() + MODE_PADDING * s;
 
+    if mode == PlayMode::Note {
+        let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width("Hold"), height));
+        let on = params.hold.value();
+        if crate::widgets::text_button(ui, s, "hold", rect, "Hold", on, true) {
+            setter.begin_set_parameter(&params.hold);
+            setter.set_parameter(&params.hold, !on);
+            setter.end_set_parameter(&params.hold);
+        }
+        crate::help::tip_at(ui, rect, "hold", t().hold_tip);
+    }
     if mode != PlayMode::Free {
         return;
     }
@@ -3096,6 +3106,7 @@ mod tests {
         }
         if shown == Shown::Synth {
             params.pattern.set_synth(true);
+            params.pattern.set_play_mode(PlayMode::Note);
             // The longest note names (C#-2 … and a sharp on every key) and scale name.
             let widest = crate::synth::Scale::ALL
                 .into_iter()
@@ -4162,7 +4173,9 @@ mod tests {
         click(&ctx, &params, &mut ui, run, none, none);
         assert!(set().is_empty() && !pattern.take_run());
 
-        // Note has no Run.
+        // Note has Hold in its place.
+        let hold = Id::new("hold");
+        assert!(ctx.read_response(hold).is_none(), "no Hold in Free");
         click(
             &ctx,
             &params,
@@ -4174,6 +4187,9 @@ mod tests {
         assert_eq!(pattern.play_mode(), PlayMode::Note);
         frame(&ctx, &params, &mut ui, vec![], none);
         assert!(ctx.read_response(run).is_none(), "no Run in Note");
+        set();
+        click(&ctx, &params, &mut ui, hold, none, none);
+        assert_eq!(set(), [("Hold".to_owned(), 1.0)]);
         click(
             &ctx,
             &params,

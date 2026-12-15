@@ -176,6 +176,9 @@ struct Drumany {
     /// Tests: the Run parameter.
     #[cfg(test)]
     test_run: bool,
+    /// Tests: the Hold parameter.
+    #[cfg(test)]
+    test_hold: bool,
     /// Tests: switched off, standing in for the Bypass parameter (which only a host can set).
     #[cfg(test)]
     test_bypass: bool,
@@ -248,6 +251,9 @@ pub struct DrumanyParams {
     /// [`Drumany::own_transport`]). Loaded as off, so a project never starts playing by itself.
     #[id = "run"]
     pub run: BoolParam,
+    /// Note: the pattern plays on after its key is let go, until this is off again.
+    #[id = "hold"]
+    pub hold: BoolParam,
 
     /// Editor window size, saved with the host project.
     #[persist = "editor-state"]
@@ -345,6 +351,7 @@ impl Default for DrumanyParams {
             bypass: BoolParam::new("Bypass", false).make_bypass(),
             reset: BoolParam::new("Reset to step 1", false),
             run: BoolParam::new("Run", false),
+            hold: BoolParam::new("Hold", false),
             editor_state: EguiState::from_size(editor::WIDTH, editor::HEIGHT),
         }
     }
@@ -387,6 +394,8 @@ impl Default for Drumany {
             last_tempo: FALLBACK_TEMPO,
             #[cfg(test)]
             test_run: false,
+            #[cfg(test)]
+            test_hold: false,
             #[cfg(test)]
             test_bypass: false,
         }
@@ -881,8 +890,9 @@ impl Drumany {
     /// pressed, and stops when the last one is let go. The last one pressed counts (but see
     /// [`CHORD_SECONDS`]): in synth mode it transposes the pattern, the scale's root playing it as
     /// written. A change of key never starts the pattern over: it plays on where it is, in the new
-    /// key from the next step. The notes for patterns A–H (MIDI control on or off) and the reset
-    /// note are never triggers.
+    /// key from the next step. With Hold on, letting go changes nothing: the key that counts does
+    /// so until another is pressed, or Hold is off. The notes for patterns A–H (MIDI control on or
+    /// off) and the reset note are never triggers.
     fn run_triggered(
         &mut self,
         num_samples: u64,
@@ -898,6 +908,16 @@ impl Drumany {
             |note: u8| control_index(note, base_note).is_none() && Some(note) != reset_note;
         let slack = (self.sample_rate as f64 * KEY_SLACK_SECONDS).ceil() as u64;
         let chord = (self.sample_rate as f64 * CHORD_SECONDS) as u64;
+        #[cfg(not(test))]
+        let hold = params.hold.value();
+        #[cfg(test)]
+        let hold = self.test_hold;
+        if !hold {
+            self.triggers.drop_kept();
+            if self.triggers.current().is_none() {
+                self.free_beat = None;
+            }
+        }
 
         // The other events apart, so each part of the block gets its own. A note held since it was
         // a trigger is one until it is let go, whatever the settings say now; a note that was let
@@ -941,7 +961,7 @@ impl Drumany {
                 }
                 let at = (event.timing() as u64).min(num_samples - 1);
                 let running = self.triggers.current().is_some();
-                let last = !pressed && {
+                let last = !pressed && !hold && {
                     let mut others_held = self.triggers.clone();
                     others_held.release(note);
                     others_held.current().is_none()
@@ -972,7 +992,9 @@ impl Drumany {
                         self.start_clock();
                         self.trigger_age = 0;
                         started = true;
-                    } else if old.is_none() && (1..chord).contains(&(self.trigger_age + at - from))
+                    } else if old.is_none()
+                        && self.triggers.any_held()
+                        && (1..chord).contains(&(self.trigger_age + at - from))
                     {
                         self.triggers.press_under(note);
                     } else {
@@ -983,6 +1005,8 @@ impl Drumany {
                     }
                 } else if replacing {
                     replaced = Some(note);
+                } else if hold {
+                    self.triggers.release_and_keep(note);
                 } else {
                     self.triggers.release(note);
                 }
@@ -2876,6 +2900,89 @@ mod engine_tests {
         plugin.test_run = true;
         let top = plugin.params.pattern.notes()[0];
         assert_eq!(sent_notes(&mut plugin, at_step(2.0), &[]), [top, top]);
+    }
+
+    #[test]
+    fn hold_plays_on_after_the_key_is_let_go() {
+        let mut plugin = one_row_synth();
+        plugin.test_hold = true;
+        // Nothing starts by itself.
+        assert!(stopped(&mut plugin, 0.0, 2.0).is_empty());
+        assert_eq!(plugin.params.pattern.running(), Running::Stopped);
+
+        let events = [
+            (0, note_on(48)),
+            (at_step(0.5), note_off(48)),
+            // A new key: in time, from the next step.
+            (at_step(3.4), note_on(50)),
+            (at_step(3.6), note_off(50)),
+            // Two keys held, let go in any order: the last one pressed still counts.
+            (at_step(5.2), note_on(52)),
+            (at_step(5.7), note_on(53)),
+            (at_step(6.2), note_off(53)),
+            (at_step(7.2), note_off(52)),
+            // The same key again changes nothing.
+            (at_step(8.5), note_on(53)),
+            (at_step(8.6), note_off(53)),
+        ];
+        let on: Vec<(i64, u8)> = sent_events(&mut plugin, at_step(10.0), &events)
+            .iter()
+            .filter(|e| e.1)
+            .map(|e| (e.0, e.2))
+            .collect();
+        let keys = [48, 48, 48, 48, 50, 50, 53, 53, 53, 53];
+        let expected: Vec<_> = (0..10).map(|i| (at_step(i as f64), keys[i])).collect();
+        assert_eq!(on, expected);
+        assert_eq!(plugin.params.pattern.running(), Running::Own);
+
+        // Off: what sounds ends, and it stops. The next key starts from step 1.
+        plugin.test_hold = false;
+        let sent = sent_events(&mut plugin, at_step(4.0), &[]);
+        assert!(sent.iter().all(|e| !e.1 && e.0 == 0), "{sent:?}");
+        assert_eq!(plugin.params.pattern.running(), Running::Stopped);
+        let sent = sent_events(&mut plugin, 1000, &[(300, note_on(55))]);
+        assert_eq!(sent[0], (300, true, 55));
+    }
+
+    #[test]
+    fn hold_off_plays_on_while_a_key_is_held() {
+        let mut plugin = note_mode();
+        plugin.test_hold = true;
+        let events = [
+            (0, note_on(48)),
+            (at_step(1.0), note_on(50)),
+            (at_step(2.0), note_off(50)),
+        ];
+        run(&mut plugin, 0, at_step(3.0), false, &events);
+        plugin.test_hold = false;
+        let off = [(at_step(5.5), note_off(48))];
+        let out = run(&mut plugin, at_step(3.0), at_step(8.0), false, &off);
+        assert_eq!(steps(&played(&out)), [3, 4, 5]);
+        // Hold on while a key is held keeps that one. Another play mode forgets it.
+        let mut plugin = note_mode();
+        run(&mut plugin, 0, at_step(1.0), false, &[(0, note_on(48))]);
+        plugin.test_hold = true;
+        let off = [(at_step(1.5), note_off(48))];
+        let out = run(&mut plugin, at_step(1.0), at_step(4.0), false, &off);
+        assert_eq!(steps(&played(&out)), [1, 2, 3]);
+        plugin.params.pattern.set_play_mode(PlayMode::Free);
+        assert!(stopped(&mut plugin, 4.0, 6.0).is_empty());
+        plugin.params.pattern.set_play_mode(PlayMode::Note);
+        assert!(stopped(&mut plugin, 6.0, 9.0).is_empty());
+    }
+
+    /// A latch before Drumany as well: off and on at once is a change of key, as without Hold.
+    #[test]
+    fn hold_and_a_latch_before_it_go_together() {
+        for at in [1000, at_step(2.5)] {
+            let mut plugin = one_row_synth();
+            plugin.test_hold = true;
+            let events = [(0, note_on(48)), (at, note_off(48)), (at, note_on(50))];
+            let notes = sent_notes(&mut plugin, at_step(4.5), &events);
+            let old = if at == 1000 { 1 } else { 3 };
+            let expected: Vec<u8> = (0..5).map(|i| if i < old { 48 } else { 50 }).collect();
+            assert_eq!(notes, expected);
+        }
     }
 
     #[test]
