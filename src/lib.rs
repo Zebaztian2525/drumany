@@ -37,7 +37,7 @@ mod widgets;
 use groove::{Groove, StepPlan};
 use midi_control::{control_index, MidiControl, Quantize, Switch};
 use pattern::{Pattern, NUM_ROWS, NUM_STEPS, STEPS_PER_BAR};
-use play_mode::{PlayMode, Running};
+use play_mode::{PlayMode, Running, Triggers};
 use rate::Bars;
 
 /// The playhead while the transport is stopped.
@@ -147,6 +147,13 @@ struct Drumany {
     test_reset: bool,
     /// Free: where Drumany's own clock is, in beats, while it runs (the host's transport doesn't).
     free_beat: Option<f64>,
+    /// Note: the trigger notes held, and how far the one that counts moves the notes (synth mode).
+    triggers: Triggers,
+    transpose: i32,
+    /// The play mode in the previous block.
+    mode_was: PlayMode,
+    /// Note: the incoming events that are not trigger notes. Allocated once.
+    untriggered: Vec<NoteEvent<()>>,
     /// The Run parameter in the previous block: off → on starts, on → off stops.
     run_was_on: bool,
     /// The last tempo the host told, for a host that tells none while stopped.
@@ -355,6 +362,10 @@ impl Default for Drumany {
             #[cfg(test)]
             test_reset: false,
             free_beat: None,
+            triggers: Triggers::default(),
+            transpose: 0,
+            mode_was: PlayMode::default(),
+            untriggered: Vec::with_capacity(MAX_INPUT_EVENTS),
             run_was_on: false,
             last_tempo: FALLBACK_TEMPO,
             #[cfg(test)]
@@ -682,7 +693,18 @@ impl Drumany {
             pattern.set_tempo(tempo as f32);
         }
 
-        if host.playing || pattern.play_mode() != PlayMode::Free || stop {
+        let mode = pattern.play_mode();
+        if mode != self.mode_was {
+            self.mode_was = mode;
+            self.free_beat = None;
+            self.triggers.clear();
+            self.transpose = 0;
+        }
+        if mode == PlayMode::Note {
+            // The notes say (see `run_triggered`), not the host.
+            return host;
+        }
+        if host.playing || mode != PlayMode::Free || stop {
             self.free_beat = None;
         } else if start && self.free_beat.is_none() {
             self.start_clock();
@@ -692,17 +714,20 @@ impl Drumany {
             Some(_) => Running::Own,
             None => Running::Stopped,
         });
-        let Some(beat) = self.free_beat else {
-            return host;
-        };
+        self.clock(num_samples).unwrap_or(host)
+    }
+
+    /// Drumany's own clock for the next `num_samples`, if it runs. Moves it on past them.
+    fn clock(&mut self, num_samples: u64) -> Option<BlockTransport> {
+        let beat = self.free_beat?;
         let tempo = self.last_tempo;
         self.free_beat = Some(beat + num_samples as f64 * tempo / (self.sample_rate as f64 * 60.0));
-        BlockTransport {
+        Some(BlockTransport {
             playing: true,
             pos_beats: Some(beat),
             tempo: Some(tempo),
             loop_range: None,
-        }
+        })
     }
 
     /// Drumany's own clock at the first bar, with the pattern on its step 1 there.
@@ -750,7 +775,12 @@ impl Drumany {
         let mut transport = self.own_transport(transport, num_samples);
         if self.switched_off() {
             self.run_bypassed(input, out);
-            if self.free_beat.is_some() {
+            if self.mode_was == PlayMode::Note {
+                // Notes held now may be let go unseen.
+                self.triggers.clear();
+                self.free_beat = None;
+                self.params.pattern.set_running(Running::Stopped);
+            } else if self.free_beat.is_some() {
                 // Still running: it starts afresh when switched on again.
                 self.start_clock();
             }
@@ -758,6 +788,10 @@ impl Drumany {
         }
         self.bypassed = false;
         self.run_previews(num_samples, out);
+        if self.mode_was == PlayMode::Note {
+            self.run_triggered(num_samples, input, reset, out);
+            return;
+        }
         // When the block crosses the loop end, run it in parts: up to the loop end, then from
         // the loop start, so what comes after the restart is at its real position.
         let mut done = 0;
@@ -798,6 +832,104 @@ impl Drumany {
                 _ => break,
             }
         }
+    }
+
+    /// A block in Note mode: the clock starts at step 1 on the very sample a trigger note is
+    /// pressed, and stops when the last one is let go. The last one pressed counts: in synth mode
+    /// it transposes the pattern, the scale's root playing it as written. The notes for patterns
+    /// A–H (MIDI control on or off) and the reset note are never triggers.
+    fn run_triggered(
+        &mut self,
+        num_samples: u64,
+        input: &[NoteEvent<()>],
+        reset: bool,
+        out: &mut Out,
+    ) {
+        let params = self.params.clone();
+        let pattern = &params.pattern;
+        let base_note = pattern.midi_base_note();
+        let reset_note = pattern.reset_note();
+
+        // The other events apart, so each part of the block gets its own. A note held since it was
+        // a trigger is one until it is let go, whatever the settings say now; a note that was let
+        // in before is let out again.
+        let mut others = std::mem::take(&mut self.untriggered);
+        others.clear();
+        let mut first = 0;
+        let mut events = input.iter().peekable();
+        let mut from = 0;
+        while from < num_samples {
+            // Everything up to the next press or release, which starts the next part.
+            let mut to = num_samples;
+            while let Some(event) = events.peek() {
+                let (note, pressed) = match **event {
+                    NoteEvent::NoteOn { note, velocity, .. } => (Some(note), velocity > 0.0),
+                    NoteEvent::NoteOff { note, .. } | NoteEvent::PolyPressure { note, .. } => {
+                        (Some(note), false)
+                    }
+                    _ => (None, false),
+                };
+                let trigger = note.filter(|&note| {
+                    if pressed {
+                        control_index(note, base_note).is_none() && Some(note) != reset_note
+                    } else {
+                        self.triggers.holds(note)
+                    }
+                });
+                let Some(note) = trigger else {
+                    others.push(**event);
+                    events.next();
+                    continue;
+                };
+                if matches!(event, NoteEvent::PolyPressure { .. }) {
+                    events.next();
+                    continue;
+                }
+                let at = (event.timing() as u64).min(num_samples - 1);
+                if at > from {
+                    to = at;
+                    break;
+                }
+                events.next();
+                if pressed {
+                    self.triggers.press(note);
+                    self.start_clock();
+                } else {
+                    self.triggers.release(note);
+                }
+                if self.triggers.current().is_none() {
+                    self.free_beat = None;
+                }
+            }
+            self.transpose = match self.triggers.current() {
+                Some(note) if pattern.is_synth() => note as i32 - pattern.synth_root() as i32,
+                _ => 0,
+            };
+
+            let len = to - from;
+            let transport = self.clock(len).unwrap_or(BlockTransport {
+                playing: false,
+                pos_beats: None,
+                tempo: None,
+                loop_range: None,
+            });
+            let count = others.len() - first;
+            self.run_part(
+                transport,
+                from as u32,
+                len,
+                &others[first..first + count],
+                reset && from == 0,
+                out,
+            );
+            first += count;
+            from = to;
+        }
+        self.untriggered = others;
+        pattern.set_running(match self.free_beat {
+            Some(_) => Running::Own,
+            None => Running::Stopped,
+        });
     }
 
     /// Bypass, Drumany's on/off switch, is off.
@@ -959,7 +1091,10 @@ impl Drumany {
                     // Stopped (or no usable position): silence anything still sounding. Held
                     // control notes are forgotten at the stop.
                     if self.was_running {
-                        self.midi.stop();
+                        // (Not when a trigger note is let go: the pattern's is still held.)
+                        if self.mode_was != PlayMode::Note {
+                            self.midi.stop();
+                        }
                         self.was_running = false;
                     }
                     self.all_notes_off(out, 0);
@@ -1270,7 +1405,11 @@ impl Drumany {
                     self.send_note_off(out, row, offset as u32);
                     let velocity = groove.hit_velocity(&hit.plan, hit.step, row, hit.next_hit);
                     let length = grid.note_samples(hit.interval, hit.plan.gate);
-                    self.send_note_on(out, row, hit.plan.note, velocity, offset, length);
+                    // Transposed off the keyboard, it isn't played.
+                    let note = hit.plan.note as i32 + self.transpose;
+                    if (0..=127).contains(&note) {
+                        self.send_note_on(out, row, note as u8, velocity, offset, length);
+                    }
                 }
                 hit.next_hit += 1;
                 hit.next_pos += hit.interval;
@@ -1483,6 +1622,10 @@ impl Plugin for Drumany {
         self.scheduled = [[None; QUEUE_LEN]; NUM_ROWS];
         self.reset_position();
         self.midi.stop();
+        self.triggers.clear();
+        if self.mode_was == PlayMode::Note {
+            self.free_beat = None;
+        }
         self.was_running = false;
     }
 
@@ -2174,6 +2317,251 @@ mod engine_tests {
         assert!(out.iter().all(|(_, o)| *o == Out::Off));
         plugin.test_bypass = false;
         assert_eq!(steps(&stopped(&mut plugin, 0.0, 2.0)), [0, 1]);
+    }
+
+    fn note_mode() -> Drumany {
+        let plugin = setup();
+        plugin.params.pattern.set_play_mode(PlayMode::Note);
+        plugin
+    }
+
+    #[test]
+    fn a_held_note_plays_from_step_1_on_its_own_sample_and_stops_when_let_go() {
+        // Whether Bitwig plays (anywhere in the song) or not.
+        for playing in [false, true] {
+            let mut plugin = note_mode();
+            let at = at_step(2.0) + 1234;
+            let end = at + 3 * STEP + 777;
+            let again = at_step(8.0) + 5;
+            let events = [
+                (at, note_on(48)),
+                (end, note_off(48)),
+                (again, note_on(50)),
+                (again + STEP + 10, note_off(50)),
+            ];
+            let out = run(&mut plugin, 0, at_step(12.0), playing, &events);
+            // The trigger notes themselves go no further.
+            assert!(out.iter().all(|(_, o)| !matches!(o, Out::Thru(_))));
+            let on: Vec<(i64, usize)> = out
+                .iter()
+                .filter_map(|&(t, o)| match o {
+                    Out::Played(0, i) => Some((t, i)),
+                    _ => None,
+                })
+                .collect();
+            let expected = [
+                (at, 0),
+                (at + STEP, 1),
+                (at + 2 * STEP, 2),
+                (at + 3 * STEP, 3),
+                (again, 0),
+                (again + STEP, 1),
+            ];
+            assert_eq!(on, expected, "playing: {playing}");
+            // The last note ends as its trigger does.
+            assert!(out.contains(&(end, Out::Off)));
+            assert!(out.contains(&(again + STEP + 10, Out::Off)));
+            assert_eq!(plugin.params.pattern.running(), Running::Stopped);
+        }
+    }
+
+    #[test]
+    fn without_a_trigger_note_mode_is_silent_though_the_host_plays() {
+        let mut plugin = note_mode();
+        plugin.test_run = true;
+        let notes = played(&run(&mut plugin, 0, at_step(20.0), true, &[]));
+        assert!(notes.is_empty());
+    }
+
+    #[test]
+    fn the_last_trigger_starts_over_and_letting_it_go_plays_on() {
+        let mut plugin = note_mode();
+        let events = [
+            (0, note_on(48)),
+            (at_step(3.0), note_on(50)),
+            (at_step(5.5), note_off(50)),
+            (at_step(8.5), note_off(48)),
+        ];
+        let notes = played(&run(&mut plugin, 0, at_step(12.0), false, &events));
+        assert_eq!(steps(&notes), [0, 1, 2, 0, 1, 2, 3, 4, 5]);
+        assert!(notes.iter().enumerate().all(|(i, n)| n.0 == i as f64));
+        // Legato: the new note on the same sample as the old one's release.
+        let mut plugin = note_mode();
+        let events = [
+            (0, note_on(48)),
+            (at_step(2.0), note_off(48)),
+            (at_step(2.0), note_on(50)),
+        ];
+        let notes = played(&run(&mut plugin, 0, at_step(4.0), false, &events));
+        assert_eq!(steps(&notes), [0, 1, 0, 1]);
+    }
+
+    /// The notes sent (not through [`run`], which reads them as rows), stopped.
+    fn sent_notes(plugin: &mut Drumany, to: i64, events: &[(i64, NoteEvent<()>)]) -> Vec<u8> {
+        let mut notes = Vec::new();
+        let mut start = 0;
+        while start < to {
+            let len = BLOCK.min((to - start) as u64);
+            let input: Vec<_> = events
+                .iter()
+                .filter(|(at, _)| (start..start + len as i64).contains(at))
+                .map(|&(at, e)| with_timing(e, (at - start) as u32))
+                .collect();
+            let transport = BlockTransport {
+                playing: false,
+                pos_beats: None,
+                tempo: Some(TEMPO),
+                loop_range: None,
+            };
+            plugin.run_block(transport, len, &input, &mut |e| match e {
+                NoteEvent::NoteOn { note, .. } => {
+                    notes.push(note);
+                }
+                NoteEvent::NoteOff { note, .. } => {
+                    assert!(
+                        notes.contains(&note),
+                        "NoteOff for a note never sent: {note}"
+                    );
+                }
+                _ => {}
+            });
+            start += len as i64;
+        }
+        notes
+    }
+
+    #[test]
+    fn in_synth_mode_the_trigger_transposes_from_the_root() {
+        let mut plugin = note_mode();
+        let pattern = &plugin.params.pattern;
+        pattern.set_synth(true);
+        pattern.set_scale(48, crate::synth::Scale::Major);
+        // Only the root's row (the last) plays.
+        pattern.slot(0).set_row_steps(0, 0);
+        pattern.slot(0).set_row_steps(NUM_ROWS - 1, u32::MAX);
+        let events = [
+            (0, note_on(48)),
+            (at_step(2.0), note_on(50)),
+            (at_step(4.0), note_off(50)),
+            (at_step(6.0), note_on(41)),
+        ];
+        let notes = sent_notes(&mut plugin, at_step(8.0), &events);
+        assert_eq!(notes, [48, 48, 50, 50, 48, 48, 41, 41]);
+        // Off the keyboard: not played, rather than wrong.
+        let mut plugin = note_mode();
+        let pattern = &plugin.params.pattern;
+        pattern.set_synth(true);
+        pattern.slot(0).set_row_steps(0, u32::MAX);
+        pattern.slot(0).set_row_steps(NUM_ROWS - 1, u32::MAX);
+        let notes = sent_notes(&mut plugin, at_step(2.0), &[(0, note_on(120))]);
+        assert_eq!(notes, [120, 120]);
+
+        // Drum mode: every key plays the same.
+        let mut plugin = note_mode();
+        let notes = sent_notes(&mut plugin, at_step(2.0), &[(0, note_on(60))]);
+        assert_eq!(notes, [36, 36]);
+        // And the other modes are never transposed, also after it.
+        plugin.params.pattern.set_synth(true);
+        sent_notes(&mut plugin, at_step(1.0), &[(0, note_on(60))]);
+        plugin.params.pattern.set_play_mode(PlayMode::Free);
+        plugin.test_run = true;
+        let top = plugin.params.pattern.notes()[0];
+        assert_eq!(sent_notes(&mut plugin, at_step(2.0), &[]), [top, top]);
+    }
+
+    #[test]
+    fn pattern_notes_and_the_reset_note_never_trigger() {
+        // MIDI control off: the notes for A–H do nothing, and pass like any other.
+        let mut plugin = note_mode();
+        plugin.params.pattern.set_midi_base_note(36);
+        let events: Vec<_> = (36..44).map(|n| (n as i64 * 100, note_on(n))).collect();
+        let out = run(&mut plugin, 0, at_step(4.0), false, &events);
+        assert_eq!(out.len(), 8);
+        assert!(out.iter().all(|(_, o)| matches!(o, Out::Thru(_))));
+        // The notes right around them do trigger.
+        for note in [35, 44] {
+            let mut plugin = note_mode();
+            plugin.params.pattern.set_midi_base_note(36);
+            let out = run(&mut plugin, 0, 100, false, &[(0, note_on(note))]);
+            assert_eq!(out, [(0, Out::Played(0, 0))]);
+        }
+
+        // With MIDI control: B chosen before the trigger, C while it plays, at the next bar. The
+        // steps go on, nothing stops or starts over.
+        let mut plugin = note_mode();
+        let pattern = &plugin.params.pattern;
+        pattern.set_midi_control(true);
+        pattern.set_midi_latch(true);
+        pattern.set_reset_note(Some(8));
+        let events = [
+            (at_step(0.5), note_on(1)),
+            (at_step(0.7), note_off(1)),
+            (at_step(0.8), note_on(8)),
+            (at_step(2.0), note_on(48)),
+            (at_step(6.5), note_on(2)),
+            (at_step(6.7), note_off(2)),
+            (at_step(20.5), note_on(8)),
+        ];
+        let notes = played(&run(&mut plugin, 0, at_step(24.0), false, &events));
+        assert_eq!((notes[0], notes[15]), ((2.0, 1, 0), (17.0, 1, 15)));
+        assert_eq!((notes[16], notes[18]), ((18.0, 2, 0), (20.0, 2, 2)));
+        // The reset note resets while a trigger plays.
+        assert_eq!(notes[19], (21.0, 2, 0));
+    }
+
+    #[test]
+    fn a_gate_pattern_note_stays_held_between_triggers() {
+        let mut plugin = note_mode();
+        plugin.params.pattern.set_midi_control(true);
+        let events = [
+            (0, note_on(3)),
+            (at_step(1.0), note_on(48)),
+            (at_step(2.5), note_off(48)),
+            (at_step(4.0), note_on(48)),
+            (at_step(5.5), note_off(48)),
+            (at_step(6.0), note_off(3)),
+            (at_step(7.0), note_on(48)),
+        ];
+        let notes = played(&run(&mut plugin, 0, at_step(9.0), false, &events));
+        let expected = [(1.0, 3, 0), (2.0, 3, 1), (4.0, 3, 0), (5.0, 3, 1)];
+        assert_eq!(notes, expected);
+    }
+
+    #[test]
+    fn no_trigger_is_stuck_after_the_settings_change() {
+        // The pattern notes move onto a held trigger: letting it go still stops.
+        let mut plugin = note_mode();
+        run(&mut plugin, 0, at_step(1.0), false, &[(0, note_on(48))]);
+        plugin.params.pattern.set_midi_base_note(44);
+        let out = run(
+            &mut plugin,
+            at_step(1.0),
+            at_step(4.0),
+            false,
+            &[(at_step(2.5), note_off(48))],
+        );
+        assert_eq!(steps(&played(&out)), [1, 2]);
+        // A note let in before the mode was chosen is let out.
+        let mut plugin = setup();
+        run(&mut plugin, 0, 1000, false, &[(0, note_on(60))]);
+        plugin.params.pattern.set_play_mode(PlayMode::Note);
+        let out = run(&mut plugin, 1000, 2000, false, &[(1500, note_off(60))]);
+        assert!(matches!(out[..], [(1500, Out::Thru(_))]));
+        // Switched off, or another mode, while held: quiet after.
+        for bypass in [true, false] {
+            let mut plugin = note_mode();
+            run(&mut plugin, 0, at_step(1.0), false, &[(0, note_on(48))]);
+            if bypass {
+                plugin.test_bypass = true;
+            } else {
+                plugin.params.pattern.set_play_mode(PlayMode::Free);
+            }
+            run(&mut plugin, at_step(1.0), at_step(2.0), false, &[]);
+            plugin.test_bypass = false;
+            plugin.params.pattern.set_play_mode(PlayMode::Note);
+            assert!(stopped(&mut plugin, 2.0, 5.0).is_empty(), "{bypass}");
+            assert_eq!(plugin.params.pattern.running(), Running::Stopped);
+        }
     }
 
     #[test]

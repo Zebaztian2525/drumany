@@ -238,6 +238,7 @@ pub struct Text {
     pub reset_tip: &'static str,
     pub play_transport_tip: &'static str,
     pub play_free_tip: &'static str,
+    pub play_note_tip: &'static str,
     pub run_tip: &'static str,
     pub tempo_tip: &'static str,
     pub run_host_tip: &'static str,
@@ -590,6 +591,10 @@ note no pad uses; give it a note or a name that is in the kit.",
     play_transport_tip: "Play with Bitwig's transport, as always.",
     play_free_tip: "Play with Bitwig's transport, or on its own with Run while Bitwig is stopped.",
     tempo_tip: "The tempo Drumany gets from Bitwig. In Free, Run plays in it.",
+    play_note_tip:
+        "Play while a MIDI note is held, from step 1 each time, whether Bitwig plays or \
+                    not. Any note but the ones for A–H and the Reset note. In Synth mode the note \
+                    transposes the pattern: the scale's root plays it as written.",
     run_tip: "Start Drumany on its own from step 1, in Bitwig's tempo, and stop it again. When \
               Bitwig starts, Drumany follows it, and stops when Bitwig stops. Also as the \
               parameter Run.",
@@ -951,6 +956,9 @@ kitet.",
     play_transport_tip: "Spela med Bitwigs transport, som alltid.",
     play_free_tip: "Spela med Bitwigs transport, eller på egen hand med Run när Bitwig står still.",
     tempo_tip: "Tempot som Drumany får från Bitwig. I Free spelar Run i det.",
+    play_note_tip: "Spela medan en MIDI-not hålls nere, från steg 1 varje gång, vare sig Bitwig \
+                    spelar eller inte. Alla noter utom de för A–H och Resetnoten. I Synth-läge \
+                    transponerar noten mönstret: skalans grundton spelar det som det är skrivet.",
     run_tip: "Starta Drumany på egen hand från steg 1, i Bitwigs tempo, och stoppa den igen. När \
               Bitwig startar följer Drumany med, och stoppar när Bitwig stoppar. Finns också \
               som parametern Run.",

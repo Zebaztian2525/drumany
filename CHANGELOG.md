@@ -14,6 +14,9 @@ All notable changes to Drumany are listed here.
   Bitwig's tempo, and **Stop** stops it. When Bitwig starts, Drumany follows it, and stops when it
   stops. Run is also a parameter. A project never opens running. The tempo
   Drumany gets from Bitwig is shown next to it. (Part of #16)
+- A third play mode, **Note**: the pattern plays from step 1 while a MIDI note is held, whether
+  Bitwig plays or not. In synth mode the note transposes it; the scale's root plays it as
+  written. The notes for patterns A–H and the reset note never trigger. (Part of #16)
 - Saved states are version 17; older ones load with no reset note, in Transport.
 
 ## 0.11.0 – 2026-12-14

@@ -670,9 +670,9 @@ fn reset_button(ui: &egui::Ui, panel: Rect, left: f32, s: f32, pattern: &Pattern
     rect.right()
 }
 
-/// "Transport" and "Free" from `left` in the PATTERN title strip, the one in use lit, and in Free
-/// the Run button after the host's tempo: "Run", or "Stop" (lit) while Drumany runs on its own clock. Dimmed while
-/// Bitwig plays, as Drumany then follows it.
+/// "Transport", "Free" and "Note" from `left` in the PATTERN title strip, the one in use lit, then
+/// the host's tempo, and in Free the Run button: "Run", or "Stop" (lit) while Drumany runs on its
+/// own clock. Dimmed while Bitwig plays, as Drumany then follows it.
 fn play_mode_buttons(
     ui: &egui::Ui,
     panel: Rect,
@@ -704,6 +704,7 @@ fn play_mode_buttons(
         let tip = match m {
             PlayMode::Transport => t().play_transport_tip,
             PlayMode::Free => t().play_free_tip,
+            PlayMode::Note => t().play_note_tip,
         };
         crate::help::tip_at(ui, rect, id, tip);
         x = rect.right() + BUTTON_GAP * s;
@@ -3529,6 +3530,7 @@ mod tests {
         i18n::set_lang(Lang::En);
         let params = Arc::new(DrumanyParams::default());
         let pattern = &params.pattern;
+        pattern.set_tempo(120.0);
         let names = [
             "Kick",
             "Snare",
@@ -3656,6 +3658,7 @@ mod tests {
     fn render_synth(path: &std::path::Path) {
         let params = Arc::new(DrumanyParams::default());
         let pattern = &params.pattern;
+        pattern.set_tempo(120.0);
         pattern.set_synth(true);
         pattern.set_scale(43, crate::synth::Scale::Minor);
         let a = pattern.slot(0);
@@ -3713,6 +3716,7 @@ mod tests {
     fn render_readme_overview(path: &std::path::Path) {
         let params = Arc::new(DrumanyParams::default());
         let pattern = &params.pattern;
+        pattern.set_tempo(120.0);
         let names = [
             "Kick",
             "Snare",
@@ -4158,6 +4162,18 @@ mod tests {
         click(&ctx, &params, &mut ui, run, none, none);
         assert!(set().is_empty() && !pattern.take_run());
 
+        // Note has no Run.
+        click(
+            &ctx,
+            &params,
+            &mut ui,
+            Id::new(("play-mode", "note")),
+            none,
+            none,
+        );
+        assert_eq!(pattern.play_mode(), PlayMode::Note);
+        frame(&ctx, &params, &mut ui, vec![], none);
+        assert!(ctx.read_response(run).is_none(), "no Run in Note");
         click(
             &ctx,
             &params,

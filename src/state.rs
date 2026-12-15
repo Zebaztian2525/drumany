@@ -53,7 +53,7 @@ use serde_json::{Map, Value};
 ///   (see [`crate::synth::Scale::key`]) and `drum_notes` (the rows' notes kept for drum mode while
 ///   synth mode has its own). Older states are in drum mode with the defaults.
 /// - 17: `reset_note`: the note that resets to step 1 (0–127), or null for none, and
-///   `play_mode`: "transport" or "free". Older states get none, and "transport".
+///   `play_mode`: "transport", "free" or "note". Older states get none, and "transport".
 ///
 /// Bump this when fields are added or their meaning changes, and add the conversion to
 /// [`migrate`].

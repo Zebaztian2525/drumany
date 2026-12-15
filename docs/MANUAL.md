@@ -38,8 +38,8 @@ Why use it instead of drawing notes in a clip?
 - **Rows can have their own lengths** (polymeter), and patterns can run at their own speed.
 
 Drumany follows Bitwig's transport: it plays while the transport runs and stays quiet when it
-stops. In **Free** it can also [run on its own](#play-mode-transport-or-free) while Bitwig is
-stopped.
+stops. In **Free** it can also [run on its own](#play-mode-transport-free-or-note) while Bitwig is
+stopped, and in **Note** it plays while you hold a key.
 
 ---
 
@@ -161,8 +161,8 @@ From left to right:
   patterns as one MIDI clip (see [Dragging to Bitwig](#dragging-to-bitwig-linux-and-windows)).
 - **Reset** (above the pattern buttons): start the playing pattern over from step 1 at the next
   step (see [Reset to step 1](#reset-to-step-1)).
-- **Transport / Free**, and **Run** in Free: what makes Drumany play (see
-  [Play mode](#play-mode-transport-or-free)).
+- **Transport / Free / Note**, and **Run** in Free: what makes Drumany play (see
+  [Play mode](#play-mode-transport-free-or-note)).
 - **120.00 BPM**: the tempo Drumany gets from Bitwig, only to look at. "– BPM" until Bitwig has
   told one.
 - **A–H**: the eight patterns. The note under each button is the note that selects it with MIDI
@@ -459,13 +459,17 @@ With Auto-Advance or MIDI control on, a click only shows the pattern: they decid
 
 **Follow playback** keeps the shown pattern on the one that plays. Turn it off when you want to edit one pattern while another plays.
 
-### Play mode: Transport or Free
+### Play mode: Transport, Free or Note
 
-**Transport / Free**, at the top of the PATTERN panel, is saved with your project.
+**Transport / Free / Note**, at the top of the PATTERN panel, is saved with your project.
 
 - **Transport**: Drumany plays while Bitwig plays. This is the default.
 - **Free**: the same, and while Bitwig is stopped you can start Drumany on its own with **Run**.
   It starts from step 1, in Bitwig's tempo, and the button becomes **Stop**.
+- **Note**: Drumany plays while a MIDI note is held, whether Bitwig plays or not (see
+  [below](#note-play-while-a-key-is-held)).
+
+#### Free: Run and Stop
 
 When Bitwig starts, it takes over: Drumany goes to Bitwig's position and follows it, and Run is
 dimmed. When Bitwig stops, Drumany stops too, until you click **Run** again.
@@ -476,6 +480,24 @@ control work as they do with Bitwig's transport.
 **Run** is also a parameter, for a controller: off to on starts, on to off stops. Bitwig's stop
 can't turn the parameter off, so a button on a controller may need an extra press after it. A
 project never opens running.
+
+#### Note: play while a key is held
+
+Hold a note, from a keyboard or in a clip, and the pattern plays from step 1, starting exactly
+with the note. Let go and it stops. It goes in Bitwig's tempo but doesn't care where Bitwig is, or
+whether it plays.
+
+- **A new note** while one is held starts over from step 1. Let the new one go, and the pattern
+  plays on with the one still held.
+- **In synth mode the note transposes the pattern.** The scale's root (C2 to begin with) plays it
+  as written, the key above it a semitone higher, and so on. Notes that end up off the keyboard
+  aren't played. In drum mode every key plays the same.
+- **The notes for A–H never trigger**, whether MIDI control is on or off, so you can switch patterns
+  while you hold a key. They are the eight notes from [Start note](#7-midi-control), C-2 to G-2 to
+  begin with. The Reset note doesn't trigger either.
+- The trigger notes aren't passed on, whatever **Pass through** says.
+- With MIDI control on **Gate**, a pattern only plays while its note is held too, so hold both, or
+  use **Latch**.
 
 ### Copy, Paste and Clear
 
@@ -847,7 +869,7 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
   marked with. Load a different preset, then the one you want.
 - **"No reply" from Get pad names or Match by name.** Drumany Helper must be added in Bitwig under *Settings → Controllers* (see [Installation](#the-drumany-helper-script-optional-recommended)). The script file alone is not enough.
 - **"No track selected" or "no Drum Machine".** Select the drum track in Bitwig. The Drum Machine must be the first instrument on that track.
-- **No sound.** Drumany only plays while the transport runs, or in **Free** with **Run** on (a row's **▶** excepted). Check that it sits *before* the Drum Machine, and that no rows are muted or other rows soloed.
+- **No sound.** Drumany only plays while the transport runs, or in **Free** with **Run** on, or in **Note** while a key is held (a row's **▶** excepted). Check that it sits *before* the Drum Machine, and that no rows are muted or other rows soloed.
 - **No difference when you change velocity?** Check the drum sound itself: many kits have low
   velocity sensitivity (e.g. "Vel Sens." on Bitwig's drum devices, or the velocity amount in a
   Sampler). Drumany sends the right velocity – the sound decides how much it reacts.
@@ -913,7 +935,7 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
 | A–H | Click | Show the pattern (and queue it, without Auto-Advance or MIDI control) |
 | A–H (Linux, Windows) | Drag onto Bitwig | A MIDI clip of the pattern |
 | Grip A–H, PATTERN panel (Linux, Windows) | Drag onto Bitwig | One MIDI clip of A–H, 2 bars each |
-| Transport / Free, PATTERN panel | Click | Play with Bitwig's transport only, or also on its own with Run |
+| Transport / Free / Note, PATTERN panel | Click | Play with Bitwig's transport only, also on its own with Run, or while a MIDI note is held |
 | Run / Stop, PATTERN panel (Free) | Click | Start from step 1 or stop, while Bitwig is stopped |
 | Reset, PATTERN panel | Click | The playing pattern starts over from step 1 at the next step |
 | Length / Rate / Bars / Start note / Reset note | − / +, scroll, or drag up/down on the value (Shift: slower) | Change the value |
