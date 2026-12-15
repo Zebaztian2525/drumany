@@ -7,7 +7,7 @@
 //! (or the host restoring state) writes to it, without ever taking a lock. Row names are only
 //! used by the GUI and live behind a lock the audio thread never touches.
 
-use crate::midi_control::{Quantize, MAX_BASE_NOTE};
+use crate::midi_control::{clear_of_control, Quantize, MAX_BASE_NOTE};
 use crate::state::{PatternState, SlotState};
 use crate::synth::Scale;
 use crate::theme::Family;
@@ -32,6 +32,8 @@ pub const MAX_BARS: u8 = 64;
 pub const MAX_NAME_CHARS: usize = 32;
 /// Stored for "no accent note".
 const NO_ACCENT_NOTE: u8 = 255;
+/// No reset note, in [`Pattern::reset_note`]'s atomic.
+const NO_NOTE: u8 = 255;
 /// The highest MIDI channel, counted from 0 (channel 16).
 pub const MAX_CHANNEL: u8 = 15;
 /// A step's own note length (gate), in percent of the time to the next hit on its row: the
@@ -479,6 +481,10 @@ pub struct Pattern {
     midi_quantize: AtomicU8,
     midi_base_note: AtomicU8,
     midi_thru: AtomicBool,
+    /// The note that resets to step 1, or [`NO_NOTE`].
+    reset_note: AtomicU8,
+    /// GUI → audio thread: the Reset button was clicked.
+    reset: AtomicBool,
     /// Set by the audio thread: MIDI control in Gate mode with no note held, nothing plays.
     /// Not saved.
     silent: AtomicBool,
@@ -591,6 +597,8 @@ impl Default for Pattern {
             midi_quantize: AtomicU8::new(Quantize::Bar.to_u8()),
             midi_base_note: AtomicU8::new(0),
             midi_thru: AtomicBool::new(true),
+            reset_note: AtomicU8::new(NO_NOTE),
+            reset: AtomicBool::new(false),
             silent: AtomicBool::new(false),
             previews: AtomicU16::new(0),
             synth: AtomicBool::new(false),
@@ -944,6 +952,28 @@ impl Pattern {
             .store(note.min(MAX_BASE_NOTE), Ordering::Relaxed);
     }
 
+    /// The note that resets to step 1, if there is one. Always clear of the eight control notes
+    /// (it makes way when the start note moves onto it), MIDI control on or off.
+    pub fn reset_note(&self) -> Option<u8> {
+        let note = self.reset_note.load(Ordering::Relaxed);
+        (note <= 127).then(|| clear_of_control(note, self.midi_base_note()))
+    }
+
+    pub fn set_reset_note(&self, note: Option<u8>) {
+        let note = note.map_or(NO_NOTE, |note| note.min(127));
+        self.reset_note.store(note, Ordering::Relaxed);
+    }
+
+    /// GUI: reset to step 1 (the Reset button).
+    pub fn request_reset(&self) {
+        self.reset.store(true, Ordering::Relaxed);
+    }
+
+    /// Audio thread: was the Reset button clicked since the last call?
+    pub fn take_reset(&self) -> bool {
+        self.reset.swap(false, Ordering::Relaxed)
+    }
+
     pub fn midi_thru(&self) -> bool {
         self.midi_thru.load(Ordering::Relaxed)
     }
@@ -1017,6 +1047,7 @@ impl Pattern {
             midi_quantize: self.midi_quantize(),
             midi_base_note: self.midi_base_note(),
             midi_thru: self.midi_thru(),
+            reset_note: self.reset_note(),
             synth: self.synth_state(),
         }
     }
@@ -1042,6 +1073,7 @@ impl<'a> PersistentField<'a, PatternState> for Pattern {
         self.set_midi_quantize(new_value.midi_quantize);
         self.set_midi_base_note(new_value.midi_base_note);
         self.set_midi_thru(new_value.midi_thru);
+        self.set_reset_note(new_value.reset_note);
     }
 
     fn map<F, R>(&self, f: F) -> R

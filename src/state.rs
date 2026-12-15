@@ -51,10 +51,12 @@ use serde_json::{Map, Value};
 /// - 16: synth mode: `mode` ("drums" or "synth"), `synth_root` (a note 0–127), `synth_scale`
 ///   (see [`crate::synth::Scale::key`]) and `drum_notes` (the rows' notes kept for drum mode while
 ///   synth mode has its own). Older states are in drum mode with the defaults.
+/// - 17: `reset_note`: the note that resets to step 1 (0–127), or null for none. Older states
+///   get none.
 ///
 /// Bump this when fields are added or their meaning changes, and add the conversion to
 /// [`migrate`].
-pub const STATE_VERSION: u32 = 16;
+pub const STATE_VERSION: u32 = 17;
 
 /// Added to a pre-version-5 pattern by `Plugin::filter_state`: the Length parameter's value, which
 /// becomes pattern A's own length. (The pattern field can't see the parameters otherwise.)
@@ -214,6 +216,8 @@ pub struct PatternState {
     pub midi_base_note: u8,
     /// Other incoming notes are passed on.
     pub midi_thru: bool,
+    /// The note that resets to step 1.
+    pub reset_note: Option<u8>,
     /// Drum or synth mode, synth mode's root and scale, and the drum notes kept meanwhile.
     #[serde(flatten, serialize_with = "synth_fields")]
     pub synth: crate::pattern::SynthState,
@@ -258,6 +262,7 @@ impl Default for PatternState {
             midi_quantize: Quantize::Bar,
             midi_base_note: 0,
             midi_thru: true,
+            reset_note: None,
             synth: crate::pattern::SynthState::default(),
         }
     }
@@ -337,6 +342,9 @@ impl PatternState {
             v.as_u64().map(|v| v.min(MAX_BASE_NOTE as u64) as u8)
         });
         read(&map, "midi_thru", &mut state.midi_thru, Value::as_bool);
+        read(&map, "reset_note", &mut state.reset_note, |v| {
+            v.as_u64().filter(|&n| n <= 127).map(|n| Some(n as u8))
+        });
         read(&map, "mode", &mut state.synth.on, |v| match v.as_str() {
             Some("synth") => Some(true),
             Some("drums") => Some(false),
@@ -559,6 +567,10 @@ fn migrate(mut map: Map<String, Value>, version: u32) -> Map<String, Value> {
         if let Some(notes) = map.get("notes").cloned() {
             map.insert("drum_notes".into(), notes);
         }
+    }
+    if version < 17 {
+        // Version 16 → 17: no reset note, whatever the data says.
+        map.remove("reset_note");
     }
     if version < 15 {
         // Version 14 → 15: no gates. Every step plays the default note length, whatever the
@@ -1368,6 +1380,30 @@ mod tests {
         })
         .unwrap();
         assert!(json.contains(r#""midi_quantize":"step""#));
+    }
+
+    #[test]
+    fn the_reset_note_is_saved_and_older_states_have_none() {
+        let (_, state) = load_like_plugin(include_str!("../tests/fixtures/state-version16.json"));
+        assert_eq!(state.reset_note, None);
+        assert!(state.midi_control && state.midi_latch);
+        assert_eq!(state.midi_base_note, 36);
+        let load = |json: &str| serde_json::from_str::<PatternState>(json).unwrap();
+        assert_eq!(load(r#"{"version":16,"reset_note":8}"#).reset_note, None);
+        assert_eq!(load(r#"{"version":17,"reset_note":8}"#).reset_note, Some(8));
+        assert_eq!(load(r#"{"version":17,"reset_note":200}"#).reset_note, None);
+        assert_eq!(load(r#"{"version":17,"reset_note":null}"#).reset_note, None);
+
+        let pattern = Pattern::default();
+        pattern.set_midi_base_note(36);
+        pattern.set_reset_note(Some(60));
+        let json = pattern.map(|state| serde_json::to_string(state).unwrap());
+        let copy = Pattern::default();
+        copy.set(load(&json));
+        assert_eq!(copy.reset_note(), Some(60));
+        // The control notes move onto it: it makes way.
+        copy.set_midi_base_note(56);
+        assert_eq!(copy.reset_note(), Some(64));
     }
 
     #[test]

@@ -2,6 +2,15 @@
 
 All notable changes to Drumany are listed here.
 
+## Unreleased
+
+- Reset to step 1: every row of the playing pattern starts over at the next step, in time. With
+  the **Reset** button in the PATTERN title strip, a **Reset note** in the MIDI panel (off by
+  default; never one of the notes for A–H, and never passed on) or the new parameter
+  **Reset to step 1**, which resets each time it goes from off to on. It lasts until the pattern
+  changes or Bitwig starts, loops or jumps. (Part of #16)
+- Saved states are version 17; older ones load with no reset note.
+
 ## 0.11.0 – 2026-12-14
 
 - Choose the grid's columns: right-click the column headings (M S V G ▶ Note Acc L Ch), or

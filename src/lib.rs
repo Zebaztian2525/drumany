@@ -131,6 +131,16 @@ struct Drumany {
     previews: [Option<SoundingNote>; NUM_ROWS],
     /// The previous block ran switched off (bypassed).
     bypassed: bool,
+    /// Reset to step 1 was asked for: the next step triggered is the pattern's first.
+    reset_pending: bool,
+    /// The anchor the pattern had before a reset moved it. The host jumping or starting over
+    /// gives it back, so the position says what plays again.
+    before_reset: Option<i64>,
+    /// The Reset parameter in the previous block: off → on resets.
+    reset_was_on: bool,
+    /// Tests: the Reset parameter, which only a host can set.
+    #[cfg(test)]
+    test_reset: bool,
     /// Tests: switched off, standing in for the Bypass parameter (which only a host can set).
     #[cfg(test)]
     test_bypass: bool,
@@ -194,6 +204,11 @@ pub struct DrumanyParams {
     /// [`Drumany::run_bypassed`]).
     #[id = "bypass"]
     pub bypass: BoolParam,
+    /// Reset to step 1: going from off to on starts the playing pattern over at the next step
+    /// (see [`Drumany::reset_step`]). For automation and controllers; the window's button and the
+    /// reset note do the same.
+    #[id = "reset"]
+    pub reset: BoolParam,
 
     /// Editor window size, saved with the host project.
     #[persist = "editor-state"]
@@ -289,6 +304,7 @@ impl Default for DrumanyParams {
             seed: IntParam::new("Seed", 0, IntRange::Linear { min: 0, max: 999 }),
             gate: gate_param(pattern::DEFAULT_GATE as f32),
             bypass: BoolParam::new("Bypass", false).make_bypass(),
+            reset: BoolParam::new("Reset to step 1", false),
             editor_state: EguiState::from_size(editor::WIDTH, editor::HEIGHT),
         }
     }
@@ -315,6 +331,11 @@ impl Default for Drumany {
             out_offset: 0,
             previews: [None; NUM_ROWS],
             bypassed: false,
+            reset_pending: false,
+            before_reset: None,
+            reset_was_on: false,
+            #[cfg(test)]
+            test_reset: false,
             #[cfg(test)]
             test_bypass: false,
         }
@@ -559,6 +580,7 @@ impl Drumany {
     fn reset_position(&mut self) {
         self.last_step = None;
         self.expected_next_beat = None;
+        self.reset_pending = false;
         self.playhead.store(PLAYHEAD_STOPPED, Ordering::Relaxed);
     }
 
@@ -613,8 +635,31 @@ impl Drumany {
     /// MIDI control: pattern `p` plays from now.
     fn start_pattern(&mut self, pattern: &Pattern, p: usize) {
         self.current = p;
+        self.before_reset = None;
         pattern.set_playing(p);
         pattern.set_silent(false);
+    }
+
+    /// The Reset parameter went from off to on, or the window's button was clicked, since the
+    /// previous block.
+    fn reset_asked(&mut self) -> bool {
+        #[cfg(not(test))]
+        let on = self.params.reset.value();
+        #[cfg(test)]
+        let on = self.test_reset;
+        let pressed = on && !self.reset_was_on;
+        self.reset_was_on = on;
+        self.params.pattern.take_reset() | pressed
+    }
+
+    /// Reset to step 1: every row is at its first step at global step `step`. The bars, and so
+    /// the swing, stay where the host has them.
+    fn reset_step(&mut self, step: i64) {
+        self.reset_pending = false;
+        if self.anchor != step {
+            self.before_reset.get_or_insert(self.anchor);
+            self.anchor = step;
+        }
     }
 
     /// One block: incoming events in `input` (sorted by timing), the generated and passed-on
@@ -627,6 +672,7 @@ impl Drumany {
         input: &[NoteEvent<()>],
         out: &mut Out,
     ) {
+        let reset = self.reset_asked();
         if self.switched_off() {
             self.run_bypassed(input, out);
             return;
@@ -664,6 +710,7 @@ impl Drumany {
                 done as u32,
                 len,
                 &input[first..first + count],
+                reset && done == 0,
                 out,
             );
             first += count;
@@ -767,6 +814,7 @@ impl Drumany {
         offset: u32,
         num_samples: u64,
         input: &[NoteEvent<()>],
+        reset: bool,
         out: &mut Out,
     ) {
         self.out_offset = offset;
@@ -786,6 +834,24 @@ impl Drumany {
             pattern.set_silent(false);
             self.midi_was_on = midi_on;
         }
+        // The reset note, pressed (true) or anything else about it. Never one of the eight
+        // control notes (see `Pattern::reset_note`), and never passed on.
+        let reset_note = pattern.reset_note();
+        let reset_event = |event: &NoteEvent<()>| -> Option<bool> {
+            match *event {
+                NoteEvent::NoteOn { note, velocity, .. } if Some(note) == reset_note => {
+                    Some(velocity > 0.0)
+                }
+                NoteEvent::NoteOff { note, .. } | NoteEvent::PolyPressure { note, .. }
+                    if Some(note) == reset_note =>
+                {
+                    Some(false)
+                }
+                _ => None,
+            }
+        };
+        // Not a control note or the reset note: passed on.
+        let passes = |event: &NoteEvent<()>| thru && reset_event(event).is_none();
         // A control note event: (pattern, pressed). Anything else is passed on (or dropped).
         let control = |event: &NoteEvent<()>| -> Option<(usize, bool)> {
             if !midi_on {
@@ -823,7 +889,7 @@ impl Drumany {
                     for event in input {
                         match control(event) {
                             Some(c) => apply_control(&mut self.midi, c, *event),
-                            None if thru => out(*event),
+                            None if passes(event) => out(*event),
                             None => {}
                         }
                     }
@@ -879,6 +945,11 @@ impl Drumany {
             // First the jump: everything stops, the steps are counted afresh.
             self.all_notes_off(out, 0);
             self.last_step = None;
+            // The host's position says what plays from here: a reset before it is over.
+            self.reset_pending = false;
+            if let Some(anchor) = self.before_reset.take() {
+                self.anchor = anchor;
+            }
             if midi_on {
                 // Then the notes at the new position (a clip's note on the loop start, the note
                 // under the playhead after a click): they count right there, whatever the
@@ -888,9 +959,10 @@ impl Drumany {
                     .filter(|e| grid.pos_of(timing(e)) <= grid.start + grid.late)
                 {
                     next_input += 1;
+                    self.reset_pending |= reset_event(event) == Some(true);
                     match control(event) {
                         Some(c) => apply_control(&mut self.midi, c, *event),
-                        None if thru => out(*event),
+                        None if passes(event) => out(*event),
                         None => {}
                     }
                 }
@@ -984,6 +1056,38 @@ impl Drumany {
             }
         };
 
+        // A reset asked for at `pos` waits for the next step. A step up to a sample before `pos`
+        // was meant to be the first (the host and Drumany can round a position to different
+        // samples): it starts over right here.
+        let ask_reset = |this: &mut Self, grid: &Grid, pos: f64, step: i64| {
+            let last = step - 1;
+            let just_played = this.last_step == Some(last)
+                && pos - trigger_pos(last, delay, &this.bars) <= grid.late;
+            if !just_played {
+                this.reset_pending = true;
+            } else if this.anchor != last {
+                this.reset_step(last);
+                this.scheduled = [[None; QUEUE_LEN]; NUM_ROWS];
+                if !(midi_on && this.midi.active().is_none()) {
+                    this.plan_step(
+                        pattern,
+                        &groove,
+                        this.current,
+                        last,
+                        0,
+                        cap as usize,
+                        pos,
+                        trigger_pos(step, delay, &this.bars) - pos,
+                        grid.ms_to_steps,
+                    );
+                }
+                this.playhead.store(0, Ordering::Relaxed);
+            }
+        };
+        if reset {
+            ask_reset(self, &grid, grid.start, step);
+        }
+
         // Walk all events in [block_start, block_end) in time order:
         // - incoming events: control notes plan pattern changes, other notes are passed on,
         // - a pattern change at its own sample (MIDI control, Direct),
@@ -1012,6 +1116,9 @@ impl Drumany {
                 next_input += 1;
                 let offset = timing(event).min(num_samples - 1);
                 self.flush_note_offs(out, offset);
+                if reset_event(event) == Some(true) {
+                    ask_reset(self, &grid, grid.pos_of(timing(event)), step);
+                }
                 match control(event) {
                     Some(c) => {
                         apply_control(&mut self.midi, c, *event);
@@ -1023,7 +1130,7 @@ impl Drumany {
                             &self.bars,
                         );
                     }
-                    None if thru => out(*event),
+                    None if passes(event) => out(*event),
                     None => {}
                 }
                 continue;
@@ -1124,8 +1231,22 @@ impl Drumany {
                     self.midi_restart = false;
                 }
             } else {
-                (self.current, self.anchor) =
-                    select_pattern(pattern, step, fresh, self.current, self.anchor, &self.bars);
+                // (A reset lasts until the pattern changes, so compare with where it started.)
+                let before = (self.current, self.before_reset.unwrap_or(self.anchor));
+                let picked = select_pattern(pattern, step, fresh, before.0, before.1, &self.bars);
+                if picked != before {
+                    (self.current, self.anchor) = picked;
+                    self.before_reset = None;
+                }
+            }
+            // Reset to step 1, also by a note up to a sample after this step (see `ask_reset`).
+            let reset_now = self.reset_pending
+                || input[next_input..]
+                    .iter()
+                    .take_while(|e| grid.pos_of(timing(e)) <= step_pos + grid.late)
+                    .any(|e| reset_event(e) == Some(true));
+            if reset_now {
+                self.reset_step(step);
             }
             let p = self.current;
             // The pattern's Rate (its own, or the parameter's) takes over at a bar start, with
@@ -1165,6 +1286,9 @@ impl Drumany {
         for event in &input[next_input..] {
             let offset = timing(event).min(num_samples - 1);
             self.flush_note_offs(out, offset);
+            if reset_event(event) == Some(true) {
+                ask_reset(self, &grid, grid.pos_of(timing(event)), step);
+            }
             match control(event) {
                 Some(c) => {
                     apply_control(&mut self.midi, c, *event);
@@ -1176,7 +1300,7 @@ impl Drumany {
                         &self.bars,
                     );
                 }
-                None if thru => out(*event),
+                None if passes(event) => out(*event),
                 None => {}
             }
         }
@@ -1608,6 +1732,185 @@ mod engine_tests {
         let from = from + at_step(8.0);
         let out = run(&mut plugin, from, from + at_step(4.0), true, &[]);
         assert!(!played(&out).is_empty());
+    }
+
+    const RESET: u8 = 60;
+
+    fn steps(notes: &[(f64, usize, usize)]) -> Vec<usize> {
+        notes.iter().map(|n| n.2).collect()
+    }
+
+    #[test]
+    fn the_reset_note_starts_every_row_over_at_the_next_step() {
+        let mut plugin = setup();
+        let pattern = &plugin.params.pattern;
+        pattern.set_reset_note(Some(RESET));
+        // Row 1 too, 3 steps long: both start over together.
+        let a = pattern.slot(0);
+        a.set_row_steps(1, u32::MAX);
+        a.set_row_length(1, 3);
+        for step in 0..3 {
+            a.set_step_velocity(1, step, step as u8 + 1);
+        }
+        let events = [
+            (at_step(4.5), note_on(RESET)),
+            (at_step(4.8), note_off(RESET)),
+        ];
+        let out = run(&mut plugin, 0, at_step(24.0), true, &events);
+        // The note itself isn't passed on, though Pass through is on.
+        assert!(out.iter().all(|(_, o)| !matches!(o, Out::Thru(_))));
+        let of_row = |row: usize| -> Vec<(f64, usize, usize)> {
+            played(&out).into_iter().filter(|n| n.1 == row).collect()
+        };
+        let main = of_row(0);
+        // Still a note on every step of the bar, in time.
+        assert!(main.iter().enumerate().all(|(i, n)| n.0 == i as f64));
+        assert_eq!(steps(&main)[..8], [0, 1, 2, 3, 4, 0, 1, 2]);
+        assert_eq!(main[21].2, 0, "16 steps after the reset");
+        assert_eq!(steps(&of_row(1))[3..9], [0, 1, 0, 1, 2, 0]);
+    }
+
+    #[test]
+    fn a_reset_on_a_step_counts_for_it() {
+        // Right on the step, and up to a sample late (the host rounds its position), in the same
+        // block and in the next one.
+        for tempo_step in [4.0, 64.0] {
+            for late in [0, 1] {
+                let mut plugin = setup();
+                plugin.params.pattern.slot(0).set_length(7);
+                plugin.params.pattern.set_reset_note(Some(RESET));
+                let at = at_step(tempo_step) + late;
+                let out = run(&mut plugin, 0, at + 2 * STEP, true, &[(at, note_on(RESET))]);
+                let notes = played(&out);
+                let first = notes
+                    .iter()
+                    .rposition(|n| (n.0 - tempo_step).abs() < 0.01)
+                    .unwrap();
+                assert_eq!(
+                    steps(&notes)[first..first + 2],
+                    [0, 1],
+                    "{tempo_step} {late}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_reset_parameter_resets_when_it_goes_on_and_so_does_the_button() {
+        let mut plugin = setup();
+        plugin.test_reset = true;
+        // On from the start (a saved project): nothing happens when the transport starts.
+        run(&mut plugin, 0, 1000, false, &[]);
+        let notes = played(&run(&mut plugin, 0, at_step(4.0), true, &[]));
+        assert_eq!(steps(&notes), [0, 1, 2, 3]);
+        plugin.test_reset = false;
+        let notes = played(&run(&mut plugin, at_step(4.0), at_step(6.0), true, &[]));
+        assert_eq!(steps(&notes), [4, 5]);
+        // Off → on, exactly at step 6. Staying on does nothing more.
+        plugin.test_reset = true;
+        let notes = played(&run(&mut plugin, at_step(6.0), at_step(9.0), true, &[]));
+        assert_eq!(steps(&notes), [0, 1, 2]);
+        plugin.params.pattern.request_reset();
+        let notes = played(&run(&mut plugin, at_step(9.0), at_step(11.0), true, &[]));
+        assert_eq!(steps(&notes), [0, 1]);
+    }
+
+    #[test]
+    fn the_reset_parameter_a_sample_after_a_step_starts_over_right_there() {
+        // The step was played at the end of one block, the parameter comes with the next.
+        let mut plugin = setup();
+        let at = at_step(6.0) + 1;
+        let notes = played(&run(&mut plugin, 0, at, true, &[]));
+        assert_eq!(notes.last().unwrap().2, 6);
+        plugin.test_reset = true;
+        let out = run(&mut plugin, at, at_step(9.0), true, &[]);
+        assert_eq!(out[0], (at, Out::Off), "the old step's note ends first");
+        assert_eq!(out[1], (at, Out::Played(0, 0)));
+        assert_eq!(steps(&played(&out)), [0, 1, 2]);
+    }
+
+    #[test]
+    fn a_jump_or_a_new_start_ends_a_reset() {
+        for stop in [false, true] {
+            let mut plugin = setup();
+            plugin.params.pattern.set_reset_note(Some(RESET));
+            let events = [(at_step(4.5), note_on(RESET))];
+            run(&mut plugin, 0, at_step(8.0), true, &events);
+            if stop {
+                // Asked for while stopped: nothing to reset.
+                let events = [(at_step(8.0) + 10, note_on(RESET))];
+                let out = run(&mut plugin, at_step(8.0), at_step(9.0), false, &events);
+                assert!(out.iter().all(|(_, o)| *o == Out::Off), "{out:?}");
+                plugin.params.pattern.request_reset();
+                run(&mut plugin, at_step(9.0), at_step(10.0), false, &[]);
+            }
+            let notes = played(&run(&mut plugin, at_step(34.0), at_step(37.0), true, &[]));
+            assert_eq!(steps(&notes), [2, 3, 4], "stopped: {stop}");
+        }
+    }
+
+    #[test]
+    fn a_reset_lasts_until_the_pattern_changes() {
+        // Auto-Advance: A for two bars, then B for one.
+        let mut plugin = setup();
+        let pattern = &plugin.params.pattern;
+        pattern.set_reset_note(Some(RESET));
+        pattern.set_auto_advance(true);
+        for (p, bars) in [(0, 2), (1, 1)] {
+            pattern.slot(p).set_in_chain(true);
+            pattern.slot(p).set_bars(bars);
+        }
+        let events = [(at_step(3.5), note_on(RESET))];
+        let notes = played(&run(&mut plugin, 0, at_step(50.0), true, &events));
+        assert_eq!(notes[4], (4.0, 0, 0));
+        // Still counted from the reset after the bar start at 16 …
+        assert_eq!(notes[17], (17.0, 0, 13));
+        // … and B, then A again, start on their bars.
+        assert_eq!(notes[32], (32.0, 1, 0));
+        assert_eq!(notes[48], (48.0, 0, 0));
+    }
+
+    #[test]
+    fn a_reset_with_midi_control_keeps_the_pattern_and_a_switch_still_waits_for_its_bar() {
+        let mut plugin = setup();
+        let pattern = &plugin.params.pattern;
+        pattern.set_midi_control(true);
+        pattern.set_midi_latch(true);
+        pattern.set_reset_note(Some(8));
+        let events = [
+            (at_step(3.5), note_on(8)),
+            (at_step(5.5), note_on(1)),
+            (at_step(20.5), note_on(8)),
+        ];
+        let notes = played(&run(&mut plugin, 0, at_step(24.0), true, &events));
+        assert_eq!(notes[4], (4.0, 0, 0));
+        assert_eq!(notes[16], (16.0, 1, 0));
+        assert_eq!(notes[21], (21.0, 1, 0));
+        // Gate with no note held: a reset plays nothing.
+        let mut plugin = setup();
+        plugin.params.pattern.set_midi_control(true);
+        plugin.params.pattern.set_reset_note(Some(8));
+        let events = [(at_step(0.0), note_on(8)), (at_step(20.5), note_on(8))];
+        let notes = played(&run(&mut plugin, 0, at_step(40.0), true, &events));
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    #[test]
+    fn the_swing_stays_with_the_bar_after_a_reset() {
+        let mut plugin = setup();
+        plugin.params.pattern.set_reset_note(Some(RESET));
+        set_swing(&mut plugin, 75.0);
+        let events = [(at_step(2.6), note_on(RESET))];
+        let notes = played(&run(&mut plugin, 0, at_step(6.0), true, &events));
+        // Step 3 of the bar is swung, and is now the pattern's first.
+        let expected = [
+            (0.0, 0, 0),
+            (1.5, 0, 1),
+            (2.0, 0, 2),
+            (3.5, 0, 0),
+            (4.0, 0, 1),
+        ];
+        assert_notes(&notes[..5], &expected, "swing");
     }
 
     #[test]

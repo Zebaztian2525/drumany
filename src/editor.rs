@@ -384,17 +384,21 @@ pub(crate) fn draw_editor(
     )
     .map(Which::Pattern);
     let handle_left = power_button(ui, pattern_panel, s, params, setter);
-    if crate::drag_out::supported()
-        && drag_all_handle(
+    let mut reset_left = handle_left;
+    if crate::drag_out::supported() {
+        let (dragged, right) = drag_all_handle(
             ui,
             pattern_panel,
             handle_left,
             s,
             &mut editor_ui.patterns.drag_started,
-        )
-    {
-        drag = Some(Which::All);
+        );
+        if dragged {
+            drag = Some(Which::All);
+        }
+        reset_left = right + BUTTON_GAP * s;
     }
+    reset_button(ui, pattern_panel, reset_left, s, &params.pattern);
     // A pattern dragged out: its MIDI file, onto Bitwig. While Drumany plays, the clip doubles
     // its notes: say how to hear only the clip.
     if let Some(which) = drag {
@@ -559,8 +563,6 @@ fn language_buttons(ui: &egui::Ui, panel: Rect, s: f32) {
     }
 }
 
-/// The handle at the left of the PATTERN title strip: a grip and "A–H", dragged onto Bitwig for
-/// every pattern as one MIDI clip (Linux, Windows). Returns whether a press on it has just become a drag.
 /// Drumany's on/off button, at the far left of the PATTERN title strip: a power symbol, lit in
 /// the accent colour while Drumany plays, dimmed while it is off. It is the Bypass parameter, so
 /// Bitwig's own on/off button for the device shows and sets the same (and it can be automated).
@@ -622,7 +624,31 @@ fn paint_power_symbol(painter: &egui::Painter, center: Pos2, s: f32, color: Colo
     );
 }
 
-fn drag_all_handle(ui: &egui::Ui, panel: Rect, left: f32, s: f32, started: &mut bool) -> bool {
+/// "Reset" in the PATTERN title strip: the playing pattern starts over from step 1 at the next
+/// step.
+fn reset_button(ui: &egui::Ui, panel: Rect, left: f32, s: f32, pattern: &crate::pattern::Pattern) {
+    let height = LANGUAGE_BUTTON_HEIGHT * s;
+    let width = crate::widgets::text_width(ui, s, t().reset) + 2.0 * DRAG_HANDLE_PADDING * s;
+    let rect = Rect::from_min_size(
+        Pos2::new(left, panel.top() + (PANEL_HEADER * s - height) / 2.0),
+        Vec2::new(width, height),
+    );
+    if crate::widgets::text_button(ui, s, "reset", rect, t().reset, false, true) {
+        pattern.request_reset();
+    }
+    crate::help::tip_at(ui, rect, "reset", t().reset_tip);
+}
+
+/// The handle at the left of the PATTERN title strip: a grip and "A–H", dragged onto Bitwig for
+/// every pattern as one MIDI clip (Linux, Windows). Returns whether a press on it has just become a
+/// drag, and its right edge.
+fn drag_all_handle(
+    ui: &egui::Ui,
+    panel: Rect,
+    left: f32,
+    s: f32,
+    started: &mut bool,
+) -> (bool, f32) {
     let height = LANGUAGE_BUTTON_HEIGHT * s;
     let text = t().drag_all;
     let grip = DRAG_GRIP_COLUMNS as f32 * DRAG_GRIP_SPACING * s;
@@ -674,7 +700,10 @@ fn drag_all_handle(ui: &egui::Ui, panel: Rect, left: f32, s: f32, started: &mut 
         drawn,
         true,
     );
-    crate::drag_out::starts(ui, &response, started)
+    (
+        crate::drag_out::starts(ui, &response, started),
+        rect.right(),
+    )
 }
 
 /// "Draw 1 2 3 4" in the GRID title strip, ending at `right`: the drawing stride for drags,
@@ -3946,6 +3975,37 @@ mod tests {
         assert_eq!(params.pattern.midi_base_note(), 36);
         // A typed value is one step in the history too.
         assert_eq!(ui.history.undo_label(), Some("Rate A"));
+    }
+
+    #[test]
+    fn the_reset_button_and_the_reset_note_box() {
+        i18n::set_lang(Lang::En);
+        let (ctx, params, mut ui) = empty_editor();
+        let pattern = &params.pattern;
+        let none = egui::Modifiers::NONE;
+        assert!(!pattern.take_reset());
+        click(&ctx, &params, &mut ui, Id::new("reset"), none, none);
+        assert!(pattern.take_reset());
+        assert!(!pattern.take_reset());
+
+        // Off, then + gives the first note after the control notes; − steps over them.
+        let plus = Id::new(("midi-reset-note", "+"));
+        let minus = Id::new(("midi-reset-note", "-"));
+        assert_eq!(pattern.reset_note(), None);
+        click(&ctx, &params, &mut ui, plus, none, none);
+        assert_eq!(pattern.reset_note(), Some(8));
+        click(&ctx, &params, &mut ui, plus, none, none);
+        assert_eq!(pattern.reset_note(), Some(9));
+        click(&ctx, &params, &mut ui, minus, none, none);
+        click(&ctx, &params, &mut ui, minus, none, none);
+        assert_eq!(pattern.reset_note(), None);
+        pattern.set_midi_base_note(36);
+        click(&ctx, &params, &mut ui, plus, none, none);
+        assert_eq!(pattern.reset_note(), Some(44));
+        click(&ctx, &params, &mut ui, minus, none, none);
+        assert_eq!(pattern.reset_note(), Some(35));
+        click(&ctx, &params, &mut ui, plus, none, none);
+        assert_eq!(pattern.reset_note(), Some(44));
     }
 
     #[test]

@@ -158,6 +158,8 @@ From left to right:
   plays alone (see [Dragging to Bitwig](#dragging-to-bitwig-linux-and-windows)).
 - **A–H** with a grip (Linux and Windows, above the pattern buttons): drag it onto Bitwig for all eight
   patterns as one MIDI clip (see [Dragging to Bitwig](#dragging-to-bitwig-linux-and-windows)).
+- **Reset** (above the pattern buttons): start the playing pattern over from step 1 at the next
+  step (see [Reset to step 1](#reset-to-step-1)).
 - **A–H**: the eight patterns. The note under each button is the note that selects it with MIDI
   control. A pattern with its own Rate shows it in the corner, in short (here "32" on B, for
   1/32; "16T" would be 1/16T; hover over the button to see "Rate 1/32"). The pattern you see has a frame. The one that plays has a small amber bar at the bottom. A pattern waiting to start blinks softly, and empty patterns are dimmed.
@@ -166,11 +168,12 @@ From left to right:
 - **Playing A**: shown when MIDI control is on, so you can tell what plays even when you look at another pattern. "Playing –" means nothing plays (Gate with no note held).
 - **Length**: how many steps the shown pattern has, 1–32.
 
-  Every number box with − / + (Length, Rate, Bars, and Start note in the MIDI panel) works
+  Every number box with − / + (Length, Rate, Bars, and Start note and Reset note in the MIDI panel) works
   the same way: click − or +, scroll the mouse wheel over the value, or drag up/down on it
   (hold **Shift** to go slower). Double-click the value to type one: Enter keeps it, Esc cancels,
   and a value out of range is brought into it. Rate takes "Follow" or a note value such as
-  1/8, 1/16T or just 16T; Start note takes a note name such as C1 or D#-2, or a note number.
+  1/8, 1/16T or just 16T; Start note takes a note name such as C1 or D#-2, or a note number,
+  and Reset note that or "Off".
 - **Rate**: the shown pattern's step length: **Follow** (use the Rate knob in GROOVE) or its own
   note value, 1/1 to 1/32T.
 - **Bars** and **In chain**: how long the pattern plays in the chain, and whether it is in the
@@ -511,6 +514,26 @@ Why? Play patterns live from a keyboard or pad controller, or write the song str
   step, or right away. The new pattern starts from its first step.
 - **Start note**: the note for pattern A. The others follow it.
 - **Pass through**: other incoming notes go on to the Drum Machine, so you can play along on the pads. Turn it off to let only Drumany's own notes through. The control notes themselves are never passed on.
+- **Reset note**: a note that starts the pattern over (see below). It works without MIDI control
+  too.
+
+### Reset to step 1
+
+A reset starts the playing pattern over from step 1. Every row starts over together, so rows of
+[different lengths](#polymeter-rows-of-their-own-length) meet again. There are three ways:
+
+- the **Reset** button in the PATTERN panel;
+- the **Reset note** in the MIDI panel, **Off** until you choose one. **+** from Off gives the
+  first note after the notes for A–H (G#-2 to begin with). The notes for A–H are never the reset
+  note: the box steps over them, and if you move Start note onto the reset note, it makes way.
+  The reset note is never passed on to the Drum Machine;
+- the parameter **Reset to step 1**, for automation or a controller. It resets each time it goes
+  from off to on, so it has to go off again before the next reset.
+
+The reset waits for the next step, so the beat stays in time, and the swing stays with the bar; a
+note right on a step counts for that step. It lasts until another pattern starts. When Bitwig
+starts, loops or jumps, the song position says what plays again, as always. While Drumany is
+stopped there is nothing to reset.
 
 ---
 
@@ -867,8 +890,9 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
 | A–H | Click | Show the pattern (and queue it, without Auto-Advance or MIDI control) |
 | A–H (Linux, Windows) | Drag onto Bitwig | A MIDI clip of the pattern |
 | Grip A–H, PATTERN panel (Linux, Windows) | Drag onto Bitwig | One MIDI clip of A–H, 2 bars each |
-| Length / Rate / Bars / Start note | − / +, scroll, or drag up/down on the value (Shift: slower) | Change the value |
-| Length / Rate / Bars / Start note | Double-click the value | Type a value (Enter keeps it, Esc cancels) |
+| Reset, PATTERN panel | Click | The playing pattern starts over from step 1 at the next step |
+| Length / Rate / Bars / Start note / Reset note | − / +, scroll, or drag up/down on the value (Shift: slower) | Change the value |
+| Length / Rate / Bars / Start note / Reset note | Double-click the value | Type a value (Enter keeps it, Esc cancels) |
 | Knob | Drag (Shift: fine) / scroll | Change the value |
 | Knob | Double-click | Reset to default |
 | Window | Drag a `.mid` file onto it | Open it in the import panel, chosen and previewed |

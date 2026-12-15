@@ -18,7 +18,7 @@ use crate::editor::{corner_radius, BUTTON_FONT_SIZE};
 use crate::help;
 use crate::history::History;
 use crate::i18n::t;
-use crate::midi_control::{Quantize, MAX_BASE_NOTE};
+use crate::midi_control::{clear_of_control, control_index, Quantize, MAX_BASE_NOTE};
 use crate::pattern::{
     note_name, parse_note, Pattern, MAX_BARS, NUM_PATTERNS, NUM_STEPS, PATTERN_NAMES,
 };
@@ -465,8 +465,34 @@ fn rate_text(rate: Option<i32>) -> String {
     )
 }
 
+/// A reset note typed in, as the stepper counts it (0 = Off, then the notes): "Off" (in either
+/// language), or a note as [`parse_note`] reads it.
+fn parse_reset_note(text: &str) -> Option<i64> {
+    let off = crate::i18n::Lang::ALL
+        .iter()
+        .any(|lang| lang.text().reset_note_off.eq_ignore_ascii_case(text));
+    if off {
+        return Some(0);
+    }
+    parse_note(text).map(|note| note.clamp(0, 127) + 1)
+}
+
+/// The reset note after its stepper went from `old` to `new` (0 = Off, then the notes), stepping
+/// over the eight control notes from `base`. Turned on with a step up, it is the first note after
+/// them.
+fn stepped_reset_note(old: usize, new: usize, base: u8) -> Option<u8> {
+    if old == 0 && new == 1 {
+        return Some(clear_of_control(base, base));
+    }
+    let note = new.checked_sub(1)? as u8;
+    if new < old && control_index(note, base).is_some() {
+        return base.checked_sub(1);
+    }
+    Some(clear_of_control(note, base))
+}
+
 /// MIDI control settings, right-aligned in `rect`: MIDI control, Gate/Latch, Bar/Step/Immediate,
-/// Start note and Pass through. Returns the left edge of what it drew.
+/// Start note, Reset note and Pass through. Returns the left edge of what it drew.
 pub fn draw_midi_settings(ui: &egui::Ui, rect: Rect, s: f32, pattern: &Pattern) -> f32 {
     let h = rect.height();
     let width = |text: &str| text_width(ui, s, text) + 2.0 * BUTTON_PADDING * s;
@@ -479,8 +505,9 @@ pub fn draw_midi_settings(ui: &egui::Ui, rect: Rect, s: f32, pattern: &Pattern) 
         + group(&modes)
         + group(&quantize_labels)
         + stepper_width(ui, s, t().base_note, h)
+        + stepper_width(ui, s, t().reset_note, h)
         + width(t().pass_through)
-        + 4.0 * GROUP_GAP * s;
+        + 5.0 * GROUP_GAP * s;
     let left = rect.right() - total;
     let mut x = left;
 
@@ -547,6 +574,29 @@ pub fn draw_midi_settings(ui: &egui::Ui, rect: Rect, s: f32, pattern: &Pattern) 
     tip_stepper(ui, rect, x, next, "midi-base-note", t().base_note_tip);
     if let Some(note) = new {
         pattern.set_midi_base_note(note as u8);
+    }
+    x = next + GROUP_GAP * s;
+
+    // 0 is Off, then the notes 0–127.
+    let reset_note = pattern.reset_note();
+    let value = reset_note.map_or(0, |note| note as usize + 1);
+    let (new, next) = stepper(
+        ui,
+        s,
+        "midi-reset-note",
+        x,
+        rect.top(),
+        h,
+        t().reset_note,
+        value,
+        0,
+        128,
+        &reset_note.map_or_else(|| t().reset_note_off.to_owned(), note_name),
+        &parse_reset_note,
+    );
+    tip_stepper(ui, rect, x, next, "midi-reset-note", t().reset_note_tip);
+    if let Some(new) = new {
+        pattern.set_reset_note(stepped_reset_note(value, new, pattern.midi_base_note()));
     }
     x = next + GROUP_GAP * s;
 

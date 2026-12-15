@@ -72,6 +72,20 @@ pub fn control_index(note: u8, base_note: u8) -> Option<usize> {
     (index < NUM_PATTERNS).then_some(index)
 }
 
+/// `note` as the reset note, kept clear of the eight control notes from `base_note`: one of
+/// those becomes the first note after them, or before them when there is none after.
+pub fn clear_of_control(note: u8, base_note: u8) -> u8 {
+    if control_index(note, base_note).is_none() {
+        return note;
+    }
+    let after = base_note + NUM_PATTERNS as u8;
+    if after <= 127 {
+        after
+    } else {
+        base_note - 1
+    }
+}
+
 /// Where a change made at `pos` takes effect: the first boundary at or after `pos`. So a note on
 /// a boundary, or just before it (a 1/32 note early, say), counts for that boundary. `late` is
 /// how far after a boundary a note still counts as on it (a sample's worth: the host's position
@@ -205,6 +219,17 @@ mod tests {
     };
     /// A 1/32 note, in steps: notes this early must still count for the boundary.
     pub const EARLY_TOLERANCE: f64 = 0.5;
+
+    #[test]
+    fn the_reset_note_keeps_clear_of_the_control_notes() {
+        assert_eq!(clear_of_control(0, 0), 8);
+        assert_eq!(clear_of_control(7, 0), 8);
+        assert_eq!(clear_of_control(8, 0), 8);
+        assert_eq!(clear_of_control(35, 36), 35);
+        assert_eq!(clear_of_control(40, 36), 44);
+        // No room after the highest start note: the note before it.
+        assert_eq!(clear_of_control(125, MAX_BASE_NOTE), MAX_BASE_NOTE - 1);
+    }
 
     #[test]
     fn control_notes_are_eight_from_the_start_note() {

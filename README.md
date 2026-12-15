@@ -26,6 +26,7 @@ Bitwig's transport.
 - Auto-Advance: chain patterns into a song structure, counted from the song start
 - MIDI control: switch patterns from a keyboard or a clip (Gate or Latch, on the bar, the step
   or at once)
+- Reset to step 1, from a button, a MIDI note or a parameter you can automate
 - Groove: Swing, Humanize, Drift and Chaos, with a Seed so the same settings always play the
   same way
 - MIDI import with a file browser (or drag a .mid file onto the window), favorites, General MIDI or Bitwig note layouts, and

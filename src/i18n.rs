@@ -134,6 +134,9 @@ pub struct Text {
     pub quantize_step: &'static str,
     pub quantize_immediate: &'static str,
     pub base_note: &'static str,
+    pub reset: &'static str,
+    pub reset_note: &'static str,
+    pub reset_note_off: &'static str,
     pub pass_through: &'static str,
 
     // Grid.
@@ -232,6 +235,8 @@ pub struct Text {
     pub latch_tip: &'static str,
     pub quantize_tip: &'static str,
     pub base_note_tip: &'static str,
+    pub reset_tip: &'static str,
+    pub reset_note_tip: &'static str,
     pub pass_through_tip: &'static str,
     pub import_tip: &'static str,
     pub export_tip: &'static str,
@@ -414,6 +419,9 @@ pub static EN: Text = Text {
     quantize_step: "Step",
     quantize_immediate: "Immediate",
     base_note: "Start note",
+    reset: "Reset",
+    reset_note: "Reset note",
+    reset_note_off: "Off",
     pass_through: "Pass through",
 
     accent_lane: "Accent",
@@ -574,6 +582,11 @@ note no pad uses; give it a note or a name that is in the kit.",
     latch_tip: "Latch: a note switches to its pattern, which plays until the next note.",
     quantize_tip: "When a switch takes effect: at the next bar, the next step, or at once.",
     base_note_tip: "The note for pattern A; the others follow it.",
+    reset_tip: "Reset to step 1: every row starts over at the next step, in time. Only while \
+                Drumany plays. Also as the parameter Reset to step 1 and the Reset note in MIDI.",
+    reset_note_tip: "A MIDI note that does the same as Reset: every row starts over at the next \
+                     step. It works without MIDI control too, and isn't passed on. It can't be \
+                     one of the notes for A–H.",
     pass_through_tip: "Let other incoming notes through to the Drum Machine.",
     import_tip: "Open the MIDI file browser.",
     export_tip: "Save the shown pattern, or A–H, as a MIDI file.",
@@ -762,6 +775,9 @@ pub static SV: Text = Text {
     quantize_step: "Steg",
     quantize_immediate: "Direkt",
     base_note: "Startnot",
+    reset: "Reset",
+    reset_note: "Resetnot",
+    reset_note_off: "Av",
     pass_through: "Släpp igenom",
 
     accent_lane: "Accent",
@@ -898,7 +914,7 @@ kitet.",
     power_tip: "Drumany av/på (samma som Bitwigs av/på-knapp för enheten). Av: Drumany spelar \
                 inget eget och släpper igenom alla inkommande noter, så att ett klipp på spåret \
                 spelar ensamt.",
-    drag_out_still_plays: "Drumany spelar fortfarande – stäng av den för att bara höra klippet.",
+    drag_out_still_plays: "Drumany spelar än – stäng av den för att bara höra klippet.",
     preview_tip: "Lyssna på raden: spelar dess not en gång, med Velocity Normal, även när \
                   transporten står still eller raden är tystad (M).",
     get_pad_names_tip: "Ge varje rad namnet på paden på dess not, i Drum Machine på det \
@@ -920,6 +936,12 @@ kitet.",
     latch_tip: "Latch: en not byter till sitt mönster, som spelar tills nästa not kommer.",
     quantize_tip: "När ett byte sker: vid nästa takt, nästa steg eller direkt.",
     base_note_tip: "Noten för mönster A; de andra följer efter.",
+    reset_tip: "Börja om från steg 1: alla rader börjar om vid nästa steg, i takt. Bara medan \
+                Drumany spelar. Finns också som parametern Reset to step 1 och som Resetnot \
+                under MIDI.",
+    reset_note_tip: "En MIDI-not som gör samma sak som Reset: alla rader börjar om vid nästa \
+                     steg. Den fungerar även utan MIDI control och släpps inte igenom. Den kan \
+                     inte vara någon av noterna för A–H.",
     pass_through_tip: "Släpp igenom andra inkommande noter till Drum Machine.",
     import_tip: "Öppna MIDI-filbläddraren.",
     export_tip: "Spara det visade mönstret, eller A–H, som MIDI-fil.",
