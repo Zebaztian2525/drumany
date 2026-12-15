@@ -2,6 +2,12 @@
 
 All notable changes to Drumany are listed here.
 
+## Unreleased
+
+- Note mode: a new key right where the pattern comes round to step 1 no longer plays step 1 twice.
+  A bar is seldom a whole number of samples, so the key could come a sample after the step, and
+  both played. The same goes for any other step: only step 1, by the new key, plays.
+
 ## 0.12.0 – 2026-12-15
 
 - Play mode, in the PATTERN title strip, saved per instance: what makes Drumany play. (#16)
