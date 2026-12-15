@@ -236,6 +236,10 @@ pub struct Text {
     pub quantize_tip: &'static str,
     pub base_note_tip: &'static str,
     pub reset_tip: &'static str,
+    pub play_transport_tip: &'static str,
+    pub play_free_tip: &'static str,
+    pub run_tip: &'static str,
+    pub run_host_tip: &'static str,
     pub reset_note_tip: &'static str,
     pub pass_through_tip: &'static str,
     pub import_tip: &'static str,
@@ -582,6 +586,12 @@ note no pad uses; give it a note or a name that is in the kit.",
     latch_tip: "Latch: a note switches to its pattern, which plays until the next note.",
     quantize_tip: "When a switch takes effect: at the next bar, the next step, or at once.",
     base_note_tip: "The note for pattern A; the others follow it.",
+    play_transport_tip: "Play with Bitwig's transport, as always.",
+    play_free_tip: "Play with Bitwig's transport, or on its own with Run while Bitwig is stopped.",
+    run_tip: "Start Drumany on its own from step 1, in Bitwig's tempo, and stop it again. When \
+              Bitwig starts, Drumany follows it, and stops when Bitwig stops. Also as the \
+              parameter Run.",
+    run_host_tip: "Bitwig is playing, and Drumany follows it. Run is for when Bitwig is stopped.",
     reset_tip: "Reset to step 1: every row starts over at the next step, in time. Only while \
                 Drumany plays. Also as the parameter Reset to step 1 and the Reset note in MIDI.",
     reset_note_tip: "A MIDI note that does the same as Reset: every row starts over at the next \
@@ -936,6 +946,12 @@ kitet.",
     latch_tip: "Latch: en not byter till sitt mönster, som spelar tills nästa not kommer.",
     quantize_tip: "När ett byte sker: vid nästa takt, nästa steg eller direkt.",
     base_note_tip: "Noten för mönster A; de andra följer efter.",
+    play_transport_tip: "Spela med Bitwigs transport, som alltid.",
+    play_free_tip: "Spela med Bitwigs transport, eller på egen hand med Run när Bitwig står still.",
+    run_tip: "Starta Drumany på egen hand från steg 1, i Bitwigs tempo, och stoppa den igen. När \
+              Bitwig startar följer Drumany med, och stoppar när Bitwig stoppar. Finns också \
+              som parametern Run.",
+    run_host_tip: "Bitwig spelar, och Drumany följer med. Run är till för när Bitwig står still.",
     reset_tip: "Börja om från steg 1: alla rader börjar om vid nästa steg, i takt. Bara medan \
                 Drumany spelar. Finns också som parametern Reset to step 1 och som Resetnot \
                 under MIDI.",

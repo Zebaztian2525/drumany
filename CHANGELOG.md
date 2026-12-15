@@ -9,7 +9,11 @@ All notable changes to Drumany are listed here.
   default; never one of the notes for A–H, and never passed on) or the new parameter
   **Reset to step 1**, which resets each time it goes from off to on. It lasts until the pattern
   changes or Bitwig starts, loops or jumps. (Part of #16)
-- Saved states are version 17; older ones load with no reset note.
+- Play mode: **Transport** (the default, as always) or **Free**, in the PATTERN title strip, saved
+  per instance. In Free, **Run** starts Drumany on its own from step 1 while Bitwig is stopped, in
+  Bitwig's tempo, and **Stop** stops it. When Bitwig starts, Drumany follows it, and stops when it
+  stops. Run is also a parameter. A project never opens running. (Part of #16)
+- Saved states are version 17; older ones load with no reset note, in Transport.
 
 ## 0.11.0 – 2026-12-14
 

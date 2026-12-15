@@ -297,6 +297,8 @@ def main():
             problems += midi_problems(new_pattern)
         if old_version < 17 and new_pattern["reset_note"] is not None:
             problems.append(f"reset_note: {new_pattern['reset_note']}")
+        if old_version < 17 and new_pattern["play_mode"] != "transport":
+            problems.append(f"play_mode: {new_pattern['play_mode']}")
         if old_version < 7:
             problems += row_length_problems(new_pattern)
         if old_version < 11:

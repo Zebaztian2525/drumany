@@ -8,6 +8,7 @@
 //! used by the GUI and live behind a lock the audio thread never touches.
 
 use crate::midi_control::{clear_of_control, Quantize, MAX_BASE_NOTE};
+use crate::play_mode::{PlayMode, Running};
 use crate::state::{PatternState, SlotState};
 use crate::synth::Scale;
 use crate::theme::Family;
@@ -485,6 +486,11 @@ pub struct Pattern {
     reset_note: AtomicU8,
     /// GUI → audio thread: the Reset button was clicked.
     reset: AtomicBool,
+    play_mode: AtomicU8,
+    /// GUI → audio thread: the Run button was clicked to start.
+    run: AtomicBool,
+    /// Audio thread → GUI: a [`Running`].
+    running: AtomicU8,
     /// Set by the audio thread: MIDI control in Gate mode with no note held, nothing plays.
     /// Not saved.
     silent: AtomicBool,
@@ -599,6 +605,9 @@ impl Default for Pattern {
             midi_thru: AtomicBool::new(true),
             reset_note: AtomicU8::new(NO_NOTE),
             reset: AtomicBool::new(false),
+            play_mode: AtomicU8::new(PlayMode::default().to_u8()),
+            run: AtomicBool::new(false),
+            running: AtomicU8::new(Running::default().to_u8()),
             silent: AtomicBool::new(false),
             previews: AtomicU16::new(0),
             synth: AtomicBool::new(false),
@@ -982,6 +991,34 @@ impl Pattern {
         self.midi_thru.store(on, Ordering::Relaxed);
     }
 
+    pub fn play_mode(&self) -> PlayMode {
+        PlayMode::from_u8(self.play_mode.load(Ordering::Relaxed))
+    }
+
+    pub fn set_play_mode(&self, mode: PlayMode) {
+        self.play_mode.store(mode.to_u8(), Ordering::Relaxed);
+    }
+
+    /// GUI: start running (the Run button, in Free). The Run parameter is set too, but it may
+    /// be on already: the host's stop can't turn it off.
+    pub fn request_run(&self) {
+        self.run.store(true, Ordering::Relaxed);
+    }
+
+    /// Audio thread: was Run clicked since the last call?
+    pub fn take_run(&self) -> bool {
+        self.run.swap(false, Ordering::Relaxed)
+    }
+
+    /// GUI: what Drumany plays by now.
+    pub fn running(&self) -> Running {
+        Running::from_u8(self.running.load(Ordering::Relaxed))
+    }
+
+    pub fn set_running(&self, running: Running) {
+        self.running.store(running.to_u8(), Ordering::Relaxed);
+    }
+
     /// MIDI control is silencing the pattern (Gate, no note held).
     pub fn is_silent(&self) -> bool {
         self.silent.load(Ordering::Relaxed)
@@ -1048,6 +1085,7 @@ impl Pattern {
             midi_base_note: self.midi_base_note(),
             midi_thru: self.midi_thru(),
             reset_note: self.reset_note(),
+            play_mode: self.play_mode(),
             synth: self.synth_state(),
         }
     }
@@ -1074,6 +1112,7 @@ impl<'a> PersistentField<'a, PatternState> for Pattern {
         self.set_midi_base_note(new_value.midi_base_note);
         self.set_midi_thru(new_value.midi_thru);
         self.set_reset_note(new_value.reset_note);
+        self.set_play_mode(new_value.play_mode);
     }
 
     fn map<F, R>(&self, f: F) -> R

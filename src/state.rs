@@ -9,6 +9,7 @@ use crate::pattern::{
     clamp_name, default_names, DEFAULT_BARS, DEFAULT_NOTES, DEFAULT_PATTERN_LENGTH, DEFAULT_STEPS,
     MAX_BARS, NUM_PATTERNS, NUM_ROWS, NUM_STEPS,
 };
+use crate::play_mode::PlayMode;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
@@ -51,8 +52,8 @@ use serde_json::{Map, Value};
 /// - 16: synth mode: `mode` ("drums" or "synth"), `synth_root` (a note 0–127), `synth_scale`
 ///   (see [`crate::synth::Scale::key`]) and `drum_notes` (the rows' notes kept for drum mode while
 ///   synth mode has its own). Older states are in drum mode with the defaults.
-/// - 17: `reset_note`: the note that resets to step 1 (0–127), or null for none. Older states
-///   get none.
+/// - 17: `reset_note`: the note that resets to step 1 (0–127), or null for none, and
+///   `play_mode`: "transport" or "free". Older states get none, and "transport".
 ///
 /// Bump this when fields are added or their meaning changes, and add the conversion to
 /// [`migrate`].
@@ -218,6 +219,7 @@ pub struct PatternState {
     pub midi_thru: bool,
     /// The note that resets to step 1.
     pub reset_note: Option<u8>,
+    pub play_mode: PlayMode,
     /// Drum or synth mode, synth mode's root and scale, and the drum notes kept meanwhile.
     #[serde(flatten, serialize_with = "synth_fields")]
     pub synth: crate::pattern::SynthState,
@@ -243,6 +245,12 @@ impl Serialize for Quantize {
     }
 }
 
+impl Serialize for PlayMode {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.key())
+    }
+}
+
 impl Default for PatternState {
     fn default() -> Self {
         Self {
@@ -263,6 +271,7 @@ impl Default for PatternState {
             midi_base_note: 0,
             midi_thru: true,
             reset_note: None,
+            play_mode: PlayMode::Transport,
             synth: crate::pattern::SynthState::default(),
         }
     }
@@ -344,6 +353,9 @@ impl PatternState {
         read(&map, "midi_thru", &mut state.midi_thru, Value::as_bool);
         read(&map, "reset_note", &mut state.reset_note, |v| {
             v.as_u64().filter(|&n| n <= 127).map(|n| Some(n as u8))
+        });
+        read(&map, "play_mode", &mut state.play_mode, |v| {
+            v.as_str().and_then(PlayMode::from_key)
         });
         read(&map, "mode", &mut state.synth.on, |v| match v.as_str() {
             Some("synth") => Some(true),
@@ -569,8 +581,9 @@ fn migrate(mut map: Map<String, Value>, version: u32) -> Map<String, Value> {
         }
     }
     if version < 17 {
-        // Version 16 → 17: no reset note, whatever the data says.
+        // Version 16 → 17: no reset note and no play mode, whatever the data says.
         map.remove("reset_note");
+        map.remove("play_mode");
     }
     if version < 15 {
         // Version 14 → 15: no gates. Every step plays the default note length, whatever the
@@ -1386,6 +1399,7 @@ mod tests {
     fn the_reset_note_is_saved_and_older_states_have_none() {
         let (_, state) = load_like_plugin(include_str!("../tests/fixtures/state-version16.json"));
         assert_eq!(state.reset_note, None);
+        assert_eq!(state.play_mode, PlayMode::Transport);
         assert!(state.midi_control && state.midi_latch);
         assert_eq!(state.midi_base_note, 36);
         let load = |json: &str| serde_json::from_str::<PatternState>(json).unwrap();
@@ -1397,10 +1411,21 @@ mod tests {
         let pattern = Pattern::default();
         pattern.set_midi_base_note(36);
         pattern.set_reset_note(Some(60));
+        pattern.set_play_mode(PlayMode::Free);
         let json = pattern.map(|state| serde_json::to_string(state).unwrap());
         let copy = Pattern::default();
         copy.set(load(&json));
         assert_eq!(copy.reset_note(), Some(60));
+        assert_eq!(copy.play_mode(), PlayMode::Free);
+        let mode = |json: &str| load(json).play_mode;
+        assert_eq!(
+            mode(r#"{"version":16,"play_mode":"free"}"#),
+            PlayMode::Transport
+        );
+        assert_eq!(
+            mode(r#"{"version":17,"play_mode":"later"}"#),
+            PlayMode::Transport
+        );
         // The control notes move onto it: it makes way.
         copy.set_midi_base_note(56);
         assert_eq!(copy.reset_note(), Some(64));

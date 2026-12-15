@@ -25,6 +25,7 @@ mod midi_import;
 mod pad_names;
 mod pattern;
 mod pattern_bar;
+mod play_mode;
 #[cfg(test)]
 mod preview;
 mod random;
@@ -36,6 +37,7 @@ mod widgets;
 use groove::{Groove, StepPlan};
 use midi_control::{control_index, MidiControl, Quantize, Switch};
 use pattern::{Pattern, NUM_ROWS, NUM_STEPS, STEPS_PER_BAR};
+use play_mode::{PlayMode, Running};
 use rate::Bars;
 
 /// The playhead while the transport is stopped.
@@ -64,6 +66,8 @@ const LOOP_RESTART_SLACK: f64 = 1.0;
 
 /// How long a row's ▶ button holds its note, in seconds.
 pub(crate) const PREVIEW_SECONDS: f32 = 0.2;
+/// The tempo of Drumany's own clock if the host has never told one.
+const FALLBACK_TEMPO: f64 = 120.0;
 
 /// A note that is sounding on one row.
 #[derive(Clone, Copy)]
@@ -141,6 +145,15 @@ struct Drumany {
     /// Tests: the Reset parameter, which only a host can set.
     #[cfg(test)]
     test_reset: bool,
+    /// Free: where Drumany's own clock is, in beats, while it runs (the host's transport doesn't).
+    free_beat: Option<f64>,
+    /// The Run parameter in the previous block: off → on starts, on → off stops.
+    run_was_on: bool,
+    /// The last tempo the host told, for a host that tells none while stopped.
+    last_tempo: f64,
+    /// Tests: the Run parameter.
+    #[cfg(test)]
+    test_run: bool,
     /// Tests: switched off, standing in for the Bypass parameter (which only a host can set).
     #[cfg(test)]
     test_bypass: bool,
@@ -209,6 +222,10 @@ pub struct DrumanyParams {
     /// reset note do the same.
     #[id = "reset"]
     pub reset: BoolParam,
+    /// Free: going from off to on starts Drumany on its own clock, off stops it (see
+    /// [`Drumany::own_transport`]). Loaded as off, so a project never starts playing by itself.
+    #[id = "run"]
+    pub run: BoolParam,
 
     /// Editor window size, saved with the host project.
     #[persist = "editor-state"]
@@ -305,6 +322,7 @@ impl Default for DrumanyParams {
             gate: gate_param(pattern::DEFAULT_GATE as f32),
             bypass: BoolParam::new("Bypass", false).make_bypass(),
             reset: BoolParam::new("Reset to step 1", false),
+            run: BoolParam::new("Run", false),
             editor_state: EguiState::from_size(editor::WIDTH, editor::HEIGHT),
         }
     }
@@ -336,6 +354,11 @@ impl Default for Drumany {
             reset_was_on: false,
             #[cfg(test)]
             test_reset: false,
+            free_beat: None,
+            run_was_on: false,
+            last_tempo: FALLBACK_TEMPO,
+            #[cfg(test)]
+            test_run: false,
             #[cfg(test)]
             test_bypass: false,
         }
@@ -640,6 +663,56 @@ impl Drumany {
         pattern.set_silent(false);
     }
 
+    /// The transport to play by: the host's, or in Free Drumany's own clock while the host is
+    /// stopped. The clock starts at the first bar when Run goes on and runs in the host's tempo.
+    /// The host starting takes over and leaves it stopped, so the host's stop is silence until
+    /// Run goes on again.
+    fn own_transport(&mut self, host: BlockTransport, num_samples: u64) -> BlockTransport {
+        #[cfg(not(test))]
+        let on = self.params.run.value();
+        #[cfg(test)]
+        let on = self.test_run;
+        let params = self.params.clone();
+        let pattern = &params.pattern;
+        let start = (on && !self.run_was_on) | pattern.take_run();
+        let stop = !on && self.run_was_on;
+        self.run_was_on = on;
+        if let Some(tempo) = host.tempo.filter(|&tempo| tempo > 0.0) {
+            self.last_tempo = tempo;
+        }
+
+        if host.playing || pattern.play_mode() != PlayMode::Free || stop {
+            self.free_beat = None;
+        } else if start && self.free_beat.is_none() {
+            self.start_clock();
+        }
+        pattern.set_running(match self.free_beat {
+            _ if host.playing => Running::Host,
+            Some(_) => Running::Own,
+            None => Running::Stopped,
+        });
+        let Some(beat) = self.free_beat else {
+            return host;
+        };
+        let tempo = self.last_tempo;
+        self.free_beat = Some(beat + num_samples as f64 * tempo / (self.sample_rate as f64 * 60.0));
+        BlockTransport {
+            playing: true,
+            pos_beats: Some(beat),
+            tempo: Some(tempo),
+            loop_range: None,
+        }
+    }
+
+    /// Drumany's own clock at the first bar, with the pattern on its step 1 there.
+    fn start_clock(&mut self) {
+        self.free_beat = Some(0.0);
+        self.expected_next_beat = None;
+        self.bars = Bars::new(self.bars.steps_per_bar);
+        self.anchor = 0;
+        self.before_reset = None;
+    }
+
     /// The Reset parameter went from off to on, or the window's button was clicked, since the
     /// previous block.
     fn reset_asked(&mut self) -> bool {
@@ -673,15 +746,19 @@ impl Drumany {
         out: &mut Out,
     ) {
         let reset = self.reset_asked();
+        let mut transport = self.own_transport(transport, num_samples);
         if self.switched_off() {
             self.run_bypassed(input, out);
+            if self.free_beat.is_some() {
+                // Still running: it starts afresh when switched on again.
+                self.start_clock();
+            }
             return;
         }
         self.bypassed = false;
         self.run_previews(num_samples, out);
         // When the block crosses the loop end, run it in parts: up to the loop end, then from
         // the loop start, so what comes after the restart is at its real position.
-        let mut transport = transport;
         let mut done = 0;
         let mut first = 0;
         loop {
@@ -1358,6 +1435,12 @@ impl Plugin for Drumany {
             Some(nih_plug::wrapper::state::ParamValue::I32(length)) => *length,
             _ => state::LEGACY_DEFAULT_LENGTH as i32,
         };
+        // Momentary: a project saved with one of them on neither starts playing nor resets.
+        for id in ["run", "reset"] {
+            if let Some(value) = state.params.get_mut(id) {
+                *value = nih_plug::wrapper::state::ParamValue::Bool(false);
+            }
+        }
         if let Some(pattern) = state.fields.get_mut("pattern") {
             // Saved before 1.5× existed: its Rate counted ¼ ½ 1 2 3 as 0–4.
             if let Some(nih_plug::wrapper::state::ParamValue::I32(rate)) =
@@ -1911,6 +1994,196 @@ mod engine_tests {
             (4.0, 0, 1),
         ];
         assert_notes(&notes[..5], &expected, "swing");
+    }
+
+    fn free() -> Drumany {
+        let plugin = setup();
+        plugin.params.pattern.set_play_mode(PlayMode::Free);
+        plugin
+    }
+
+    /// While stopped (the host's position stays where it is): from `from` to `to`, in steps from
+    /// when the clock starts.
+    fn stopped(plugin: &mut Drumany, from: f64, to: f64) -> Vec<(f64, usize, usize)> {
+        played(&run(plugin, at_step(from), at_step(to), false, &[]))
+    }
+
+    #[test]
+    fn free_runs_on_its_own_from_step_1_until_run_goes_off() {
+        let mut plugin = free();
+        assert!(stopped(&mut plugin, 0.0, 4.0).is_empty());
+        assert_eq!(plugin.params.pattern.running(), Running::Stopped);
+        plugin.test_run = true;
+        let notes = stopped(&mut plugin, 0.0, 20.0);
+        let expected: Vec<_> = (0..20).map(|i| (i as f64, 0, i % 16)).collect();
+        assert_eq!(notes, expected);
+        assert_eq!(plugin.params.pattern.running(), Running::Own);
+        // Off: what sounds ends, and then it's quiet.
+        plugin.test_run = false;
+        let out = run(&mut plugin, at_step(20.0), at_step(24.0), false, &[]);
+        assert!(out
+            .iter()
+            .all(|(at, o)| *o == Out::Off && *at == at_step(20.0)));
+        assert_eq!(plugin.params.pattern.running(), Running::Stopped);
+        // On again: from step 1, whatever it had come to.
+        plugin.test_run = true;
+        assert_eq!(steps(&stopped(&mut plugin, 0.0, 3.0)), [0, 1, 2]);
+    }
+
+    #[test]
+    fn run_does_nothing_in_transport_mode_and_leaving_free_stops() {
+        let mut plugin = setup();
+        plugin.test_run = true;
+        plugin.params.pattern.request_run();
+        assert!(stopped(&mut plugin, 0.0, 4.0).is_empty());
+        // Already on when Free is chosen: it doesn't start by itself.
+        plugin.params.pattern.set_play_mode(PlayMode::Free);
+        assert!(stopped(&mut plugin, 0.0, 4.0).is_empty());
+        // The button starts it all the same.
+        plugin.params.pattern.request_run();
+        assert_eq!(steps(&stopped(&mut plugin, 0.0, 2.0)), [0, 1]);
+        plugin.params.pattern.set_play_mode(PlayMode::Transport);
+        assert!(stopped(&mut plugin, 2.0, 4.0).is_empty());
+    }
+
+    #[test]
+    fn the_host_takes_over_from_free_and_its_stop_stops_both() {
+        let mut plugin = free();
+        plugin.test_run = true;
+        assert_eq!(
+            steps(&stopped(&mut plugin, 0.0, 6.5)),
+            [0, 1, 2, 3, 4, 5, 6]
+        );
+        // Bitwig starts at step 35: what plays there, with the old notes ended.
+        let out = run(&mut plugin, at_step(35.0), at_step(38.0), true, &[]);
+        assert_eq!(out[0], (at_step(35.0), Out::Off));
+        assert_eq!(steps(&played(&out)), [3, 4, 5]);
+        assert_eq!(plugin.params.pattern.running(), Running::Host);
+        // Clicked while Bitwig plays: nothing, then or at the stop.
+        plugin.params.pattern.request_run();
+        run(&mut plugin, at_step(38.0), at_step(39.0), true, &[]);
+        assert!(stopped(&mut plugin, 39.0, 44.0).is_empty());
+        assert_eq!(plugin.params.pattern.running(), Running::Stopped);
+        // The parameter is still on, so the button asks for itself.
+        plugin.params.pattern.request_run();
+        assert_eq!(steps(&stopped(&mut plugin, 0.0, 2.0)), [0, 1]);
+    }
+
+    #[test]
+    fn free_follows_the_host_without_run() {
+        let mut plugin = free();
+        let notes = played(&run(&mut plugin, at_step(16.0), at_step(19.0), true, &[]));
+        assert_eq!(steps(&notes), [0, 1, 2]);
+        assert!(stopped(&mut plugin, 19.0, 22.0).is_empty());
+    }
+
+    #[test]
+    fn free_starts_the_pattern_at_step_1_after_odd_lengths_and_rate_changes() {
+        // A 7-step pattern queued into bar 2, with another Rate from there.
+        let mut plugin = free();
+        let pattern = &plugin.params.pattern;
+        pattern.slot(1).set_length(7);
+        pattern.slot(1).set_rate(Some(note("1/8")));
+        pattern.queue(Some(1));
+        run(&mut plugin, at_step(8.0), at_step(27.0), true, &[]);
+        assert_eq!(plugin.params.pattern.playing(), 1);
+        stopped(&mut plugin, 27.0, 28.0);
+        plugin.test_run = true;
+        let notes = stopped(&mut plugin, 0.0, 18.0);
+        assert_eq!(steps(&notes), [0, 1, 2, 3, 4, 5, 6, 0, 1]);
+        assert!(notes
+            .iter()
+            .enumerate()
+            .all(|(i, n)| n.0 == 2.0 * i as f64 && n.1 == 1));
+    }
+
+    #[test]
+    fn free_has_bars_for_the_chain_the_queue_and_midi_control() {
+        let mut plugin = free();
+        let pattern = &plugin.params.pattern;
+        pattern.set_auto_advance(true);
+        for p in [0, 1] {
+            pattern.slot(p).set_in_chain(true);
+            pattern.slot(p).set_bars(1);
+        }
+        plugin.test_run = true;
+        let notes = stopped(&mut plugin, 0.0, 33.0);
+        assert_eq!(
+            (notes[0], notes[16], notes[32]),
+            ((0.0, 0, 0), (16.0, 1, 0), (32.0, 0, 0))
+        );
+
+        let mut plugin = free();
+        plugin.params.pattern.set_midi_control(true);
+        plugin.params.pattern.set_midi_latch(true);
+        plugin.params.pattern.set_reset_note(Some(RESET));
+        plugin.test_run = true;
+        let events = [(at_step(2.5), note_on(RESET)), (at_step(5.0), note_on(2))];
+        let notes = played(&run(&mut plugin, 0, at_step(18.0), false, &events));
+        assert_eq!(notes[3], (3.0, 0, 0));
+        assert_eq!(notes[16], (16.0, 2, 0));
+    }
+
+    #[test]
+    fn free_goes_by_the_hosts_tempo_even_if_it_tells_none_while_stopped() {
+        let mut plugin = free();
+        plugin.test_run = true;
+        let mut at = 0;
+        let mut notes = Vec::new();
+        // 60 BPM for a while, then no tempo (the last known), then 240 BPM.
+        for (tempo, blocks) in [(Some(60.0), 60), (None, 40), (Some(240.0), 100)] {
+            for _ in 0..blocks {
+                let transport = BlockTransport {
+                    playing: false,
+                    pos_beats: None,
+                    tempo,
+                    loop_range: None,
+                };
+                plugin.run_block(transport, BLOCK, &[], &mut |e| {
+                    if let NoteEvent::NoteOn { timing, .. } = e {
+                        notes.push(at + timing as i64);
+                    }
+                });
+                at += BLOCK as i64;
+            }
+        }
+        // 51200 samples at 12000 a step, then 51200 at 3000.
+        let expected: Vec<i64> = (0..5)
+            .map(|i| i * 12000)
+            .chain((0..17).map(|i| 51200 + 2200 + i * 3000))
+            .collect();
+        assert!(
+            notes.len() == expected.len()
+                && notes.iter().zip(&expected).all(|(a, b)| (a - b).abs() <= 1),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn switched_off_in_free_it_starts_afresh_when_on_again() {
+        let mut plugin = free();
+        plugin.test_run = true;
+        stopped(&mut plugin, 0.0, 5.0);
+        plugin.test_bypass = true;
+        let out = run(&mut plugin, at_step(5.0), at_step(8.0), false, &[]);
+        assert!(out.iter().all(|(_, o)| *o == Out::Off));
+        plugin.test_bypass = false;
+        assert_eq!(steps(&stopped(&mut plugin, 0.0, 2.0)), [0, 1]);
+    }
+
+    #[test]
+    fn a_saved_project_never_loads_running_or_resetting() {
+        use nih_plug::wrapper::state::ParamValue;
+        let mut state = PluginState {
+            version: String::new(),
+            params: ["run", "reset", "bypass"]
+                .map(|id| (id.to_owned(), ParamValue::Bool(true)))
+                .into(),
+            fields: Default::default(),
+        };
+        Drumany::filter_state(&mut state);
+        let on = |id: &str| matches!(state.params[id], ParamValue::Bool(true));
+        assert!(!on("run") && !on("reset") && on("bypass"));
     }
 
     #[test]

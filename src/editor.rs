@@ -21,6 +21,7 @@ use crate::pattern::{
     MIN_GATE, NUM_ROWS, NUM_STEPS,
 };
 use crate::pattern_bar::{self, PatternBarUi};
+use crate::play_mode::{PlayMode, Running};
 use crate::DrumanyParams;
 use nih_plug::prelude::{Editor, ParamSetter};
 use nih_plug_egui::egui::{
@@ -398,7 +399,15 @@ pub(crate) fn draw_editor(
         }
         reset_left = right + BUTTON_GAP * s;
     }
-    reset_button(ui, pattern_panel, reset_left, s, &params.pattern);
+    let play_left = reset_button(ui, pattern_panel, reset_left, s, &params.pattern);
+    play_mode_buttons(
+        ui,
+        pattern_panel,
+        play_left + HELP_BUTTON_GAP * s,
+        s,
+        params,
+        setter,
+    );
     // A pattern dragged out: its MIDI file, onto Bitwig. While Drumany plays, the clip doubles
     // its notes: say how to hear only the clip.
     if let Some(which) = drag {
@@ -625,8 +634,8 @@ fn paint_power_symbol(painter: &egui::Painter, center: Pos2, s: f32, color: Colo
 }
 
 /// "Reset" in the PATTERN title strip: the playing pattern starts over from step 1 at the next
-/// step.
-fn reset_button(ui: &egui::Ui, panel: Rect, left: f32, s: f32, pattern: &crate::pattern::Pattern) {
+/// step. Returns its right edge.
+fn reset_button(ui: &egui::Ui, panel: Rect, left: f32, s: f32, pattern: &Pattern) -> f32 {
     let height = LANGUAGE_BUTTON_HEIGHT * s;
     let width = crate::widgets::text_width(ui, s, t().reset) + 2.0 * DRAG_HANDLE_PADDING * s;
     let rect = Rect::from_min_size(
@@ -637,6 +646,68 @@ fn reset_button(ui: &egui::Ui, panel: Rect, left: f32, s: f32, pattern: &crate::
         pattern.request_reset();
     }
     crate::help::tip_at(ui, rect, "reset", t().reset_tip);
+    rect.right()
+}
+
+/// "Transport" and "Free" from `left` in the PATTERN title strip, the one in use lit, and in Free
+/// the Run button: "Run", or "Stop" (lit) while Drumany runs on its own clock. Dimmed while
+/// Bitwig plays, as Drumany then follows it.
+fn play_mode_buttons(
+    ui: &egui::Ui,
+    panel: Rect,
+    left: f32,
+    s: f32,
+    params: &DrumanyParams,
+    setter: &ParamSetter,
+) {
+    let pattern = &params.pattern;
+    let height = LANGUAGE_BUTTON_HEIGHT * s;
+    let y = panel.top() + (PANEL_HEADER * s - height) / 2.0;
+    let width = |label: &str| crate::widgets::text_width(ui, s, label) + 2.0 * MODE_PADDING * s;
+    let set_run = |on: bool| {
+        setter.begin_set_parameter(&params.run);
+        setter.set_parameter(&params.run, on);
+        setter.end_set_parameter(&params.run);
+    };
+    let mode = pattern.play_mode();
+    let mut x = left;
+    for m in PlayMode::ALL {
+        let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width(m.label()), height));
+        let id = ("play-mode", m.key());
+        if crate::widgets::text_button(ui, s, id, rect, m.label(), mode == m, true) && mode != m {
+            pattern.set_play_mode(m);
+            if m != PlayMode::Free && params.run.value() {
+                set_run(false);
+            }
+        }
+        let tip = match m {
+            PlayMode::Transport => t().play_transport_tip,
+            PlayMode::Free => t().play_free_tip,
+        };
+        crate::help::tip_at(ui, rect, id, tip);
+        x = rect.right() + BUTTON_GAP * s;
+    }
+    if mode != PlayMode::Free {
+        return;
+    }
+    let running = pattern.running();
+    let own = running == Running::Own;
+    let label = if own { "Stop" } else { "Run" };
+    let size = Vec2::new(width("Run").max(width("Stop")), height);
+    let rect = Rect::from_min_size(Pos2::new(x + BUTTON_GAP * s, y), size);
+    let enabled = running != Running::Host;
+    if crate::widgets::text_button(ui, s, "run", rect, label, own, enabled) {
+        if !own {
+            pattern.request_run();
+        }
+        set_run(!own);
+    }
+    let tip = if enabled {
+        t().run_tip
+    } else {
+        t().run_host_tip
+    };
+    crate::help::tip_at(ui, rect, "run", tip);
 }
 
 /// The handle at the left of the PATTERN title strip: a grip and "A–H", dragged onto Bitwig for
@@ -2974,6 +3045,8 @@ mod tests {
         i18n::set_lang(lang);
         let params = Arc::new(DrumanyParams::default());
         params.pattern.set_midi_control(true);
+        params.pattern.set_play_mode(PlayMode::Free);
+        params.pattern.set_running(Running::Own);
         // Its widest Rate, in the stepper and in A's corner.
         params.pattern.slot(0).set_rate(crate::rate::parse("1/32T"));
         if matches!(shown, Shown::SynthImport | Shown::FewColumns(true)) {
@@ -3975,6 +4048,53 @@ mod tests {
         assert_eq!(params.pattern.midi_base_note(), 36);
         // A typed value is one step in the history too.
         assert_eq!(ui.history.undo_label(), Some("Rate A"));
+    }
+
+    #[test]
+    fn the_play_mode_buttons_and_run() {
+        i18n::set_lang(Lang::En);
+        let (ctx, params, mut ui) = empty_editor();
+        let pattern = &params.pattern;
+        let none = egui::Modifiers::NONE;
+        let run = Id::new("run");
+        let set = || crate::preview::SET.with(|set| std::mem::take(&mut *set.borrow_mut()));
+        assert!(ctx.read_response(run).is_none(), "no Run in Transport");
+        click(
+            &ctx,
+            &params,
+            &mut ui,
+            Id::new(("play-mode", "free")),
+            none,
+            none,
+        );
+        assert_eq!(pattern.play_mode(), PlayMode::Free);
+        frame(&ctx, &params, &mut ui, vec![], none);
+
+        set();
+        click(&ctx, &params, &mut ui, run, none, none);
+        assert_eq!(set(), [("Run".to_owned(), 1.0)]);
+        assert!(pattern.take_run());
+        // Running: the same button stops.
+        pattern.set_running(Running::Own);
+        frame(&ctx, &params, &mut ui, vec![], none);
+        click(&ctx, &params, &mut ui, run, none, none);
+        assert!(!pattern.take_run());
+        // While Bitwig plays it does nothing.
+        pattern.set_running(Running::Host);
+        frame(&ctx, &params, &mut ui, vec![], none);
+        set();
+        click(&ctx, &params, &mut ui, run, none, none);
+        assert!(set().is_empty() && !pattern.take_run());
+
+        click(
+            &ctx,
+            &params,
+            &mut ui,
+            Id::new(("play-mode", "transport")),
+            none,
+            none,
+        );
+        assert_eq!(pattern.play_mode(), PlayMode::Transport);
     }
 
     #[test]
