@@ -2,22 +2,24 @@
 
 All notable changes to Drumany are listed here.
 
-## Unreleased
+## 0.12.0 – 2026-12-15
 
+- Play mode, in the PATTERN title strip, saved per instance: what makes Drumany play. (#16)
+  - **Transport** (the default): Bitwig's transport, as always.
+  - **Free**: also on its own while Bitwig is stopped. **Run** starts it from step 1 in Bitwig's
+    tempo, **Stop** stops it. When Bitwig starts, Drumany follows it, and stops when it stops. Run
+    is also a parameter. A project never opens running.
+  - **Note**: while a MIDI note is held, from step 1 each time, whether Bitwig plays or not. In
+    synth mode the note transposes the pattern; the scale's root plays it as written. The notes
+    for patterns A–H and the reset note never trigger.
+- The tempo Drumany gets from Bitwig is shown next to the play mode. (#16)
 - Reset to step 1: every row of the playing pattern starts over at the next step, in time. With
   the **Reset** button in the PATTERN title strip, a **Reset note** in the MIDI panel (off by
   default; never one of the notes for A–H, and never passed on) or the new parameter
   **Reset to step 1**, which resets each time it goes from off to on. It lasts until the pattern
-  changes or Bitwig starts, loops or jumps. (Part of #16)
-- Play mode: **Transport** (the default, as always) or **Free**, in the PATTERN title strip, saved
-  per instance. In Free, **Run** starts Drumany on its own from step 1 while Bitwig is stopped, in
-  Bitwig's tempo, and **Stop** stops it. When Bitwig starts, Drumany follows it, and stops when it
-  stops. Run is also a parameter. A project never opens running. The tempo
-  Drumany gets from Bitwig is shown next to it. (Part of #16)
-- A third play mode, **Note**: the pattern plays from step 1 while a MIDI note is held, whether
-  Bitwig plays or not. In synth mode the note transposes it; the scale's root plays it as
-  written. The notes for patterns A–H and the reset note never trigger. (Part of #16)
-- Saved states are version 17; older ones load with no reset note, in Transport.
+  changes or Bitwig starts, loops or jumps. (#16)
+- Saved states are version 17; older ones load in Transport with no reset note, and play as
+  before.
 
 ## 0.11.0 – 2026-12-14
 
