@@ -2,7 +2,7 @@
 
 All notable changes to Drumany are listed here.
 
-## Unreleased
+## 0.14.0 – 2026-12-16
 
 - **Sync**, beside Hold in Note mode with synth mode on, plays in time with Bitwig: the first key
   waits for the next step on Bitwig's grid (or starts at once if it is up to 30 ms late), the steps
