@@ -54,10 +54,12 @@ use serde_json::{Map, Value};
 ///   synth mode has its own). Older states are in drum mode with the defaults.
 /// - 17: `reset_note`: the note that resets to step 1 (0–127), or null for none, and
 ///   `play_mode`: "transport", "free" or "note". Older states get none, and "transport".
+/// - 18: `note_sync`: Note in synth mode follows the host's grid. Older states get false and play
+///   exactly as before.
 ///
 /// Bump this when fields are added or their meaning changes, and add the conversion to
 /// [`migrate`].
-pub const STATE_VERSION: u32 = 17;
+pub const STATE_VERSION: u32 = 18;
 
 /// Added to a pre-version-5 pattern by `Plugin::filter_state`: the Length parameter's value, which
 /// becomes pattern A's own length. (The pattern field can't see the parameters otherwise.)
@@ -220,6 +222,8 @@ pub struct PatternState {
     /// The note that resets to step 1.
     pub reset_note: Option<u8>,
     pub play_mode: PlayMode,
+    /// Note in synth mode: start on the host's grid.
+    pub note_sync: bool,
     /// Drum or synth mode, synth mode's root and scale, and the drum notes kept meanwhile.
     #[serde(flatten, serialize_with = "synth_fields")]
     pub synth: crate::pattern::SynthState,
@@ -272,6 +276,7 @@ impl Default for PatternState {
             midi_thru: true,
             reset_note: None,
             play_mode: PlayMode::Transport,
+            note_sync: false,
             synth: crate::pattern::SynthState::default(),
         }
     }
@@ -357,6 +362,7 @@ impl PatternState {
         read(&map, "play_mode", &mut state.play_mode, |v| {
             v.as_str().and_then(PlayMode::from_key)
         });
+        read(&map, "note_sync", &mut state.note_sync, Value::as_bool);
         read(&map, "mode", &mut state.synth.on, |v| match v.as_str() {
             Some("synth") => Some(true),
             Some("drums") => Some(false),
@@ -584,6 +590,10 @@ fn migrate(mut map: Map<String, Value>, version: u32) -> Map<String, Value> {
         // Version 16 → 17: no reset note and no play mode, whatever the data says.
         map.remove("reset_note");
         map.remove("play_mode");
+    }
+    if version < 18 {
+        // Version 17 → 18: no Sync, whatever the data says.
+        map.remove("note_sync");
     }
     if version < 15 {
         // Version 14 → 15: no gates. Every step plays the default note length, whatever the
@@ -1429,6 +1439,24 @@ mod tests {
         // The control notes move onto it: it makes way.
         copy.set_midi_base_note(56);
         assert_eq!(copy.reset_note(), Some(64));
+    }
+
+    #[test]
+    fn note_sync_is_saved_and_older_states_have_it_off() {
+        let (_, state) = load_like_plugin(include_str!("../tests/fixtures/state-version17.json"));
+        assert!(!state.note_sync);
+        assert_eq!(state.play_mode, PlayMode::Note);
+        assert_eq!(state.reset_note, Some(60));
+        let load = |json: &str| serde_json::from_str::<PatternState>(json).unwrap();
+        assert!(!load(r#"{"version":17,"note_sync":true}"#).note_sync);
+        assert!(load(r#"{"version":18,"note_sync":true}"#).note_sync);
+        assert!(!load(r#"{"version":18,"note_sync":"yes"}"#).note_sync);
+        let pattern = Pattern::default();
+        pattern.set_note_sync(true);
+        let json = pattern.map(|state| serde_json::to_string(state).unwrap());
+        let copy = Pattern::default();
+        copy.set(load(&json));
+        assert!(copy.note_sync());
     }
 
     #[test]

@@ -2,6 +2,14 @@
 
 All notable changes to Drumany are listed here.
 
+## Unreleased
+
+- **Sync**, beside Hold in Note mode with synth mode on, plays in time with Bitwig: the first key
+  waits for the next step on Bitwig's grid (or starts at once if it is up to 30 ms late), the steps
+  and the swing stay on that grid, and the last step rings out when every key is let go. Off by
+  default, saved with the project.
+- Saved states are version 18; older ones load with Sync off, and play as before.
+
 ## 0.13.0 – 2026-12-15
 
 - Note mode: **Hold**, a button beside Note, keeps the pattern playing after the key is let go.

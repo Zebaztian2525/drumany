@@ -243,6 +243,7 @@ pub struct Text {
     pub tempo_tip: &'static str,
     pub run_host_tip: &'static str,
     pub hold_tip: &'static str,
+    pub note_sync_tip: &'static str,
     pub reset_note_tip: &'static str,
     pub pass_through_tip: &'static str,
     pub import_tip: &'static str,
@@ -604,6 +605,10 @@ note no pad uses; give it a note or a name that is in the kit.",
     hold_tip:
         "Keep the pattern playing after you let the key go. A new key takes over at the next \
                step, without starting over. Turn Hold off to stop. Also as the parameter Hold.",
+    note_sync_tip: "Play in time with Bitwig: the first key waits for the next step on Bitwig's \
+                    grid (or starts at once, if it's just a little late), and the last step rings \
+                    out after you let go. Off, the pattern starts exactly with the key. While \
+                    Bitwig is stopped there is no grid to follow.",
     reset_tip: "Reset to step 1: every row starts over at the next step, in time. Only while \
                 Drumany plays. Also as the parameter Reset to step 1 and the Reset note in MIDI.",
     reset_note_tip: "A MIDI note that does the same as Reset: every row starts over at the next \
@@ -972,6 +977,11 @@ kitet.",
     hold_tip: "Låt mönstret spela vidare när du släpper tangenten. En ny tangent tar över vid \
                nästa steg, utan omstart. Slå av Hold för att stoppa. Finns också som parametern \
                Hold.",
+    note_sync_tip:
+        "Spela i takt med Bitwig: den första tangenten väntar till nästa steg i Bitwigs \
+                    rutnät (eller startar direkt om den bara är lite sen), och det sista steget \
+                    klingar ut när du släpper. Av startar mönstret exakt med tangenten. När Bitwig \
+                    står still finns inget rutnät att följa.",
     reset_tip: "Börja om från steg 1: alla rader börjar om vid nästa steg, i takt. Bara medan \
                 Drumany spelar. Finns också som parametern Reset to step 1 och som Resetnot \
                 under MIDI.",

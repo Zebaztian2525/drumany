@@ -673,7 +673,7 @@ fn reset_button(ui: &egui::Ui, panel: Rect, left: f32, s: f32, pattern: &Pattern
 /// "Transport", "Free" and "Note" from `left` in the PATTERN title strip, the one in use lit, then
 /// the host's tempo, and in Free the Run button: "Run", or "Stop" (lit) while Drumany runs on its
 /// own clock. Dimmed while Bitwig plays, as Drumany then follows it. In Note the Hold
-/// button comes right after the modes.
+/// button comes right after the modes, and in synth mode Sync.
 fn play_mode_buttons(
     ui: &egui::Ui,
     panel: Rect,
@@ -721,6 +721,15 @@ fn play_mode_buttons(
         }
         crate::help::tip_at(ui, rect, "hold", t().hold_tip);
         x = rect.right() + BUTTON_GAP * s;
+        if pattern.is_synth() {
+            let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width("Sync"), height));
+            let on = pattern.note_sync();
+            if crate::widgets::text_button(ui, s, "note-sync", rect, "Sync", on, true) {
+                pattern.set_note_sync(!on);
+            }
+            crate::help::tip_at(ui, rect, "note-sync", t().note_sync_tip);
+            x = rect.right() + BUTTON_GAP * s;
+        }
     }
 
     // The host's tempo, only to look at: no box around it. Room for the widest, so Run stays put.
@@ -4198,6 +4207,17 @@ mod tests {
         set();
         click(&ctx, &params, &mut ui, hold, none, none);
         assert_eq!(set(), [("Hold".to_owned(), 1.0)]);
+        // Sync only in synth mode.
+        let sync = Id::new("note-sync");
+        assert!(ctx.read_response(sync).is_none(), "no Sync for drums");
+        pattern.set_synth(true);
+        frame(&ctx, &params, &mut ui, vec![], none);
+        for on in [true, false] {
+            click(&ctx, &params, &mut ui, sync, none, none);
+            assert_eq!(pattern.note_sync(), on);
+        }
+        pattern.set_synth(false);
+        frame(&ctx, &params, &mut ui, vec![], none);
         click(
             &ctx,
             &params,

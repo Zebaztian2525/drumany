@@ -74,6 +74,11 @@ const KEY_SLACK_SECONDS: f64 = 0.001;
 /// and the first counts, as step 1 already sounds in its key. Fingers landing together are up to
 /// some 40 ms apart, also as Bitwig's Note Latch sends them again.
 const CHORD_SECONDS: f64 = 0.05;
+/// Sync: a first key this long after a grid step still starts right there, at once, instead of
+/// waiting a whole step. At most a quarter of a step.
+const SYNC_LATE_SECONDS: f64 = 0.03;
+/// Beats in a bar, as patterns count them.
+const BEATS_PER_BAR: f64 = STEPS_PER_BAR as f64 / SIXTEENTHS_PER_BEAT;
 /// The tempo of Drumany's own clock if the host has never told one.
 const FALLBACK_TEMPO: f64 = 120.0;
 
@@ -165,6 +170,23 @@ struct Drumany {
     transpose_to: i32,
     /// Note: samples since a trigger note started the pattern.
     trigger_age: u64,
+    /// Sync: a key is pressed and waits for the host's next grid step to start the pattern.
+    pending: bool,
+    /// Sync: every key is let go. The step that plays rings out, and at the next one it's over.
+    ending: bool,
+    /// Sync: that next step was reached.
+    ended: bool,
+    /// Sync: the pattern starts in this part, and its first step is due, also if its position is
+    /// a little before (a key just after the grid step).
+    first_due: bool,
+    /// Sync: the host's beat where the own clock is at 0, and the grid it is a multiple of, in
+    /// beats (0: none yet).
+    sync_origin: f64,
+    sync_grid: f64,
+    /// Samples from the last step triggered to the start of the current part.
+    since_step: i64,
+    /// Note: where the host's position should be at the start of the next block.
+    host_next: Option<f64>,
     /// The play mode in the previous block.
     mode_was: PlayMode,
     /// Note: the incoming events that are not trigger notes. Allocated once.
@@ -388,6 +410,14 @@ impl Default for Drumany {
             transpose: 0,
             transpose_to: 0,
             trigger_age: 0,
+            pending: false,
+            ending: false,
+            ended: false,
+            first_due: false,
+            sync_origin: 0.0,
+            sync_grid: 0.0,
+            since_step: i64::MAX,
+            host_next: None,
             mode_was: PlayMode::default(),
             untriggered: Vec::with_capacity(MAX_INPUT_EVENTS),
             run_was_on: false,
@@ -404,9 +434,17 @@ impl Default for Drumany {
 
 /// Where global step `step` triggers, in steps. Odd steps, counted from the start of their bar
 /// in `bars` (so the swing follows the bar whatever the pattern length, and every bar swings the
-/// same at every Rate, even after a bar of 1/1), are pushed back by `delay` steps.
-fn trigger_pos(step: i64, delay: f64, bars: &Bars) -> f64 {
-    let in_bar = step - bars.bar_start(bars.bar_of(step));
+/// same at every Rate, even after a bar of 1/1), are pushed back by `delay` steps. `origin`: the
+/// host's beat where step 0 is, for a pattern started on the host's grid (Sync): odd then means odd
+/// there, so it swings with the other tracks. Otherwise 0.
+fn trigger_pos(step: i64, delay: f64, origin: f64, bars: &Bars) -> f64 {
+    let ahead = origin.rem_euclid(BEATS_PER_BAR) / BEATS_PER_BAR * bars.steps_per_bar as f64;
+    let ahead = if (ahead - ahead.round()).abs() < 1e-3 {
+        ahead.round() as i64
+    } else {
+        0
+    };
+    let in_bar = step - bars.bar_start(bars.bar_of(step)) + ahead;
     step as f64
         + if in_bar.rem_euclid(2) == 1 {
             delay
@@ -476,6 +514,26 @@ impl Grid {
     /// instead, its NoteOff just before that NoteOn (see `run_part`).
     fn note_samples(&self, steps: f64, gate: f64) -> u64 {
         (steps * self.samples_per_step * gate).round().max(1.0) as u64
+    }
+}
+
+/// The delay of the odd steps: (2 × swing − 1) steps: 50 % → 0, 66.7 % → 1/3, 75 % → 1/2.
+fn swing_delay(params: &DrumanyParams) -> f64 {
+    (2.0 * params.swing.value() as f64 / 100.0 - 1.0).clamp(0.0, 0.5)
+}
+
+/// The loop starting over: the previous block reached the loop end (`expected`) and this one, at
+/// `pos`, starts (a little after, see [`LOOP_RESTART_SLACK`]) the loop start. It starts right on it.
+fn loop_restart(pos: f64, expected: f64, (start, end): (f64, f64), samples_per_beat: f64) -> f64 {
+    let samples = |a: f64, b: f64| (a - b).abs() * samples_per_beat;
+    if samples(expected, end) <= 1.0
+        && samples(pos, expected) > 1.0
+        && pos > start - 1.0 / samples_per_beat
+        && pos < start + LOOP_RESTART_SLACK
+    {
+        start
+    } else {
+        pos
     }
 }
 
@@ -751,6 +809,9 @@ impl Drumany {
             self.triggers.clear();
             self.transpose = 0;
             self.transpose_to = 0;
+            self.pending = false;
+            self.ending = false;
+            self.sync_origin = 0.0;
         }
         if mode == PlayMode::Note {
             // The notes say (see `run_triggered`), not the host.
@@ -789,6 +850,73 @@ impl Drumany {
         self.bars = Bars::new(self.bars.steps_per_bar);
         self.anchor = 0;
         self.before_reset = None;
+        self.pending = false;
+        self.ending = false;
+        self.first_due = false;
+        self.sync_origin = 0.0;
+        self.sync_grid = 0.0;
+    }
+
+    /// Sync: the host's position in beats at the start of the block, if it plays. The loop starting
+    /// over counts from right on its start, as in [`loop_restart`].
+    fn host_position(&mut self, host: BlockTransport, num_samples: u64) -> Option<f64> {
+        let (true, Some(mut pos)) = (host.playing, host.pos_beats) else {
+            self.host_next = None;
+            return None;
+        };
+        let samples_per_beat = self.sample_rate as f64 * 60.0 / self.last_tempo;
+        if let (Some(expected), Some(range)) = (self.host_next, host.loop_range) {
+            pos = loop_restart(pos, expected, range, samples_per_beat);
+        }
+        self.host_next = Some(pos + num_samples as f64 / samples_per_beat);
+        Some(pos)
+    }
+
+    /// Sync: keeps the own clock on the host's grid, `pos` beats into the song. Played straight
+    /// on, and round a loop, that changes nothing; after a jump off the grid it moves to the
+    /// nearest place on it. Steps go on from the last one either way.
+    fn follow_host(&mut self, pos: f64) {
+        let Some(beat) = self.free_beat else { return };
+        if self.sync_grid == 0.0 {
+            self.sync_grid = BEATS_PER_BAR / self.bars.steps_per_bar as f64;
+        }
+        self.sync_origin = ((pos - beat) / self.sync_grid).round() * self.sync_grid;
+        let beat = pos - self.sync_origin;
+        self.free_beat = Some(beat);
+        if self.expected_next_beat.is_some() {
+            self.expected_next_beat = Some(beat);
+        }
+    }
+
+    /// Sync: the host's grid step a key pressed at `pos` beats starts on, `late` samples after it
+    /// at the most: (samples to wait, the host's beat of that step). Never a step the pattern has
+    /// just played, so letting go and pressing right after one doesn't play it twice.
+    fn next_start(&self, pos: f64, late: f64, grid: f64, delay: f64) -> (u64, f64) {
+        let samples_per_beat = self.sample_rate as f64 * 60.0 / self.last_tempo;
+        let per_bar = (BEATS_PER_BAR / grid).round() as i64;
+        let mut step = (pos / grid).floor() as i64 - 1;
+        loop {
+            let odd = step.rem_euclid(per_bar) % 2 == 1;
+            let at = (step as f64 + if odd { delay } else { 0.0 }) * grid;
+            let passed = (pos - at) * samples_per_beat;
+            let played = passed > -1.0 && (self.since_step as f64) <= passed + 2.0;
+            if passed <= late.max(1.0) && !played {
+                return ((-passed).round().max(0.0) as u64, step as f64 * grid);
+            }
+            step += 1;
+        }
+    }
+
+    /// Note: no key counts any more. With Sync the step that plays rings out first (and a key let
+    /// go while it waits still gets its one step).
+    fn stop_triggered(&mut self, sync: bool) {
+        if sync {
+            self.ending = self.free_beat.is_some();
+        } else {
+            self.free_beat = None;
+            self.pending = false;
+            self.ending = false;
+        }
     }
 
     /// The Reset parameter went from off to on, or the window's button was clicked, since the
@@ -830,7 +958,7 @@ impl Drumany {
             if self.mode_was == PlayMode::Note {
                 // Notes held now may be let go unseen.
                 self.triggers.clear();
-                self.free_beat = None;
+                self.stop_triggered(false);
                 self.params.pattern.set_running(Running::Stopped);
             } else if self.free_beat.is_some() {
                 // Still running: it starts afresh when switched on again.
@@ -841,7 +969,7 @@ impl Drumany {
         self.bypassed = false;
         self.run_previews(num_samples, out);
         if self.mode_was == PlayMode::Note {
-            self.run_triggered(num_samples, input, reset, out);
+            self.run_triggered(transport, num_samples, input, reset, out);
             return;
         }
         // When the block crosses the loop end, run it in parts: up to the loop end, then from
@@ -893,8 +1021,13 @@ impl Drumany {
     /// key from the next step. With Hold on, letting go changes nothing: the key that counts does
     /// so until another is pressed, or Hold is off. The notes for patterns A–H (MIDI control on or
     /// off) and the reset note are never triggers.
+    ///
+    /// With Sync on (synth mode), while the host plays, the first key waits for the host's next
+    /// grid step instead, and the steps stay on that grid. The last key let go lets the step that
+    /// plays ring out.
     fn run_triggered(
         &mut self,
+        host: BlockTransport,
         num_samples: u64,
         input: &[NoteEvent<()>],
         reset: bool,
@@ -908,6 +1041,14 @@ impl Drumany {
             |note: u8| control_index(note, base_note).is_none() && Some(note) != reset_note;
         let slack = (self.sample_rate as f64 * KEY_SLACK_SECONDS).ceil() as u64;
         let chord = (self.sample_rate as f64 * CHORD_SECONDS) as u64;
+        let sync = pattern.is_synth() && pattern.note_sync();
+        let host = self.host_position(host, num_samples).filter(|_| sync);
+        match host {
+            Some(pos) => self.follow_host(pos),
+            None if !sync => self.sync_origin = 0.0,
+            None => {}
+        }
+        let beats_per_sample = self.last_tempo / (self.sample_rate as f64 * 60.0);
         #[cfg(not(test))]
         let hold = params.hold.value();
         #[cfg(test)]
@@ -915,7 +1056,7 @@ impl Drumany {
         if !hold {
             self.triggers.drop_kept();
             if self.triggers.current().is_none() {
-                self.free_beat = None;
+                self.stop_triggered(sync);
             }
         }
 
@@ -933,6 +1074,7 @@ impl Drumany {
             // Everything up to the next press or release, which starts the next part.
             let mut to = num_samples;
             let mut started = false;
+            let mut pressed_here = false;
             // The last key change, in samples from the start of the part.
             let mut change = None;
             while let Some(event) = events.peek() {
@@ -989,9 +1131,10 @@ impl Drumany {
                     let old = replaced.take();
                     if !running {
                         self.triggers.press(note);
-                        self.start_clock();
-                        self.trigger_age = 0;
-                        started = true;
+                        self.pending = true;
+                        pressed_here = true;
+                        // (While it waits the last key pressed counts, nothing has played yet.)
+                        self.trigger_age = if host.is_some() { chord } else { 0 };
                     } else if old.is_none()
                         && self.triggers.any_held()
                         && (1..chord).contains(&(self.trigger_age + at - from))
@@ -1011,7 +1154,7 @@ impl Drumany {
                     self.triggers.release(note);
                 }
                 if self.triggers.current().is_none() {
-                    self.free_beat = None;
+                    self.stop_triggered(sync);
                 }
                 change = Some(at as i64 - from as i64);
             }
@@ -1022,10 +1165,49 @@ impl Drumany {
                     0
                 };
             }
+            if self.pending {
+                // At once, or on the host's grid.
+                let start = host.map(|pos| {
+                    let p = if pattern.midi_control() {
+                        self.current
+                    } else {
+                        upcoming_pattern(pattern, 0, true)
+                    };
+                    let rate = pattern.slot(p).effective_rate(self.rate_setting());
+                    let grid = BEATS_PER_BAR / rate::steps_per_bar(rate) as f64;
+                    let late = if pressed_here {
+                        (SYNC_LATE_SECONDS * self.sample_rate as f64)
+                            .min(0.25 * grid / beats_per_sample)
+                    } else {
+                        0.0
+                    };
+                    let pos = pos + from as f64 * beats_per_sample;
+                    let (wait, origin) = self.next_start(pos, late, grid, swing_delay(&params));
+                    (wait, pos - origin, origin, grid)
+                });
+                match start {
+                    Some((wait, ..)) if wait > 0 => to = to.min(from + wait),
+                    _ => {
+                        self.start_clock();
+                        if let Some((_, beat, origin, grid)) = start {
+                            self.free_beat = Some(beat);
+                            self.sync_origin = origin;
+                            self.sync_grid = grid;
+                            self.first_due = true;
+                        }
+                        // Let go while it waited: one step.
+                        self.ending = self.triggers.current().is_none();
+                        self.trigger_age = 0;
+                        started = true;
+                    }
+                }
+            }
             self.out_offset = from as u32;
             if started {
                 self.change_key(out, 0);
-            } else if let Some(change) = change.filter(|_| self.transpose != self.transpose_to) {
+            } else if let Some(change) = change
+                .filter(|_| self.transpose != self.transpose_to && !self.pending && !self.ending)
+            {
                 // The step the key was meant for went out at the very end of the block before:
                 // its notes again, in the new key.
                 let late = self.sounding.map(|sounding| {
@@ -1065,6 +1247,11 @@ impl Drumany {
                 reset && from == 0,
                 out,
             );
+            if std::mem::take(&mut self.ended) {
+                self.free_beat = None;
+                self.ending = false;
+            }
+            self.since_step = self.since_step.saturating_add(len as i64);
             first += count;
             from = to;
         }
@@ -1269,19 +1456,8 @@ impl Drumany {
         self.was_running = true;
 
         let samples_per_beat = self.sample_rate as f64 * 60.0 / tempo;
-        // The loop starting over: the previous block reached the loop end and this one starts
-        // (a little after, see LOOP_RESTART_SLACK) the loop start. It starts right on it.
-        if let (Some(expected), Some((loop_start, loop_end))) =
-            (self.expected_next_beat, transport.loop_range)
-        {
-            let samples = |a: f64, b: f64| (a - b).abs() * samples_per_beat;
-            if samples(expected, loop_end) <= 1.0
-                && samples(block_start_beat, expected) > 1.0
-                && block_start_beat > loop_start - 1.0 / samples_per_beat
-                && block_start_beat < loop_start + LOOP_RESTART_SLACK
-            {
-                block_start_beat = loop_start;
-            }
+        if let (Some(expected), Some(range)) = (self.expected_next_beat, transport.loop_range) {
+            block_start_beat = loop_restart(block_start_beat, expected, range, samples_per_beat);
         }
         // Jump detection: if this block doesn't start where the previous one ended (loop,
         // relocate), end the sounding notes and start counting steps afresh.
@@ -1389,12 +1565,13 @@ impl Drumany {
             velocity_accent: params.velocity_accent.value() as f64,
             gate: params.gate.value() as f64,
         };
-        // delay = (2 × swing − 1) steps: 50 % → 0, 66.7 % → 1/3, 75 % → 1/2.
-        let delay = (2.0 * params.swing.value() as f64 / 100.0 - 1.0).clamp(0.0, 0.5);
+        let delay = swing_delay(&params);
 
         // Playhead: the latest step whose (swung) trigger lies at or before the block start.
         let mut current_step = (grid.start + STEP_EPSILON).floor() as i64;
-        if trigger_pos(current_step, delay, &self.bars) > grid.start + STEP_EPSILON {
+        if trigger_pos(current_step, delay, self.sync_origin, &self.bars)
+            > grid.start + STEP_EPSILON
+        {
             current_step -= 1;
         }
         self.playhead
@@ -1405,9 +1582,12 @@ impl Drumany {
         // start or jump it's the first step whose trigger is at or after the block start.
         let mut step = match self.last_step {
             Some(last) => last + 1,
+            None if std::mem::take(&mut self.first_due) => 0,
             None => {
                 let mut step = (grid.start - STEP_EPSILON).ceil() as i64 - 1;
-                while trigger_pos(step, delay, &self.bars) < grid.start - STEP_EPSILON {
+                while trigger_pos(step, delay, self.sync_origin, &self.bars)
+                    < grid.start - STEP_EPSILON
+                {
                     step += 1;
                 }
                 step
@@ -1420,7 +1600,7 @@ impl Drumany {
         let ask_reset = |this: &mut Self, grid: &Grid, pos: f64, step: i64| {
             let last = step - 1;
             let just_played = this.last_step == Some(last)
-                && pos - trigger_pos(last, delay, &this.bars) <= grid.late;
+                && pos - trigger_pos(last, delay, this.sync_origin, &this.bars) <= grid.late;
             if !just_played {
                 this.reset_pending = true;
             } else if this.anchor != last {
@@ -1435,7 +1615,7 @@ impl Drumany {
                         0,
                         cap as usize,
                         pos,
-                        trigger_pos(step, delay, &this.bars) - pos,
+                        trigger_pos(step, delay, this.sync_origin, &this.bars) - pos,
                         grid.ms_to_steps,
                     );
                 }
@@ -1456,7 +1636,7 @@ impl Drumany {
         // Direct change, then hits, then the step, so a zero-delay hit is scheduled before it
         // is played.
         loop {
-            let step_pos = trigger_pos(step, delay, &self.bars);
+            let step_pos = trigger_pos(step, delay, self.sync_origin, &self.bars);
             let input_event = input
                 .get(next_input)
                 .filter(|e| grid.pos_of(timing(e)) <= step_pos);
@@ -1560,6 +1740,13 @@ impl Drumany {
                 continue;
             }
 
+            if self.ending && self.last_step.is_some() {
+                // Sync: the last step has had its time.
+                self.all_notes_off(out, offset as u32);
+                self.ended = true;
+                break;
+            }
+
             // A step trigger: pick the pattern, then decide what each row plays and schedule
             // it, delayed. A new key in Note mode counts from here.
             self.change_key(out, offset);
@@ -1621,7 +1808,7 @@ impl Drumany {
             let counter = step - self.anchor;
             // Gate with no control note held: the steps go by in silence.
             if !(midi_on && self.midi.active().is_none()) {
-                let gap = trigger_pos(step + 1, delay, &self.bars) - step_pos;
+                let gap = trigger_pos(step + 1, delay, self.sync_origin, &self.bars) - step_pos;
                 self.plan_step(
                     pattern,
                     &groove,
@@ -1636,6 +1823,7 @@ impl Drumany {
             }
 
             self.last_step = Some(step);
+            self.since_step = -(offset as i64);
             self.playhead.store(counter, Ordering::Relaxed);
             step += 1;
         }
@@ -1766,7 +1954,7 @@ impl Plugin for Drumany {
         self.midi.stop();
         self.triggers.clear();
         if self.mode_was == PlayMode::Note {
-            self.free_beat = None;
+            self.stop_triggered(false);
         }
         self.was_running = false;
     }
@@ -2983,6 +3171,287 @@ mod engine_tests {
             let expected: Vec<u8> = (0..5).map(|i| if i < old { 48 } else { 50 }).collect();
             assert_eq!(notes, expected);
         }
+    }
+
+    /// One row of synth mode with Sync on.
+    fn synced() -> Drumany {
+        let plugin = one_row_synth();
+        plugin.params.pattern.set_note_sync(true);
+        plugin
+    }
+
+    /// Every NoteOn and NoteOff, as (sample, on, note), while the host plays from `pos` (its sample
+    /// 0), looping `range` (in samples of its position) if there is one.
+    fn sent_playing(
+        plugin: &mut Drumany,
+        pos: i64,
+        to: i64,
+        range: Option<(i64, i64)>,
+        events: &[(i64, NoteEvent<()>)],
+    ) -> Vec<(i64, bool, u8)> {
+        let beat = |sample: i64| sample as f64 / (4 * STEP) as f64;
+        let mut sent = Vec::new();
+        let (mut start, mut pos) = (0, pos);
+        while start < to {
+            let len = (BLOCK as i64).min(to - start);
+            let input: Vec<_> = events
+                .iter()
+                .filter(|(at, _)| (start..start + len).contains(at))
+                .map(|&(at, e)| with_timing(e, (at - start) as u32))
+                .collect();
+            let transport = BlockTransport {
+                playing: true,
+                pos_beats: Some(beat(pos)),
+                tempo: Some(TEMPO),
+                loop_range: range.map(|(a, b)| (beat(a), beat(b))),
+            };
+            plugin.run_block(transport, len as u64, &input, &mut |e| match e {
+                NoteEvent::NoteOn { note, .. } => {
+                    sent.push((start + e.timing() as i64, true, note))
+                }
+                NoteEvent::NoteOff { note, .. } => {
+                    sent.push((start + e.timing() as i64, false, note))
+                }
+                _ => {}
+            });
+            start += len;
+            pos += len;
+            if let Some((a, b)) = range.filter(|&(_, b)| pos >= b) {
+                pos += a - b;
+            }
+        }
+        assert!(sent.windows(2).all(|w| w[0].0 <= w[1].0), "out of order");
+        sent
+    }
+
+    fn ons(sent: &[(i64, bool, u8)]) -> Vec<(i64, u8)> {
+        sent.iter().filter(|e| e.1).map(|e| (e.0, e.2)).collect()
+    }
+
+    /// The first key starts on the host's grid: at once if it is up to 30 ms late for a step,
+    /// otherwise at the next one. The rest of the steps are on the grid either way.
+    #[test]
+    fn sync_starts_on_the_hosts_grid() {
+        // The host's position at sample 0, not on a step.
+        for pos in [0, 2000, 17 * STEP + 333] {
+            let grid = |i: i64| i * STEP - pos % STEP;
+            for after in [1, 48, 700, 1400, 1500, 3000, 5000, 5999, 6000] {
+                let mut plugin = synced();
+                let key = grid(3) + after;
+                let sent = sent_playing(&mut plugin, pos, grid(8), None, &[(key, note_on(50))]);
+                let (first, rest) = if after <= 1440 {
+                    (key, 4)
+                } else {
+                    (grid(4), 5)
+                };
+                let mut expected = vec![(first, 50)];
+                expected.extend((rest..8).map(|i| (grid(i), 50)));
+                assert_eq!(ons(&sent), expected, "{pos}, {after}");
+            }
+        }
+        // The pattern starts from step 1 there, wherever the host is in its bar.
+        let mut plugin = synced();
+        plugin.params.pattern.slot(0).set_row_steps(NUM_ROWS - 1, 1);
+        let sent = sent_playing(&mut plugin, 0, at_step(30.0), None, &[(4000, note_on(48))]);
+        assert_eq!(ons(&sent), [(STEP, 48), (17 * STEP, 48)]);
+    }
+
+    /// While the first key waits the last one pressed counts, and one only tapped gets its step.
+    #[test]
+    fn sync_plays_what_was_pressed_while_it_waited() {
+        let keys = [
+            (2000, note_on(48)),
+            (2500, note_on(50)),
+            (3000, note_on(52)),
+            (3500, note_off(52)),
+        ];
+        let sent = sent_playing(&mut synced(), 0, at_step(2.5), None, &keys);
+        assert_eq!(ons(&sent), [(STEP, 50), (2 * STEP, 50)]);
+
+        let keys = [(2000, note_on(52)), (3500, note_off(52))];
+        let mut plugin = synced();
+        let sent = sent_playing(&mut plugin, 0, at_step(4.0), None, &keys);
+        assert_eq!(sent, [(STEP, true, 52), (STEP + STEP * 9 / 10, false, 52)]);
+        assert_eq!(plugin.params.pattern.running(), Running::Stopped);
+        // With Hold it goes on.
+        let mut plugin = synced();
+        plugin.test_hold = true;
+        let sent = sent_playing(&mut plugin, 0, at_step(3.5), None, &keys);
+        assert_eq!(ons(&sent), [(STEP, 52), (2 * STEP, 52), (3 * STEP, 52)]);
+    }
+
+    /// The last key let go: the step that plays has its whole length, and no other follows. A long
+    /// note ends where the next step would be.
+    #[test]
+    fn sync_lets_the_last_step_ring_out() {
+        for playing in [true, false] {
+            for after in [1, 240, 3000, 5900] {
+                for (gate, length) in [(50, STEP / 2), (90, STEP * 9 / 10), (400, STEP)] {
+                    let mut plugin = synced();
+                    let slot = plugin.params.pattern.slot(0);
+                    for step in 0..NUM_STEPS {
+                        slot.set_step_gate(NUM_ROWS - 1, step, gate);
+                    }
+                    let keys = [(0, note_on(48)), (2 * STEP + after, note_off(48))];
+                    let sent = if playing {
+                        sent_playing(&mut plugin, 0, at_step(6.0), None, &keys)
+                    } else {
+                        sent_events(&mut plugin, at_step(6.0), &keys)
+                    };
+                    let last = &sent[sent.len() - 2..];
+                    assert_eq!(
+                        last,
+                        [(2 * STEP, true, 48), (2 * STEP + length, false, 48)],
+                        "{playing}, {after}, {gate}"
+                    );
+                    assert_eq!(plugin.params.pattern.running(), Running::Stopped);
+                }
+            }
+        }
+    }
+
+    /// Melodies, the keys a little early or late and the old one let go before or after: every
+    /// step once, all on the grid.
+    #[test]
+    fn sync_keeps_loosely_played_melodies_on_the_grid() {
+        let mut seed = 7u64;
+        let mut random = move |below: i64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as i64 % below
+        };
+        for round in 0..200 {
+            let mut plugin = synced();
+            plugin.test_hold = round % 5 == 4;
+            let slot = plugin.params.pattern.slot(0);
+            for step in 0..NUM_STEPS {
+                slot.set_step_gate(NUM_ROWS - 1, step, [50, 90, 100][random(3) as usize]);
+            }
+            let mut events = Vec::new();
+            for i in 1..12 {
+                let beat = i * 4 * STEP;
+                let key = 48 + (i % 5) as u8;
+                events.push((beat + random(4000) - 2000, note_on(key)));
+                events.push((beat + 4 * STEP + random(4000) - 2500, note_off(key)));
+            }
+            events.sort_by_key(|e| e.0);
+            let sent = sent_playing(&mut plugin, 0, at_step(52.0), None, &events);
+            let on = ons(&sent);
+            assert!(on.len() > 30, "{round}");
+            let mut last = -1;
+            for &(at, _) in &on {
+                let late = at % STEP;
+                assert!(late <= 1440, "{round}: {late} after a step");
+                assert!(at / STEP > last, "{round}: step {last} twice");
+                // Only a first key is late, never a step of a pattern that plays.
+                if late > 0 {
+                    assert!(events.iter().any(|e| e.0 == at), "{round}: {at}");
+                }
+                last = at / STEP;
+            }
+            if !plugin.test_hold {
+                assert_eq!(sent.len(), 2 * on.len(), "every note ends");
+            }
+        }
+    }
+
+    /// Let go just after a step and the next key right after: the step isn't played twice.
+    #[test]
+    fn sync_never_plays_a_grid_step_twice() {
+        let step = 4 * STEP;
+        let keys = [
+            (0, note_on(48)),
+            (step + 200, note_off(48)),
+            (step + 900, note_on(50)),
+        ];
+        let sent = sent_playing(&mut synced(), 0, at_step(6.5), None, &keys);
+        let after: Vec<_> = ons(&sent).into_iter().filter(|e| e.0 >= step).collect();
+        assert_eq!(after, [(step, 48), (5 * STEP, 50), (6 * STEP, 50)]);
+        // Let go just before it: the new key is the first on it.
+        let keys = [
+            (0, note_on(48)),
+            (step - 200, note_off(48)),
+            (step + 900, note_on(50)),
+        ];
+        let sent = sent_playing(&mut synced(), 0, at_step(5.5), None, &keys);
+        let after: Vec<_> = ons(&sent).into_iter().filter(|e| e.0 >= step).collect();
+        assert_eq!(after, [(step + 900, 50), (5 * STEP, 50)]);
+    }
+
+    /// Round a loop the steps go on evenly. A loop that isn't whole steps long, and a jump, move
+    /// them onto the grid again.
+    #[test]
+    fn sync_follows_the_host_round_a_loop() {
+        let keys = [(100, note_on(48))];
+        let range = Some((4 * STEP, 20 * STEP));
+        let sent = sent_playing(&mut synced(), 4 * STEP, at_step(70.0), range, &keys);
+        let mut expected = vec![(100, 48)];
+        expected.extend((1..70).map(|i| (i * STEP, 48)));
+        assert_eq!(ons(&sent), expected);
+
+        // Ten and a third steps long.
+        let length = 10 * STEP + 2000;
+        let sent = sent_playing(&mut synced(), 0, 6 * length, Some((0, length)), &keys);
+        let late = |at: i64| (at % length) % STEP;
+        // (The host tells where it is once a block.)
+        assert!(ons(&sent)[1..].iter().all(|e| late(e.0) <= BLOCK as i64));
+        let count = ons(&sent).len() as i64;
+        assert!((6 * 10..=6 * 11).contains(&count), "{count}");
+    }
+
+    /// The steps that swing are the host's, not every other from where the pattern started.
+    #[test]
+    fn sync_swings_with_the_host() {
+        // The same steps, started on each of the host's.
+        let swung = |sample: i64| {
+            let step = (sample + 100).div_euclid(STEP);
+            step % 2 * 2000
+        };
+        for start in 0..4 {
+            let mut plugin = synced();
+            Arc::get_mut(&mut plugin.params).unwrap().swing = swing_param(66.666_67);
+            let key = start * STEP + 2100;
+            let sent = sent_playing(&mut plugin, 0, at_step(12.0), None, &[(key, note_on(48))]);
+            for (at, _) in &ons(&sent)[1..] {
+                assert!(((at % STEP) - swung(*at)).abs() <= 1, "{start}: {at}");
+            }
+            assert!(ons(&sent).len() >= 8);
+        }
+    }
+
+    /// Stopped, there is no grid: the key starts the pattern on its sample. Off, or with drums,
+    /// Sync changes nothing. The host starting moves the steps onto its grid.
+    #[test]
+    fn sync_needs_a_host_that_plays_and_synth_mode() {
+        let keys = [(1777, note_on(48)), (30000, note_on(50))];
+        let free = sent_events(&mut one_row_synth(), at_step(9.0), &keys);
+        assert_eq!(sent_events(&mut synced(), at_step(9.0), &keys), free);
+        for sync in [false, true] {
+            let drums = || {
+                let plugin = note_mode();
+                plugin.params.pattern.set_note_sync(sync);
+                plugin
+            };
+            let sent = sent_playing(&mut drums(), 0, at_step(4.0), None, &keys);
+            assert_eq!(ons(&sent)[..2], [(1777, 36), (1777 + STEP, 36)]);
+        }
+        let mut plugin = synced();
+        sent_events(&mut plugin, 6400, &[(1777, note_on(48))]);
+        let sent = sent_playing(&mut plugin, 0, at_step(6.0), None, &[]);
+        assert!(ons(&sent).iter().all(|e| e.0 % STEP == 0), "{sent:?}");
+        assert!(ons(&sent).len() >= 5);
+        // Turned off in the middle of it all nothing hangs.
+        let mut plugin = synced();
+        sent_playing(
+            &mut plugin,
+            100,
+            512,
+            None,
+            &[(0, note_on(48)), (300, note_off(48))],
+        );
+        plugin.params.pattern.set_note_sync(false);
+        assert!(ons(&sent_playing(&mut plugin, 612, at_step(4.0), None, &[])).is_empty());
     }
 
     #[test]

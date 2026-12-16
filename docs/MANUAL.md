@@ -161,7 +161,7 @@ From left to right:
   patterns as one MIDI clip (see [Dragging to Bitwig](#dragging-to-bitwig-linux-and-windows)).
 - **Reset** (above the pattern buttons): start the playing pattern over from step 1 at the next
   step (see [Reset to step 1](#reset-to-step-1)).
-- **Transport / Free / Note**, **Run** in Free and **Hold** in Note: what makes Drumany play (see
+- **Transport / Free / Note**, **Run** in Free, **Hold** and **Sync** in Note: what makes Drumany play (see
   [Play mode](#play-mode-transport-free-or-note)).
 - **120.00 BPM**: the tempo Drumany gets from Bitwig, only to look at. "– BPM" until Bitwig has
   told one.
@@ -510,6 +510,21 @@ pressed counts until you press another, which takes over at the next step as abo
 stop; if a key is still down, the pattern plays until you let it go. Hold is saved with your project,
 but nothing plays until the first key. It is also a parameter, for automation or a controller, and
 has nothing to do with **Latch** under MIDI control, which is about the notes for A–H.
+
+**Sync** (in synth mode, beside Hold) plays in time with Bitwig, for melodies over other tracks:
+
+- The first key waits for the next step on Bitwig's grid, as long as the pattern's Rate, and starts
+  the pattern from step 1 there. A key up to 30 ms after a step starts at once instead, and the
+  steps after it are on the grid.
+- The last step isn't cut when you let go of every key: it rings out, at the longest until the next
+  step would have come.
+- A new key takes over at the next step, as without Sync. One pressed just after a step is late for
+  it, so that step still plays in the old key.
+- Swing falls on the same steps as in Bitwig's bar, wherever you start.
+- A slow Rate makes the wait long: up to a whole bar at 1/1.
+
+While Bitwig is stopped there is no grid to follow, and the pattern starts exactly with the key. Sync
+is off to begin with, and saved with your project.
 
 Tip: Bitwig's **Note Latch** before Drumany also keeps the pattern playing after you release the
 key. Use one of them: with both on, turning one off doesn't stop the pattern.
@@ -953,6 +968,7 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
 | Transport / Free / Note, PATTERN panel | Click | Play with Bitwig's transport only, also on its own with Run, or while a MIDI note is held |
 | Run / Stop, PATTERN panel (Free) | Click | Start from step 1 or stop, while Bitwig is stopped |
 | Hold, PATTERN panel (Note) | Click | Keep playing after the key is let go; off stops |
+| Sync, PATTERN panel (Note, Synth) | Click | Start and play on Bitwig's grid |
 | Reset, PATTERN panel | Click | The playing pattern starts over from step 1 at the next step |
 | Length / Rate / Bars / Start note / Reset note | − / +, scroll, or drag up/down on the value (Shift: slower) | Change the value |
 | Length / Rate / Bars / Start note / Reset note | Double-click the value | Type a value (Enter keeps it, Esc cancels) |

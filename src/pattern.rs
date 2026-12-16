@@ -487,6 +487,7 @@ pub struct Pattern {
     /// GUI → audio thread: the Reset button was clicked.
     reset: AtomicBool,
     play_mode: AtomicU8,
+    note_sync: AtomicBool,
     /// GUI → audio thread: the Run button was clicked to start.
     run: AtomicBool,
     /// Audio thread → GUI: a [`Running`].
@@ -608,6 +609,7 @@ impl Default for Pattern {
             reset_note: AtomicU8::new(NO_NOTE),
             reset: AtomicBool::new(false),
             play_mode: AtomicU8::new(PlayMode::default().to_u8()),
+            note_sync: AtomicBool::new(false),
             run: AtomicBool::new(false),
             running: AtomicU8::new(Running::default().to_u8()),
             tempo: AtomicU32::new(0),
@@ -1002,6 +1004,15 @@ impl Pattern {
         self.play_mode.store(mode.to_u8(), Ordering::Relaxed);
     }
 
+    /// Note in synth mode: start on the host's grid, and let the last step ring out.
+    pub fn note_sync(&self) -> bool {
+        self.note_sync.load(Ordering::Relaxed)
+    }
+
+    pub fn set_note_sync(&self, on: bool) {
+        self.note_sync.store(on, Ordering::Relaxed);
+    }
+
     /// GUI: start running (the Run button, in Free). The Run parameter is set too, but it may
     /// be on already: the host's stop can't turn it off.
     pub fn request_run(&self) {
@@ -1099,6 +1110,7 @@ impl Pattern {
             midi_thru: self.midi_thru(),
             reset_note: self.reset_note(),
             play_mode: self.play_mode(),
+            note_sync: self.note_sync(),
             synth: self.synth_state(),
         }
     }
@@ -1126,6 +1138,7 @@ impl<'a> PersistentField<'a, PatternState> for Pattern {
         self.set_midi_thru(new_value.midi_thru);
         self.set_reset_note(new_value.reset_note);
         self.set_play_mode(new_value.play_mode);
+        self.set_note_sync(new_value.note_sync);
     }
 
     fn map<F, R>(&self, f: F) -> R
