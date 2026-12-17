@@ -2,7 +2,7 @@
 
 All notable changes to Drumany are listed here.
 
-## Unreleased
+## 0.15.0 – 2026-12-17
 
 - **Save** in the MIDI panel saves the shown pattern under a name of its own, in
   `Music/Drumany/Patterns`: steps, accents, ratchets, velocities, note lengths, length, row lengths
