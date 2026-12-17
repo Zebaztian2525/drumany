@@ -324,6 +324,22 @@ pub struct Text {
     /// The kit's name, left out of the row names: "Berlin 512".
     pub kit_name_removed: fn(&str) -> String,
 
+    // Saved patterns.
+    pub save_pattern: &'static str,
+    pub replace_pattern: &'static str,
+    pub pattern_name: &'static str,
+    pub save_pattern_tip: &'static str,
+    pub pattern_list_tip: &'static str,
+    pub no_drum_patterns: &'static str,
+    pub no_synth_patterns: &'static str,
+    pub pattern_needs_name: &'static str,
+    /// Name.
+    pub pattern_name_taken: fn(&str) -> String,
+    /// Name and folder.
+    pub pattern_saved: fn(&str, &str) -> String,
+    pub not_a_pattern: &'static str,
+    pub undo_load: fn(&str) -> String,
+
     // MIDI import.
     pub import: &'static str,
     pub import_summary: fn(&str, usize) -> String,
@@ -691,6 +707,22 @@ Drumany Helper.\nThe script goes in ~/Bitwig Studio/Controller Scripts/DrumanyHe
     no_pad_title: "No pad (has steps, kept in red)",
     kit_name_removed: |kit| format!("Kit name left out of the row names: {kit}"),
 
+    save_pattern: "Save",
+    replace_pattern: "Replace?",
+    pattern_name: "Name",
+    save_pattern_tip:
+        "Save the shown pattern to a file of its own, to load in any pattern and any \
+                       project: steps, accents, ratchets, velocities, note lengths, lengths and \
+                       Rate. Not the rows' notes and names.",
+    pattern_list_tip: "Saved patterns: click for the list, and on one to load it into the shown \
+                       pattern. Undo takes it back. A star after the name: changed since.",
+    no_drum_patterns: "No saved drum patterns yet",
+    no_synth_patterns: "No saved synth patterns yet",
+    pattern_needs_name: "Type a name, then Enter",
+    pattern_name_taken: |name| format!("{name} is already saved. Once more replaces it"),
+    pattern_saved: |name, dir| format!("Saved {name} in {dir}"),
+    not_a_pattern: "Not a pattern saved by Drumany",
+    undo_load: |name| format!("Load {name}"),
     import: "Import",
     import_summary: |mode, rows| format!("{mode}, {}", count(rows, "row", "rows")),
     import_length: |length| format!(", length {length}"),
@@ -1065,6 +1097,23 @@ Drumany Helper.\nSkriptet ska ligga i ~/Bitwig Studio/Controller Scripts/Drumany
     no_pad_title: "Ingen pad (har steg, står kvar i rött)",
     kit_name_removed: |kit| format!("Kitnamnet utelämnat i radnamnen: {kit}"),
 
+    save_pattern: "Spara",
+    replace_pattern: "Ersätt?",
+    pattern_name: "Namn",
+    save_pattern_tip: "Spara det visade mönstret i en egen fil, att läsa in i vilket mönster och \
+                       projekt som helst: steg, accenter, ratchets, velocity, notlängder, längder \
+                       och Rate. Inte radernas noter och namn.",
+    pattern_list_tip:
+        "Sparade mönster: klicka för listan, och på ett av dem för att läsa in det i \
+                       det visade mönstret. Ångra tar tillbaka det. En stjärna efter namnet: \
+                       ändrat sedan dess.",
+    no_drum_patterns: "Inga sparade trummönster än",
+    no_synth_patterns: "Inga sparade synthmönster än",
+    pattern_needs_name: "Skriv ett namn och tryck Enter",
+    pattern_name_taken: |name| format!("{name} finns redan. En gång till ersätter det"),
+    pattern_saved: |name, dir| format!("Sparade {name} i {dir}"),
+    not_a_pattern: "Inte ett mönster sparat av Drumany",
+    undo_load: |name| format!("Läs in {name}"),
     import: "Import",
     import_summary: |mode, rows| format!("{mode}, {}", count(rows, "rad", "rader")),
     import_length: |length| format!(", längd {length}"),

@@ -21,6 +21,7 @@ use crate::pattern::{
     MIN_GATE, NUM_ROWS, NUM_STEPS,
 };
 use crate::pattern_bar::{self, PatternBarUi};
+use crate::pattern_library::LibraryUi;
 use crate::play_mode::{PlayMode, Running};
 use crate::DrumanyParams;
 use nih_plug::prelude::{Editor, ParamSetter};
@@ -135,6 +136,8 @@ pub(crate) const BUTTON_FONT_SIZE: f32 = 11.0;
 const VALUE_FONT_SIZE: f32 = 11.0;
 /// Space between the import status text and the MIDI settings.
 const MIDI_SETTINGS_GAP: f32 = 16.0;
+/// Half the width kept for the MIDI panel's title; the status is left of it.
+const MIDI_TITLE_ROOM: f32 = 24.0;
 /// The A–H drag handle: room on each side, the grip's dots (two columns, spacing, radius) and the
 /// room between the grip and "A–H".
 const DRAG_HANDLE_PADDING: f32 = 6.0;
@@ -203,6 +206,8 @@ pub(crate) struct EditorUi {
     /// Draw 1–4 in the GRID strip: a drawing drag lights every this many steps. Not saved.
     draw_every: usize,
     import: ImportUi,
+    /// Saved patterns: Save and the name box in the MIDI panel.
+    library: LibraryUi,
     /// Pad names from Bitwig.
     pads: PadsUi,
     /// A drag drawing or erasing steps, while the left button is down.
@@ -274,6 +279,7 @@ pub fn create(
             colours_open: false,
             draw_every: 1,
             import: ImportUi::default(),
+            library: LibraryUi::default(),
             pads: PadsUi::default(),
             paint: None,
             press_modifiers: egui::Modifiers::NONE,
@@ -444,13 +450,30 @@ pub(crate) fn draw_editor(
     // MIDI import on the left, MIDI control on the right.
     let midi = panel(ui, midi_panel, s, t().midi_panel);
     let midi_left = pattern_bar::draw_midi_settings(ui, midi, s, &params.pattern);
-    import_panel::draw_toolbar(
+    let buttons = import_panel::draw_toolbar(
         ui,
         midi.with_max_x(midi_left - MIDI_SETTINGS_GAP * s),
         s,
         editor_ui.patterns.shown,
         &mut editor_ui.import,
     );
+    // Between them the saved patterns.
+    let room = Rect::from_min_max(
+        Pos2::new(buttons + MIDI_SETTINGS_GAP * s, midi.top()),
+        Pos2::new(midi_left - MIDI_SETTINGS_GAP * s, midi.bottom()),
+    );
+    let shown = editor_ui.patterns.shown;
+    let told =
+        crate::pattern_library::draw(ui, room, s, &params.pattern, shown, &mut editor_ui.library);
+    if let Some(told) = told {
+        editor_ui.import.set_status(told);
+    }
+    // What the last import, export or save did, in the title strip, left of the title.
+    let status = Rect::from_min_max(
+        Pos2::new(midi.left(), midi_panel.top()),
+        Pos2::new(midi_panel.center().x - MIDI_TITLE_ROOM * s, midi.top()),
+    );
+    import_panel::draw_status(ui, status, s, &editor_ui.import);
 
     // An answer from Bitwig, whatever is shown; after an import, the match to the kit.
     if editor_ui.import.take_imported() && editor_ui.import.match_kit && !params.pattern.is_synth()
@@ -2944,6 +2967,7 @@ mod tests {
                 colours_open: false,
                 draw_every: 1,
                 import,
+                library: LibraryUi::default(),
                 // The longest message: no reply from Bitwig (start size); a match (smallest).
                 pads: PadsUi::preview(lane_row.is_none() && width == WIDTH, &params.pattern),
                 paint: None,
@@ -2978,6 +3002,7 @@ mod tests {
                 colours_open: true,
                 draw_every: 1,
                 import,
+                library: LibraryUi::default(),
                 pads: PadsUi::default(),
                 paint: None,
                 press_modifiers: egui::Modifiers::NONE,
@@ -3026,6 +3051,7 @@ mod tests {
                 colours_open: false,
                 draw_every: 1,
                 import,
+                library: LibraryUi::default(),
                 pads: PadsUi::default(),
                 paint: None,
                 press_modifiers: egui::Modifiers::NONE,
@@ -3056,6 +3082,8 @@ mod tests {
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Shown {
         Grid,
+        /// The grid, with a name being typed for Save that is taken.
+        Saving,
         /// The import browser, spread across patterns or not.
         Import(bool),
         Favorites,
@@ -3086,8 +3114,9 @@ mod tests {
         columns
     }
 
-    const EVERY_PANEL: [Shown; 15] = [
+    const EVERY_PANEL: [Shown; 16] = [
         Shown::Grid,
+        Shown::Saving,
         Shown::FewColumns(false),
         Shown::FewColumns(true),
         Shown::Synth,
@@ -3137,6 +3166,7 @@ mod tests {
             Shown::ImportFile(tagged) => import_ui.open_file_for_test(tagged),
             Shown::SynthImport => import_ui.open_file_for_test(false),
             Shown::Grid
+            | Shown::Saving
             | Shown::Colours
             | Shown::Velocity
             | Shown::Gate
@@ -3168,6 +3198,7 @@ mod tests {
             colours_open: matches!(shown, Shown::Colours),
             draw_every: 1,
             import,
+            library: LibraryUi::for_test(&params.pattern, shown == Shown::Saving),
             pads: PadsUi::preview(false, &params.pattern),
             paint: None,
             press_modifiers: egui::Modifiers::NONE,
@@ -3658,6 +3689,7 @@ mod tests {
                 colours_open: panel == "colours",
                 draw_every: 1,
                 import,
+                library: LibraryUi::default(),
                 pads: PadsUi::default(),
                 paint: None,
                 press_modifiers: egui::Modifiers::NONE,
@@ -3716,6 +3748,7 @@ mod tests {
             colours_open: false,
             draw_every: 1,
             import: ImportUi::default(),
+            library: LibraryUi::default(),
             pads: PadsUi::default(),
             paint: None,
             press_modifiers: egui::Modifiers::NONE,
@@ -3826,6 +3859,7 @@ mod tests {
             colours_open: false,
             draw_every: 1,
             import: ImportUi::default(),
+            library: LibraryUi::default(),
             pads: PadsUi::default(),
             paint: None,
             press_modifiers: egui::Modifiers::NONE,
@@ -4664,6 +4698,7 @@ mod tests {
             colours_open: false,
             draw_every: 1,
             import: ImportUi::default(),
+            library: LibraryUi::default(),
             pads: PadsUi::default(),
             paint: None,
             press_modifiers: egui::Modifiers::NONE,
@@ -4720,6 +4755,7 @@ mod tests {
             colours_open: false,
             draw_every: 1,
             import: ImportUi::default(),
+            library: LibraryUi::default(),
             pads: PadsUi::default(),
             paint: None,
             press_modifiers: egui::Modifiers::NONE,
@@ -5520,5 +5556,60 @@ mod tests {
             let width = text_width(&ctx, &name);
             assert!(width <= room, "{name:?} is {width} px, room for {room}");
         }
+    }
+
+    /// Save with a typed name, change the pattern, and load it back from the list, with clicks.
+    #[test]
+    fn save_a_pattern_and_load_it_from_the_list() {
+        let dir = crate::pattern_library::tests::test_folder("clicks");
+        let (ctx, params, mut ui) = empty_editor();
+        let none = egui::Modifiers::NONE;
+        let slot = params.pattern.slot(0);
+        slot.set_step(3, 4, true);
+        slot.set_ratchet(3, 4, 2);
+        let saved = slot.snapshot();
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: none,
+        };
+        let click = |ui: &mut EditorUi, id: &str| click(&ctx, &params, ui, Id::new(id), none, none);
+
+        // Esc saves nothing.
+        click(&mut ui, "pattern-save");
+        let typed = vec![egui::Event::Text("No".into()), key(egui::Key::Escape)];
+        frame(&ctx, &params, &mut ui, typed, none);
+        frame(&ctx, &params, &mut ui, vec![], none);
+        assert!(!dir.exists());
+
+        click(&mut ui, "pattern-save");
+        let typed = vec![egui::Event::Text("Groove".into()), key(egui::Key::Enter)];
+        frame(&ctx, &params, &mut ui, typed, none);
+        frame(&ctx, &params, &mut ui, vec![], none);
+        assert!(dir.join("Groove.drumany").is_file());
+        assert_eq!(slot.snapshot(), saved);
+        assert_eq!(ui.history.undo_label(), None, "saving is no change");
+
+        slot.clear();
+        slot.set_step(0, 0, true);
+        frame(&ctx, &params, &mut ui, vec![], none);
+        let changed = slot.snapshot();
+        click(&mut ui, "pattern-name");
+        assert_eq!(slot.snapshot(), changed);
+        let row = Id::new(("pattern-row", "Groove"));
+        super::tests::click(&ctx, &params, &mut ui, row, none, none);
+        assert_eq!(
+            slot.snapshot(),
+            saved,
+            "loaded, and no step under the list changed"
+        );
+        assert!(!ctx.memory(|mem| mem.any_popup_open()));
+        assert_eq!(ui.history.undo_label(), Some("Load Groove"));
+        ui.history.undo(&params.pattern);
+        assert_eq!(slot.snapshot(), changed);
+        ui.history.redo(&params.pattern);
+        assert_eq!(slot.snapshot(), saved);
     }
 }

@@ -18,6 +18,7 @@ Bitwig's transport.
   accent samples (such as 808 "BD Acc" pads)
 - Eight patterns A–H, each with its own length and Rate as a note value (1/1 to 1/32T,
   including 8th, 16th and 32nd triplets)
+- Save patterns under names of their own and load them in any project
 - Polymeter: any row can loop on its own length
 - A row menu to copy, paste, move, fill (every 2nd, 3rd, 4th or 8th step) or clear a row's
   steps, and drag-drawing of every 2nd, 3rd or 4th step

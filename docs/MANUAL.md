@@ -197,9 +197,11 @@ From left to right:
 ![The MIDI panel](images/midi.png)
 
 - **Import** opens the MIDI file browser (see [Importing MIDI](#8-importing-midi)). After an
-  import, a short summary appears next to it.
+  import, a short summary appears above it.
 - **Export** saves the shown pattern, or all of A–H, as a MIDI file (see [Exporting
   MIDI](#9-exporting-midi)).
+- **Save** and the name box beside it: your saved patterns (see [Saving
+  patterns](#saving-patterns)).
 - On the right: the MIDI control settings (see [MIDI control](#7-midi-control)).
 
 ### GRID
@@ -536,6 +538,25 @@ key. Use one of them: with both on, turning one off doesn't stop the pattern.
 - **Clear** empties the shown pattern. Its length, row lengths, Rate, Bars and In chain stay.
 
 Copy A to B and change a few steps: a quick way to make a fill.
+
+### Saving patterns
+
+**Save** in the MIDI panel keeps the shown pattern in a file of its own, for any pattern in any
+project. Type a name and press Enter (or click Save again); Escape saves nothing. If the name is
+taken, the button says **Replace?**: once more replaces the saved pattern, or type another name.
+
+The box beside Save shows the name, with a star when the pattern has changed since. Click the box
+for the list, then a pattern in it to load it into the shown pattern, replacing what is there.
+**Undo** brings that back. Loading while the pattern plays changes it at once.
+
+- A saved pattern has its steps, accents, ratchets, velocities, note lengths, length, row lengths
+  and Rate. Not Bars or In chain, and not the rows' notes, names or scale, which all eight patterns
+  share.
+- The list shows drum patterns in drum mode and synth patterns in synth mode. A synth pattern plays
+  in the root and scale you have chosen.
+- The files are in `Drumany/Patterns` in your music folder, named after the pattern
+  (`Groove 1.drumany`). Rename, delete or copy them in your file manager; the list is read again
+  each time you open it.
 
 ### Rate per pattern
 
@@ -937,6 +958,8 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
 | Row name | Double-click | Rename (Enter keeps, Escape cancels) |
 | Row name | Hover | The whole name, when it ends in "…" |
 | Row name | Right-click | Row menu: copy, paste, move, fill or clear the row's steps (shown pattern) |
+| Save (MIDI) | Click | Save the shown pattern under a name (Enter saves, Escape cancels) |
+| Name box (MIDI) | Click | The saved patterns: click one to load it |
 | Column headings, or Columns | Right-click / Click | Choose the columns shown (M and S always stay) |
 | M / S | Click | Mute / solo the row (all patterns) |
 | V | Click | Open/close the row's velocity lane |

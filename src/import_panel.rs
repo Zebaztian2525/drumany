@@ -52,7 +52,7 @@ pub struct ImportUi {
     pub match_kit: bool,
     /// An import just happened (the editor starts the match to the kit).
     imported: bool,
-    /// What the last import or export did, shown next to the buttons.
+    /// What the last import, export or saved pattern did, shown in the MIDI title strip.
     status: Option<String>,
     /// The export dialog, when open (never together with the import browser).
     pub export: Option<ExportDialog>,
@@ -540,7 +540,7 @@ fn paragraph(ui: &egui::Ui, pos: Pos2, width: f32, s: f32, text: String, color: 
 }
 
 /// "Import", "Export" and what the last of them did.
-pub fn draw_toolbar(ui: &egui::Ui, rect: Rect, s: f32, shown: usize, import: &mut ImportUi) {
+pub fn draw_toolbar(ui: &egui::Ui, rect: Rect, s: f32, shown: usize, import: &mut ImportUi) -> f32 {
     let button = |x: f32, width: f32| {
         Rect::from_min_size(
             Pos2::new(x, rect.top()),
@@ -583,19 +583,20 @@ pub fn draw_toolbar(ui: &egui::Ui, rect: Rect, s: f32, shown: usize, import: &mu
         import.browser = None;
     }
     crate::help::tip_at(ui, button(x, IMPORT_BUTTON_WIDTH), "export", t().export_tip);
-    x += (IMPORT_BUTTON_WIDTH + 6.0) * s;
+    x + IMPORT_BUTTON_WIDTH * s
+}
 
-    if let Some(status) = &import.status {
-        let area = rect.with_min_x(x + 6.0 * s);
-        let drawn = ui.painter().with_clip_rect(area).text(
-            Pos2::new(area.left(), area.center().y),
-            Align2::LEFT_CENTER,
-            status,
-            FontId::proportional(BUTTON_FONT_SIZE * s),
-            DIM_TEXT,
-        );
-        crate::widgets::log_text(status, area, drawn, false);
-    }
+/// What the last import, export or saved pattern did, in `area`.
+pub fn draw_status(ui: &egui::Ui, area: Rect, s: f32, import: &ImportUi) {
+    let Some(status) = &import.status else { return };
+    let drawn = ui.painter().with_clip_rect(area).text(
+        area.left_center(),
+        Align2::LEFT_CENTER,
+        status,
+        FontId::proportional(BUTTON_FONT_SIZE * s),
+        DIM_TEXT,
+    );
+    crate::widgets::log_text(status, area, drawn, false);
 }
 
 /// "General MIDI, 4 rows, length 32" (one pattern) or "General MIDI, 6 rows" (several), for the

@@ -25,6 +25,7 @@ mod midi_import;
 mod pad_names;
 mod pattern;
 mod pattern_bar;
+mod pattern_library;
 mod play_mode;
 #[cfg(test)]
 mod preview;

@@ -34,6 +34,32 @@ pub fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
+/// The user's music folder: the one the system names (Linux: `user-dirs.dirs`, where it can be
+/// called "Musik"), else `Music` in the home folder.
+#[cfg_attr(test, allow(dead_code))]
+pub fn music_dir() -> PathBuf {
+    let home = home_dir();
+    let named = (!cfg!(windows) && !cfg!(target_os = "macos"))
+        .then(|| std::fs::read_to_string(config_dir().join("user-dirs.dirs")).ok())
+        .flatten()
+        .and_then(|text| named_music_dir(&text, &home));
+    named.unwrap_or_else(|| home.join("Music"))
+}
+
+/// `XDG_MUSIC_DIR="$HOME/Musik"` in `text`. The home folder itself means there is none.
+fn named_music_dir(text: &str, home: &Path) -> Option<PathBuf> {
+    let value = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("XDG_MUSIC_DIR="))?
+        .trim()
+        .trim_matches('"');
+    let path = match value.strip_prefix("$HOME") {
+        Some(rest) => home.join(rest.trim_start_matches('/')),
+        None => PathBuf::from(value),
+    };
+    (path.is_absolute() && path != home).then_some(path)
+}
+
 /// An absolute path from environment variable `var`.
 fn env_dir(var: &str) -> Option<PathBuf> {
     std::env::var_os(var)
@@ -347,6 +373,19 @@ mod tests {
         write(HIDDEN_COLUMNS, serde_json::json!(["note", 3]));
         assert_eq!(hidden_columns(), ["note"]);
         assert_eq!(language().as_deref(), Some("EN"));
+    }
+
+    #[test]
+    fn the_music_folder_is_the_one_the_system_names() {
+        let home = Path::new("/home/x");
+        let named = |text: &str| named_music_dir(text, home);
+        let musik = Some(PathBuf::from("/home/x/Musik"));
+        assert_eq!(named("# dirs\nXDG_MUSIC_DIR=\"$HOME/Musik\"\n"), musik);
+        let disk = Some(PathBuf::from("/disk/music"));
+        assert_eq!(named("XDG_MUSIC_DIR=\"/disk/music\""), disk);
+        for none in ["", "XDG_MUSIC_DIR=\"$HOME/\"", "XDG_MUSIC_DIR=\"music\""] {
+            assert_eq!(named(none), None, "{none}");
+        }
     }
 
     #[test]
