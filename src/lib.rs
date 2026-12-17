@@ -1785,6 +1785,21 @@ impl Drumany {
                     self.before_reset = None;
                 }
             }
+            // A saved pattern waiting for the bar starts there from its step 1, like a pattern
+            // change; in a chain it keeps the chain's count. No longer playing: nothing to wait for.
+            if let Some(p) = pattern.waiting_load() {
+                let bar = self.bars.bar_of(step);
+                if p != self.current {
+                    pattern.land_load(p);
+                } else if step == self.bars.bar_start(bar) && pattern.land_load(p) {
+                    let chained =
+                        !midi_on && pattern.auto_advance() && pattern.chain_at(bar).is_some();
+                    if !chained {
+                        self.anchor = step;
+                        self.before_reset = None;
+                    }
+                }
+            }
             // Reset to step 1, also by a note up to a sample after this step (see `ask_reset`).
             let reset_now = self.reset_pending
                 || input[next_input..]
@@ -2296,6 +2311,92 @@ mod engine_tests {
 
     fn steps(notes: &[(f64, usize, usize)]) -> Vec<usize> {
         notes.iter().map(|n| n.2).collect()
+    }
+
+    /// A pattern of one row, on every step, whose velocities count the steps from `from`.
+    fn counting(from: u8, length: u8) -> state::SlotState {
+        let mut saved = state::SlotState::empty();
+        saved.steps[0] = u32::MAX;
+        saved.length = length;
+        for (step, velocity) in saved.velocities[0].iter_mut().enumerate() {
+            *velocity = from + step as u8 + 1;
+        }
+        saved
+    }
+
+    #[test]
+    fn a_saved_pattern_starts_at_the_next_bar_from_step_1() {
+        let mut plugin = setup();
+        let params = plugin.params.clone();
+        let pattern = &params.pattern;
+        // Five steps: out of step with the bar, which the new one isn't.
+        pattern.slot(0).set_content(&counting(0, 5));
+        let first = played(&run(&mut plugin, 0, at_step(4.5), true, &[]));
+        pattern.load_at_bar(0, &counting(50, 7));
+        let rest = played(&run(&mut plugin, at_step(4.5), at_step(40.0), true, &[]));
+        let all = steps(&[first, rest].concat());
+        let expected: Vec<usize> = (0..40)
+            .map(|step| match step {
+                0..16 => step % 5,
+                _ => 50 + (step - 16) % 7,
+            })
+            .collect();
+        assert_eq!(all, expected);
+        assert_eq!(pattern.waiting_load(), None);
+    }
+
+    #[test]
+    fn a_saved_patterns_rate_comes_with_it() {
+        let mut plugin = setup();
+        let params = plugin.params.clone();
+        let mut saved = counting(50, 8);
+        params.pattern.slot(0).set_content(&counting(0, 16));
+        params.pattern.slot(1).set_rate(rate::parse("1/8"));
+        saved.rate = params.pattern.slot(1).snapshot().rate;
+        run(&mut plugin, 0, at_step(3.5), true, &[]);
+        params.pattern.load_at_bar(0, &saved);
+        let notes = played(&run(&mut plugin, at_step(3.5), at_step(32.0), true, &[]));
+        let new: Vec<_> = notes.into_iter().filter(|n| n.2 >= 50).collect();
+        assert_eq!(steps(&new), (50..58).collect::<Vec<_>>());
+        assert!(new
+            .iter()
+            .enumerate()
+            .all(|(i, n)| n.0 == 16.0 + 2.0 * i as f64));
+    }
+
+    #[test]
+    fn a_saved_pattern_for_one_no_longer_playing_doesnt_wait() {
+        let mut plugin = setup();
+        let params = plugin.params.clone();
+        run(&mut plugin, 0, at_step(2.5), true, &[]);
+        params.pattern.load_at_bar(3, &counting(50, 8));
+        run(&mut plugin, at_step(2.5), at_step(4.0), true, &[]);
+        assert_eq!(params.pattern.take_landed().map(|(p, _)| p), Some(3));
+        assert_eq!(params.pattern.slot(3).length(), 8);
+    }
+
+    #[test]
+    fn in_a_chain_a_saved_pattern_keeps_the_chains_count() {
+        let mut plugin = setup();
+        let params = plugin.params.clone();
+        let pattern = &params.pattern;
+        pattern.set_auto_advance(true);
+        pattern.slot(0).set_bars(4);
+        pattern.slot(0).set_in_chain(true);
+        pattern.slot(0).set_content(&counting(0, 7));
+        run(&mut plugin, 0, at_step(2.5), true, &[]);
+        pattern.load_at_bar(0, &counting(50, 7));
+        let notes = steps(&played(&run(
+            &mut plugin,
+            at_step(2.5),
+            at_step(48.0),
+            true,
+            &[],
+        )));
+        let expected: Vec<usize> = (3..48)
+            .map(|step| if step < 16 { step % 7 } else { 50 + step % 7 })
+            .collect();
+        assert_eq!(notes, expected);
     }
 
     #[test]

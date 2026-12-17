@@ -7,7 +7,9 @@ All notable changes to Drumany are listed here.
 - **Save** in the MIDI panel saves the shown pattern under a name of its own, in
   `Music/Drumany/Patterns`: steps, accents, ratchets, velocities, note lengths, length, row lengths
   and Rate. The name box beside it lists the saved patterns; click one to load it into the shown
-  pattern, in any project. Undo takes it back.
+  pattern, in any project.
+- **◀ ▶** beside the name box step through the saved patterns. While the pattern plays, the new one
+  comes in at the next bar, from its step 1. Undo goes back to what you had before browsing.
 - What the last import or export did is now shown in the MIDI panel's title strip.
 
 ## 0.14.0 – 2026-12-16

@@ -359,6 +359,12 @@ pub(crate) fn draw_editor(
             }
         }
     });
+    if playhead.is_none() {
+        // No bar comes: a saved pattern waiting for one is loaded now.
+        if let Some(p) = params.pattern.waiting_load() {
+            params.pattern.land_load(p);
+        }
+    }
     editor_ui.history.begin(&params.pattern);
     shortcuts(ui, &params.pattern, &mut editor_ui.history);
     // Files dropped on the window: a .mid opens in the import panel.
@@ -463,8 +469,16 @@ pub(crate) fn draw_editor(
         Pos2::new(midi_left - MIDI_SETTINGS_GAP * s, midi.bottom()),
     );
     let shown = editor_ui.patterns.shown;
-    let told =
-        crate::pattern_library::draw(ui, room, s, &params.pattern, shown, &mut editor_ui.library);
+    let told = crate::pattern_library::draw(
+        ui,
+        room,
+        s,
+        &params.pattern,
+        shown,
+        playhead.is_some(),
+        &mut editor_ui.library,
+        &mut editor_ui.history,
+    );
     if let Some(told) = told {
         editor_ui.import.set_status(told);
     }
@@ -5600,6 +5614,10 @@ mod tests {
         assert_eq!(slot.snapshot(), changed);
         let row = Id::new(("pattern-row", "Groove"));
         super::tests::click(&ctx, &params, &mut ui, row, none, none);
+        // It plays (see `frame`), so it waits for the bar.
+        assert_eq!(slot.snapshot(), changed);
+        assert!(params.pattern.land_load(0));
+        frame(&ctx, &params, &mut ui, vec![], none);
         assert_eq!(
             slot.snapshot(),
             saved,
@@ -5611,5 +5629,13 @@ mod tests {
         assert_eq!(slot.snapshot(), changed);
         ui.history.redo(&params.pattern);
         assert_eq!(slot.snapshot(), saved);
+
+        // ▶ with another pattern shown than the one that plays: at once.
+        ui.patterns.shown = 2;
+        click(&mut ui, "pattern-next");
+        assert_eq!(params.pattern.slot(2).snapshot().steps, saved.steps);
+        assert_eq!(params.pattern.waiting_load(), None);
+        click(&mut ui, "pattern-previous");
+        assert_eq!(params.pattern.slot(2).snapshot().steps, saved.steps);
     }
 }

@@ -15,10 +15,11 @@
 //! GUI thread only.
 
 use crate::editor::corner_radius;
+use crate::history::History;
 use crate::i18n::t;
-use crate::pattern::{Pattern, NUM_PATTERNS};
+use crate::pattern::{Pattern, Slot, NUM_PATTERNS};
 use crate::state::{PatternState, SlotState};
-use crate::theme::{BACKGROUND, DIM_TEXT, STEP_OFF, TEXT};
+use crate::theme::{BACKGROUND, DIM_TEXT, ORANGE, STEP_OFF, TEXT};
 use crate::widgets::{log_text, text_button, text_width};
 use nih_plug::params::persist::PersistentField;
 use nih_plug_egui::egui::{self, Align2, Color32, FontId, Id, Key, Pos2, Rect, Sense, Vec2};
@@ -33,6 +34,7 @@ const MAX_NAME_CHARS: usize = 60;
 
 const BUTTON_PADDING: f32 = 8.0;
 const GAP: f32 = 4.0;
+const ARROW_WIDTH: f32 = 16.0;
 const FONT_SIZE: f32 = crate::editor::BUTTON_FONT_SIZE;
 /// The name box is never wider than this, so it stays a box in a wide window.
 const NAME_WIDTH: f32 = 240.0;
@@ -46,16 +48,28 @@ fn folder() -> PathBuf {
     crate::config::music_dir().join("Drumany").join("Patterns")
 }
 
+/// Tests: the folder instead of the user's, gone with the test (each has its own thread).
+#[cfg(test)]
+#[derive(Default)]
+struct TestFolder(Option<PathBuf>);
+
+#[cfg(test)]
+impl Drop for TestFolder {
+    fn drop(&mut self) {
+        if let Some(dir) = self.0.as_ref().and_then(|patterns| patterns.parent()) {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
 #[cfg(test)]
 thread_local! {
-    /// Tests: the folder instead of the user's.
-    pub static TEST_FOLDER: std::cell::RefCell<PathBuf> =
-        std::cell::RefCell::new(PathBuf::from("/nonexistent/drumany-test"));
+    static TEST_FOLDER: std::cell::RefCell<TestFolder> = Default::default();
 }
 
 #[cfg(test)]
 fn folder() -> PathBuf {
-    TEST_FOLDER.with(|folder| folder.borrow().clone())
+    TEST_FOLDER.with(|folder| folder.borrow().0.clone().unwrap_or_default())
 }
 
 /// A file name for a typed pattern name, without its extension; None if nothing is left. Left out:
@@ -138,6 +152,8 @@ fn parse(bytes: &[u8]) -> Option<Saved> {
     value.get("patterns")?.get(0)?.get("steps")?.as_array()?;
     let state: PatternState = serde_json::from_value(value).ok()?;
     let [slot, ..] = state.patterns;
+    // As a pattern has it (no row accent without its step), so the two compare equal.
+    let slot = Slot::new(&slot).snapshot();
     Some(Saved {
         synth: state.synth.on,
         slot,
@@ -225,20 +241,70 @@ impl LibraryUi {
         }
     }
 
-    /// Put a saved pattern in pattern `shown`. What to tell if that fails.
-    fn load(&mut self, name: &str, pattern: &Pattern, shown: usize) -> Option<String> {
+    /// Put a saved pattern in pattern `shown`, at once or (`at_bar`) at the next bar start. What
+    /// to tell if that fails.
+    fn load(
+        &mut self,
+        name: &str,
+        pattern: &Pattern,
+        shown: usize,
+        at_bar: bool,
+        history: &mut History,
+    ) -> Option<String> {
         match read(&path_of(&folder(), name)) {
             Ok(saved) => {
+                // Instead of one still waiting; one that landed just now is in the history first.
+                let waited = pattern.waiting_load() == Some(shown);
+                if waited || at_bar {
+                    pattern.cancel_load();
+                    history.land(pattern);
+                }
                 let slot = pattern.slot(shown);
-                let named = self.named(pattern, shown).cloned();
-                self.before[shown] = Some((slot.snapshot(), named));
-                slot.set_content(&saved.slot);
-                crate::history::label((t().undo_load)(name));
-                self.names[shown] = Some((name.to_owned(), slot.snapshot()));
+                let now = slot.snapshot();
+                let last = self.names[shown].as_ref();
+                // Browsing on from a saved pattern as it was loaded (or that never landed):
+                // Undo goes back to before it, and so does the name.
+                let browsing = waited || last.is_some_and(|(_, saved)| same(&now, saved));
+                if !browsing || self.before[shown].is_none() {
+                    let named = self.named(pattern, shown).cloned();
+                    self.before[shown] = Some((now, named));
+                }
+                let label = (t().undo_load)(name);
+                if at_bar {
+                    pattern.load_at_bar(shown, &saved.slot);
+                    history.wait_for(label);
+                } else {
+                    slot.set_content(&saved.slot);
+                    crate::history::loaded(label, shown);
+                }
+                self.names[shown] = Some((name.to_owned(), saved.slot));
                 None
             }
             Err(e) => Some(format!("{name}: {e}")),
         }
+    }
+
+    /// ◀ ▶: load the next saved pattern, or the one before, in the list's order and round its
+    /// ends. With none loaded yet, the first or the last.
+    fn step(
+        &mut self,
+        forward: bool,
+        pattern: &Pattern,
+        shown: usize,
+        at_bar: bool,
+        history: &mut History,
+    ) -> Option<String> {
+        let names = list(&folder(), pattern.is_synth());
+        if names.is_empty() {
+            return Some(none_saved(pattern.is_synth()).into());
+        }
+        let current = if pattern.waiting_load() == Some(shown) {
+            self.names[shown].as_ref()
+        } else {
+            self.named(pattern, shown)
+        };
+        let next = neighbour(&names, current.map(|(name, _)| name.as_str()), forward);
+        self.load(&names[next], pattern, shown, at_bar, history)
     }
 
     /// The saved pattern that pattern `shown` is or comes from.
@@ -258,6 +324,11 @@ impl LibraryUi {
 
     /// The name box's text: the name, with a star once the pattern is changed, or "–".
     fn shown_name(&self, pattern: &Pattern, shown: usize) -> String {
+        if pattern.waiting_load() == Some(shown) {
+            if let Some((name, _)) = &self.names[shown] {
+                return name.clone();
+            }
+        }
         let Some((name, saved)) = self.named(pattern, shown) else {
             return "–".into();
         };
@@ -266,6 +337,28 @@ impl LibraryUi {
         } else {
             format!("{name}*")
         }
+    }
+}
+
+/// Where `names` (in order) goes on from `current`, which may be gone from it.
+fn neighbour(names: &[String], current: Option<&str>, forward: bool) -> usize {
+    let last = names.len() - 1;
+    let Some(current) = current else {
+        return if forward { 0 } else { last };
+    };
+    let key = |name: &str| (name.to_lowercase(), name.to_owned());
+    match names.binary_search_by_key(&key(current), |name| key(name)) {
+        Ok(i) | Err(i) if !forward => i.checked_sub(1).unwrap_or(last),
+        Ok(i) => (i + 1) % names.len(),
+        Err(i) => i % names.len(),
+    }
+}
+
+fn none_saved(synth: bool) -> &'static str {
+    if synth {
+        t().no_synth_patterns
+    } else {
+        t().no_drum_patterns
     }
 }
 
@@ -279,17 +372,21 @@ fn same(a: &SlotState, b: &SlotState) -> bool {
     a == *b
 }
 
-/// Save and the name box, from the left of `rect`. Returns something to tell in the MIDI panel's
-/// status.
+/// Save, ◀, the name box and ▶, from the left of `rect`. `running`: steps go by, so a pattern
+/// that plays changes at the next bar. Returns something to tell in the MIDI panel's status.
+#[allow(clippy::too_many_arguments)]
 pub fn draw(
     ui: &mut egui::Ui,
     rect: Rect,
     s: f32,
     pattern: &Pattern,
     shown: usize,
+    running: bool,
     library: &mut LibraryUi,
+    history: &mut History,
 ) -> Option<String> {
     let mut status = None;
+    let at_bar = running && shown == pattern.playing() && !pattern.is_silent();
     let font = FontId::proportional(FONT_SIZE * s);
 
     // As wide for both its texts, so nothing moves.
@@ -314,10 +411,9 @@ pub fn draw(
     crate::help::tip_at(ui, button, "pattern-save", t().save_pattern_tip);
 
     let left = button.right() + GAP * s;
-    let name_box = Rect::from_min_max(
-        Pos2::new(left, rect.top()),
-        Pos2::new(rect.right().min(left + NAME_WIDTH * s), rect.bottom()),
-    );
+    let right = rect.right().min(left + NAME_WIDTH * s);
+    // The name being typed has the arrows' room too.
+    let name_box = Rect::from_x_y_ranges(left..=right, rect.y_range());
 
     if let Some(naming) = &mut library.naming {
         let before = naming.text.clone();
@@ -370,6 +466,20 @@ pub fn draw(
         ui.ctx().request_repaint();
     }
 
+    for (forward, x) in [(false, left), (true, right - ARROW_WIDTH * s)] {
+        let arrow = Rect::from_x_y_ranges(x..=x + ARROW_WIDTH * s, rect.y_range());
+        let id = if forward {
+            "pattern-next"
+        } else {
+            "pattern-previous"
+        };
+        if triangle_button(ui, s, id, arrow, forward) {
+            status = library.step(forward, pattern, shown, at_bar, history);
+        }
+        crate::help::tip_at(ui, arrow, id, t().pattern_step_tip);
+    }
+    let name_box = name_box.shrink2(Vec2::new((ARROW_WIDTH + GAP) * s, 0.0));
+
     // The name box opens the list.
     let menu = Id::new("pattern-list");
     let response = ui.interact(name_box, Id::new("pattern-name"), Sense::click());
@@ -401,7 +511,13 @@ pub fn draw(
         Pos2::new(name_box.left() + 5.0 * s, name_box.top()),
         Pos2::new(arrow.x - half - 3.0 * s, name_box.bottom()),
     );
-    let drawn = draw_shortened(ui, room, &name, font, TEXT);
+    // Waiting for the bar: in the queued pattern's colour.
+    let waits = pattern.waiting_load() == Some(shown);
+    let color = if waits { ORANGE } else { TEXT };
+    if waits {
+        ui.ctx().request_repaint();
+    }
+    let drawn = draw_shortened(ui, room, &name, font, color);
     log_text(&name, room, drawn, false);
     let tip = if library.named(pattern, shown).is_some() {
         format!("{name}\n{}", t().pattern_list_tip)
@@ -427,10 +543,27 @@ pub fn draw(
             ui.memory_mut(|mem| mem.close_popup());
         }
         if let Some(name) = chosen {
-            status = library.load(&name, pattern, shown);
+            status = library.load(&name, pattern, shown, at_bar, history);
+            ui.ctx().request_repaint();
         }
     }
     status
+}
+
+/// ◀ or ▶, in the look of [`text_button`]. True when clicked.
+fn triangle_button(ui: &egui::Ui, s: f32, id: &str, rect: Rect, forward: bool) -> bool {
+    let clicked = text_button(ui, s, id, rect, "", false, true);
+    let (half, tall) = (if forward { 2.5 * s } else { -2.5 * s }, 3.5 * s);
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![
+            rect.center() + Vec2::new(half, 0.0),
+            rect.center() + Vec2::new(-half, tall),
+            rect.center() + Vec2::new(-half, -tall),
+        ],
+        TEXT,
+        egui::Stroke::NONE,
+    ));
+    clicked
 }
 
 /// One line of `text` from the left of `room`, ending in "…" if it is too wide.
@@ -452,11 +585,7 @@ fn draw_list(ui: &mut egui::Ui, s: f32, names: &[String], synth: bool) -> Option
     ui.set_width(size.x);
     if names.is_empty() {
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-        let text = if synth {
-            t().no_synth_patterns
-        } else {
-            t().no_drum_patterns
-        };
+        let text = none_saved(synth);
         let drawn = draw_shortened(ui, rect, text, font, DIM_TEXT);
         log_text(text, rect, drawn, false);
         return None;
@@ -493,7 +622,7 @@ pub mod tests {
         let dir = std::env::temp_dir().join(format!("drumany-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let dir = dir.join("Patterns");
-        TEST_FOLDER.with(|folder| *folder.borrow_mut() = dir.clone());
+        TEST_FOLDER.with(|folder| *folder.borrow_mut() = TestFolder(Some(dir.clone())));
         dir
     }
 
@@ -528,7 +657,10 @@ pub mod tests {
         other.slot(5).set_in_chain(true);
         other.set_note(0, 99);
         let mut library = LibraryUi::default();
-        assert_eq!(library.load("Groove ÅÄÖ", &other, 5), None);
+        assert_eq!(
+            library.load("Groove ÅÄÖ", &other, 5, false, &mut History::default()),
+            None
+        );
         let mut expected = pattern.slot(2).snapshot();
         (expected.bars, expected.in_chain) = (2, true);
         assert_eq!(other.slot(5).snapshot(), expected);
@@ -576,10 +708,17 @@ pub mod tests {
         ] {
             std::fs::write(dir.join("x.drumany"), text).unwrap();
             let mut library = LibraryUi::default();
-            assert!(library.load("x", &pattern, 0).is_some(), "{text}");
+            assert!(
+                library
+                    .load("x", &pattern, 0, false, &mut History::default())
+                    .is_some(),
+                "{text}"
+            );
         }
         let mut library = LibraryUi::default();
-        assert!(library.load("gone", &pattern, 0).is_some());
+        assert!(library
+            .load("gone", &pattern, 0, false, &mut History::default())
+            .is_some());
         assert_eq!(pattern.slot(0).snapshot(), before);
     }
 
@@ -663,9 +802,84 @@ pub mod tests {
         full(&pattern, 0);
         let mine = pattern.slot(0).snapshot();
         let mut library = LibraryUi::default();
-        library.load("One", &pattern, 0);
+        library.load("One", &pattern, 0, false, &mut History::default());
         assert_eq!(library.shown_name(&pattern, 0), "One");
         pattern.slot(0).set(&mine);
         assert_eq!(library.shown_name(&pattern, 0), "–");
+    }
+
+    #[test]
+    fn stepping_goes_through_the_list_and_round_its_ends() {
+        let names: Vec<String> = ["a", "B", "c"].map(String::from).to_vec();
+        for (current, next, previous) in [
+            (None, 0, 2),
+            (Some("a"), 1, 2),
+            (Some("B"), 2, 0),
+            (Some("c"), 0, 1),
+            // Gone from the folder: from where it was.
+            (Some("bb"), 2, 1),
+            (Some("z"), 0, 2),
+        ] {
+            assert_eq!(neighbour(&names, current, true), next, "{current:?}");
+            assert_eq!(neighbour(&names, current, false), previous, "{current:?}");
+        }
+        assert_eq!(neighbour(&names[..1], Some("a"), true), 0);
+        assert_eq!(neighbour(&names[..1], Some("a"), false), 0);
+    }
+
+    /// Browsing while it plays: fast steps count from the one that waits, nothing changes before
+    /// the bar, and Undo cancels, then goes back to the pattern from before browsing.
+    #[test]
+    fn browsing_waits_for_the_bar_and_is_one_undo_step() {
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        let dir = test_folder("browse");
+        let pattern = Pattern::default();
+        assert!(LibraryUi::default()
+            .step(true, &pattern, 0, true, &mut History::default())
+            .is_some());
+        for (i, name) in ["1", "2", "3"].iter().enumerate() {
+            pattern.slot(1).clear();
+            pattern.slot(1).set_step(i, i, true);
+            save(&dir, name, &pattern, 1).unwrap();
+        }
+        let mine = pattern.slot(0).snapshot();
+        let mut library = LibraryUi::default();
+        let mut history = History::default();
+        let up = crate::history::FrameInput::default();
+        let frame = |library: &mut LibraryUi, history: &mut History, step: Option<bool>| {
+            history.begin(&pattern);
+            if let Some(forward) = step {
+                assert_eq!(library.step(forward, &pattern, 0, true, history), None);
+            }
+            history.end(&pattern, up);
+            library.shown_name(&pattern, 0)
+        };
+        assert_eq!(frame(&mut library, &mut history, Some(true)), "1");
+        assert_eq!(frame(&mut library, &mut history, Some(true)), "2");
+        assert_eq!(pattern.slot(0).snapshot(), mine);
+        assert_eq!(history.len(), (0, 0));
+
+        // Undo while it waits: it never happens.
+        assert_eq!(history.undo_label(), Some("Load 2"));
+        history.undo(&pattern);
+        assert!(!pattern.land_load(0));
+        assert_eq!(frame(&mut library, &mut history, None), "–");
+
+        assert_eq!(frame(&mut library, &mut history, Some(true)), "1");
+        assert!(pattern.land_load(0));
+        assert_eq!(frame(&mut library, &mut history, None), "1");
+        assert!(pattern.slot(0).is_on(0, 0));
+        assert_eq!(frame(&mut library, &mut history, Some(false)), "3");
+        assert!(pattern.land_load(0));
+        assert_eq!(frame(&mut library, &mut history, None), "3");
+        assert!(pattern.slot(0).is_on(2, 2));
+        assert_eq!(history.len(), (1, 0));
+        assert_eq!(history.undo_label(), Some("Load 3"));
+        history.undo(&pattern);
+        history.rebase(&pattern);
+        assert_eq!(pattern.slot(0).snapshot(), mine);
+        assert_eq!(frame(&mut library, &mut history, None), "–");
+        history.redo(&pattern);
+        assert!(pattern.slot(0).is_on(2, 2));
     }
 }

@@ -130,7 +130,7 @@ pub struct Slot {
 }
 
 impl Slot {
-    fn new(state: &SlotState) -> Self {
+    pub fn new(state: &SlotState) -> Self {
         let slot = Self {
             steps: Default::default(),
             ratchets: Default::default(),
@@ -473,6 +473,10 @@ pub struct Pattern {
     playing: AtomicU8,
     /// A pattern the GUI wants next, or -1. The audio thread takes it at the next bar start.
     queued: AtomicI8,
+    /// A saved pattern to load into a playing one at the next bar start: which one, and whether
+    /// `loading` holds it (see [`LOAD_NONE`] and on), then what was there before it.
+    load: AtomicU8,
+    loading: Slot,
     auto_advance: AtomicBool,
     /// GUI only: the shown pattern follows the playing one.
     follow: AtomicBool,
@@ -529,6 +533,14 @@ impl Default for SynthState {
         }
     }
 }
+
+/// `Pattern::load`: no load, one waiting for pattern `n` (`LOAD_WAITS + n`), the audio thread
+/// copying it, one that landed in pattern `n` (`LOAD_LANDED + n`) and whose old content is still
+/// to be taken. Only the GUI leaves NONE and LANDED, only [`Pattern::land_load`] LANDING.
+const LOAD_NONE: u8 = 0;
+const LOAD_WAITS: u8 = 1;
+const LOAD_LANDING: u8 = LOAD_WAITS + NUM_PATTERNS as u8;
+const LOAD_LANDED: u8 = LOAD_LANDING + 1;
 
 /// Note name with Bitwig's octave numbering: 36 = "C1", 60 = "C3", 0 = "C-2", 127 = "G8".
 pub fn note_name(note: u8) -> String {
@@ -599,6 +611,8 @@ impl Default for Pattern {
             channels: std::array::from_fn(|_| AtomicU8::new(0)),
             playing: AtomicU8::new(0),
             queued: AtomicI8::new(-1),
+            load: AtomicU8::new(LOAD_NONE),
+            loading: Slot::new(&SlotState::empty()),
             auto_advance: AtomicBool::new(false),
             follow: AtomicBool::new(false),
             midi_control: AtomicBool::new(false),
@@ -912,6 +926,78 @@ impl Pattern {
         (0..NUM_PATTERNS as i8).contains(&q).then_some(q as usize)
     }
 
+    /// GUI: put `state` (its steps and the rest that Paste pastes) in pattern `p` at the next bar
+    /// start, instead of any load still waiting. Take a landed one first
+    /// ([`Self::take_landed`]): it is lost.
+    pub fn load_at_bar(&self, p: usize, state: &SlotState) {
+        self.cancel_load();
+        self.take_landed();
+        // Nothing waits now, so the audio thread doesn't look at `loading`.
+        self.loading.set_content(state);
+        self.load.store(LOAD_WAITS + p as u8, Ordering::Release);
+    }
+
+    /// The pattern a load waits for, if any.
+    pub fn waiting_load(&self) -> Option<usize> {
+        let load = self.load.load(Ordering::Relaxed);
+        (LOAD_WAITS..LOAD_WAITS + NUM_PATTERNS as u8)
+            .contains(&load)
+            .then(|| (load - LOAD_WAITS) as usize)
+    }
+
+    /// Forget a waiting load. False if there was none (or it has just landed).
+    pub fn cancel_load(&self) -> bool {
+        self.waiting_load().is_some_and(|p| {
+            self.load
+                .compare_exchange(
+                    LOAD_WAITS + p as u8,
+                    LOAD_NONE,
+                    Ordering::AcqRel,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
+        })
+    }
+
+    /// Audio thread, at the bar start (or the GUI, when nothing plays): the load waiting for `p`
+    /// happens now. What was in the pattern takes its place in `loading`, for Undo. Never waits
+    /// or allocates. False if none was waiting.
+    pub fn land_load(&self, p: usize) -> bool {
+        if self
+            .load
+            .compare_exchange(
+                LOAD_WAITS + p as u8,
+                LOAD_LANDING,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            )
+            .is_err()
+        {
+            return false;
+        }
+        let before = self.slots[p].snapshot();
+        self.slots[p].set_content(&self.loading.snapshot());
+        self.loading.set_content(&before);
+        self.load.store(LOAD_LANDED + p as u8, Ordering::Release);
+        true
+    }
+
+    /// GUI: a load has landed since last time: in which pattern, and what was there before
+    /// (Bars and In chain aren't part of it).
+    pub fn take_landed(&self) -> Option<(usize, SlotState)> {
+        let load = loop {
+            match self.load.load(Ordering::Acquire) {
+                // The audio thread is copying: some microseconds.
+                LOAD_LANDING => std::hint::spin_loop(),
+                load => break load,
+            }
+        };
+        let p = load.checked_sub(LOAD_LANDED)? as usize;
+        let before = self.loading.snapshot();
+        self.load.store(LOAD_NONE, Ordering::Release);
+        Some((p, before))
+    }
+
     pub fn auto_advance(&self) -> bool {
         self.auto_advance.load(Ordering::Relaxed)
     }
@@ -1129,6 +1215,8 @@ impl<'a> PersistentField<'a, PatternState> for Pattern {
         self.solo.store(new_value.solo, Ordering::Relaxed);
         self.set_playing(new_value.playing as usize);
         self.queue(None);
+        self.cancel_load();
+        self.take_landed();
         self.set_auto_advance(new_value.auto_advance);
         self.set_follow(new_value.follow);
         self.set_midi_control(new_value.midi_control);
@@ -1556,5 +1644,55 @@ mod tests {
         }
         assert_eq!(parse_note("H2"), None);
         assert_eq!(parse_note("C"), None);
+    }
+
+    #[test]
+    fn a_waiting_load_lands_once_and_only_where_it_should() {
+        let pattern = Pattern::default();
+        let saved = SlotState {
+            steps: [9; NUM_ROWS],
+            ..SlotState::empty()
+        };
+        let before = pattern.slot(2).snapshot();
+        pattern.load_at_bar(2, &saved);
+        assert!(!pattern.land_load(0));
+        assert_eq!(pattern.take_landed(), None);
+        assert!(pattern.land_load(2) && !pattern.land_load(2));
+        assert_eq!(pattern.slot(2).snapshot().steps, saved.steps);
+        assert!(!pattern.cancel_load());
+        assert_eq!(pattern.take_landed(), Some((2, before)));
+        assert_eq!(pattern.take_landed(), None);
+        // A project or preset loaded meanwhile: the load is off.
+        pattern.load_at_bar(2, &saved);
+        pattern.set(PatternState::default());
+        assert!(!pattern.land_load(2));
+    }
+
+    /// Both threads at once: a pattern is never half one load and half another.
+    #[test]
+    fn loads_from_two_threads_stay_whole() {
+        let pattern = Pattern::default();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    if pattern.land_load(0) {
+                        let steps = pattern.slot(0).snapshot().steps;
+                        assert!(steps.iter().all(|&row| row == steps[0]), "{steps:?}");
+                    }
+                }
+            });
+            for i in 0..20_000_u32 {
+                let state = SlotState {
+                    steps: [i; NUM_ROWS],
+                    ..SlotState::empty()
+                };
+                pattern.load_at_bar(0, &state);
+                if i % 3 == 0 {
+                    std::thread::yield_now();
+                }
+            }
+            done.store(true, Ordering::Relaxed);
+        });
     }
 }

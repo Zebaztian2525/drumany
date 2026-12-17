@@ -330,6 +330,7 @@ pub struct Text {
     pub pattern_name: &'static str,
     pub save_pattern_tip: &'static str,
     pub pattern_list_tip: &'static str,
+    pub pattern_step_tip: &'static str,
     pub no_drum_patterns: &'static str,
     pub no_synth_patterns: &'static str,
     pub pattern_needs_name: &'static str,
@@ -716,6 +717,10 @@ Drumany Helper.\nThe script goes in ~/Bitwig Studio/Controller Scripts/DrumanyHe
                        Rate. Not the rows' notes and names.",
     pattern_list_tip: "Saved patterns: click for the list, and on one to load it into the shown \
                        pattern. Undo takes it back. A star after the name: changed since.",
+    pattern_step_tip:
+        "Load the saved pattern before or after this one into the shown pattern. While \
+                       it plays, it changes at the next bar. Undo goes back to what you had before \
+                       browsing.",
     no_drum_patterns: "No saved drum patterns yet",
     no_synth_patterns: "No saved synth patterns yet",
     pattern_needs_name: "Type a name, then Enter",
@@ -1107,6 +1112,9 @@ Drumany Helper.\nSkriptet ska ligga i ~/Bitwig Studio/Controller Scripts/Drumany
         "Sparade mönster: klicka för listan, och på ett av dem för att läsa in det i \
                        det visade mönstret. Ångra tar tillbaka det. En stjärna efter namnet: \
                        ändrat sedan dess.",
+    pattern_step_tip: "Läs in det sparade mönstret före eller efter i det visade mönstret. Medan \
+                       det spelar byts det på nästa takt. Ångra går tillbaka till det du hade \
+                       innan du bläddrade.",
     no_drum_patterns: "Inga sparade trummönster än",
     no_synth_patterns: "Inga sparade synthmönster än",
     pattern_needs_name: "Skriv ett namn och tryck Enter",

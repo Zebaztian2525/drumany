@@ -71,6 +71,9 @@ struct Entry {
     label: String,
     /// What Undo (or Redo) puts back.
     state: Snapshot,
+    /// The step is saved patterns loaded into this pattern: another one joins it, so Undo goes
+    /// back to what was there before browsing.
+    loads: Option<usize>,
 }
 
 /// The history, in the editor's GUI state.
@@ -84,6 +87,18 @@ pub struct History {
     dragging: bool,
     /// The last step came from the mouse wheel: when, so the next turn can join it.
     wheel_at: Option<f64>,
+    /// The name of a load waiting for the bar (see [`Pattern::load_at_bar`]).
+    waiting: Option<String>,
+}
+
+/// How a named change goes with the step before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Joining {
+    Own,
+    /// It finishes the last step.
+    JoinLast,
+    /// A saved pattern loaded into this pattern.
+    Load(usize),
 }
 
 /// What happened in a frame, from its input.
@@ -97,13 +112,19 @@ pub struct FrameInput {
 }
 
 thread_local! {
-    /// The name the frame's action gave itself, and whether it belongs with the step before it.
-    static LABEL: RefCell<Option<(String, bool)>> = const { RefCell::new(None) };
+    /// The name the frame's action gave itself, and how it goes with the step before it.
+    static LABEL: RefCell<Option<(String, Joining)>> = const { RefCell::new(None) };
 }
 
 /// Name this frame's change ("Paste A", "Import Groove 09.mid"). GUI thread.
 pub fn label(text: String) {
-    LABEL.with(|label| *label.borrow_mut() = Some((text, false)));
+    LABEL.with(|label| *label.borrow_mut() = Some((text, Joining::Own)));
+}
+
+/// This frame's change is a saved pattern loaded into pattern `p`: one step with the loads into
+/// it just before.
+pub fn loaded(text: String, p: usize) {
+    LABEL.with(|label| *label.borrow_mut() = Some((text, Joining::Load(p))));
 }
 
 /// This frame's change finishes the last step (the match to the kit after an import): it joins
@@ -112,18 +133,22 @@ pub fn join_last() {
     LABEL.with(|label| {
         let mut label = label.borrow_mut();
         if label.is_none() {
-            *label = Some((String::new(), true));
+            *label = Some((String::new(), Joining::JoinLast));
         }
     });
 }
 
-fn take_label() -> Option<(String, bool)> {
+fn take_label() -> Option<(String, Joining)> {
     LABEL.with(|label| label.borrow_mut().take())
 }
 
 impl History {
     /// At the start of a frame, before anything is drawn.
     pub fn begin(&mut self, pattern: &Pattern) {
+        self.land(pattern);
+        if pattern.waiting_load().is_none() {
+            self.waiting = None;
+        }
         if !self.dragging || self.base.is_none() {
             self.base = Some(Snapshot::of(pattern));
         }
@@ -137,15 +162,23 @@ impl History {
         if input.pointer_down {
             return;
         }
+        if self.base.is_none() {
+            return;
+        }
+        let label = take_label();
+        let mut after = Snapshot::of(pattern);
+        // A load that landed during the frame is a step before the frame's own. (Looked for after
+        // the snapshot: one that lands from here on is next frame's.)
+        if let Some(p) = self.land(pattern) {
+            after.slots[p] = pattern.slot(p).snapshot();
+        }
         let Some(before) = self.base.take() else {
             return;
         };
-        let label = take_label();
-        let after = Snapshot::of(pattern);
         if after == before {
             return;
         }
-        let (text, join) = label.unwrap_or_else(|| (describe(&before, &after), false));
+        let (text, kind) = label.unwrap_or_else(|| (describe(&before, &after), Joining::Own));
         // A wheel turn soon after the last one, on the same thing: the same step.
         let wheel_join = input.wheel
             && self.redo.is_empty()
@@ -154,22 +187,71 @@ impl History {
                 .is_some_and(|at| input.time - at < WHEEL_JOIN_SECONDS)
             && self.undo.back().is_some_and(|last| last.label == text);
         self.wheel_at = input.wheel.then_some(input.time);
-        self.redo.clear();
-        if (join || wheel_join) && !self.undo.is_empty() {
+        if (kind == Joining::JoinLast || wheel_join) && !self.undo.is_empty() {
+            self.redo.clear();
             return;
         }
+        self.push(text, kind, before);
+    }
+
+    fn push(&mut self, label: String, kind: Joining, state: Snapshot) {
+        let loads = match kind {
+            Joining::Load(p) => Some(p),
+            _ => None,
+        };
+        let browsing = loads.is_some() && self.redo.is_empty();
+        self.redo.clear();
+        if let Some(last) = self.undo.back_mut() {
+            if browsing && last.loads == loads {
+                last.label = label;
+                return;
+            }
+        }
         self.undo.push_back(Entry {
-            label: text,
-            state: before,
+            label,
+            state,
+            loads,
         });
         while self.undo.len() > MAX_STEPS {
             self.undo.pop_front();
         }
     }
 
+    /// A load named `label` waits for the bar: Undo cancels it.
+    pub fn wait_for(&mut self, label: String) {
+        self.waiting = Some(label);
+    }
+
+    /// If a waiting load has landed, it is a step. Where.
+    pub fn land(&mut self, pattern: &Pattern) -> Option<usize> {
+        let (p, old) = pattern.take_landed()?;
+        let now = pattern.slot(p).snapshot();
+        let mut before = match &self.base {
+            Some(base) => base.clone(),
+            None => Snapshot::of(pattern),
+        };
+        before.slots[p] = SlotState {
+            bars: before.slots[p].bars,
+            in_chain: before.slots[p].in_chain,
+            ..old
+        };
+        // What is left of the frame or drag is a step of its own, after the load.
+        if let Some(base) = &mut self.base {
+            base.slots[p] = now;
+        }
+        let label = self
+            .waiting
+            .take()
+            .unwrap_or_else(|| (crate::i18n::t().undo_load)(PATTERN_NAMES[p]));
+        self.wheel_at = None;
+        self.push(label, Joining::Load(p), before);
+        Some(p)
+    }
+
     /// What Undo would undo.
     pub fn undo_label(&self) -> Option<&str> {
-        self.undo.back().map(|entry| entry.label.as_str())
+        let last = self.undo.back().map(|entry| entry.label.as_str());
+        self.waiting.as_deref().or(last)
     }
 
     pub fn redo_label(&self) -> Option<&str> {
@@ -177,16 +259,30 @@ impl History {
     }
 
     pub fn undo(&mut self, pattern: &Pattern) {
+        if self.drop_waiting(pattern) {
+            return;
+        }
         if let Some(entry) = self.undo.pop_back() {
             self.redo.push(Self::swap(pattern, entry));
         }
     }
 
     pub fn redo(&mut self, pattern: &Pattern) {
+        self.drop_waiting(pattern);
         if let Some(entry) = self.redo.pop() {
             self.undo.push_back(Self::swap(pattern, entry));
         }
         self.wheel_at = None;
+    }
+
+    /// Cancel a load still waiting for the bar; false if there is none (any more).
+    fn drop_waiting(&mut self, pattern: &Pattern) -> bool {
+        let cancelled = pattern.cancel_load();
+        if !cancelled {
+            self.land(pattern);
+        }
+        self.waiting = None;
+        cancelled
     }
 
     /// Put `entry`'s state back; the entry for going the other way.
@@ -196,6 +292,7 @@ impl History {
         Entry {
             label: entry.label,
             state: now,
+            loads: None,
         }
     }
 
@@ -543,6 +640,42 @@ mod tests {
             assert_eq!(Snapshot::of(&pattern), before, "{expected}");
             history.redo(&pattern);
             assert_ne!(Snapshot::of(&pattern), before, "{expected}");
+        }
+    }
+
+    /// The audio thread loads a waiting pattern in the middle of a frame or a drag: the load and
+    /// the user's own change are a step each.
+    #[test]
+    fn a_load_that_lands_in_a_frame_is_its_own_step() {
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        for drag in [false, true] {
+            let pattern = Pattern::default();
+            let mut history = History::default();
+            let first = Snapshot::of(&pattern);
+            let saved = SlotState {
+                steps: [4; NUM_ROWS],
+                ..SlotState::empty()
+            };
+            pattern.load_at_bar(0, &saved);
+            history.wait_for("Load x".into());
+            let down = FrameInput {
+                pointer_down: drag,
+                ..UP
+            };
+            frame(&mut history, &pattern, down, || {
+                pattern.slot(1).set_step(0, 2, true);
+                assert!(pattern.land_load(0));
+            });
+            frame(&mut history, &pattern, UP, || {});
+            assert_eq!(history.len(), (2, 0), "drag: {drag}");
+            assert_eq!(pattern.slot(0).snapshot().steps, saved.steps);
+            assert!(pattern.slot(0).in_chain(), "In chain stays");
+            assert_eq!(history.undo_label(), Some("Steps B"));
+            history.undo(&pattern);
+            assert_eq!(history.undo_label(), Some("Load x"));
+            assert!(pattern.slot(0).is_on(5, 2) && !pattern.slot(1).is_on(0, 2));
+            history.undo(&pattern);
+            assert_eq!(Snapshot::of(&pattern), first);
         }
     }
 }

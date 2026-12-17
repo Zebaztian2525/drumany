@@ -200,7 +200,7 @@ From left to right:
   import, a short summary appears above it.
 - **Export** saves the shown pattern, or all of A–H, as a MIDI file (see [Exporting
   MIDI](#9-exporting-midi)).
-- **Save** and the name box beside it: your saved patterns (see [Saving
+- **Save**, **◀**, the name box and **▶**: your saved patterns (see [Saving
   patterns](#saving-patterns)).
 - On the right: the MIDI control settings (see [MIDI control](#7-midi-control)).
 
@@ -546,8 +546,15 @@ project. Type a name and press Enter (or click Save again); Escape saves nothing
 taken, the button says **Replace?**: once more replaces the saved pattern, or type another name.
 
 The box beside Save shows the name, with a star when the pattern has changed since. Click the box
-for the list, then a pattern in it to load it into the shown pattern, replacing what is there.
-**Undo** brings that back. Loading while the pattern plays changes it at once.
+for the list, then a pattern in it to load it into the shown pattern, replacing what is there. **◀**
+and **▶** load the one before or after it in the list, and go round at the ends.
+
+If the pattern is playing, the new one comes in at the next bar, from its step 1 (in a chain it keeps
+the chain's count). Until then its name is orange, and you can step on to another. If the pattern
+isn't playing, it changes at once.
+
+**Undo** goes back to what you had before: several loaded after each other are one step, however
+many you listened to. While the name is orange, Undo cancels the change.
 
 - A saved pattern has its steps, accents, ratchets, velocities, note lengths, length, row lengths
   and Rate. Not Bars or In chain, and not the rows' notes, names or scale, which all eight patterns
@@ -960,6 +967,7 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
 | Row name | Right-click | Row menu: copy, paste, move, fill or clear the row's steps (shown pattern) |
 | Save (MIDI) | Click | Save the shown pattern under a name (Enter saves, Escape cancels) |
 | Name box (MIDI) | Click | The saved patterns: click one to load it |
+| ◀ ▶ (MIDI) | Click | Load the saved pattern before / after, at the next bar if it plays |
 | Column headings, or Columns | Right-click / Click | Choose the columns shown (M and S always stay) |
 | M / S | Click | Mute / solo the row (all patterns) |
 | V | Click | Open/close the row's velocity lane |
