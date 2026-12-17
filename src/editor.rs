@@ -3703,7 +3703,7 @@ mod tests {
                 colours_open: panel == "colours",
                 draw_every: 1,
                 import,
-                library: LibraryUi::default(),
+                library: LibraryUi::example_for_test(pattern),
                 pads: PadsUi::default(),
                 paint: None,
                 press_modifiers: egui::Modifiers::NONE,
@@ -3873,7 +3873,7 @@ mod tests {
             colours_open: false,
             draw_every: 1,
             import: ImportUi::default(),
-            library: LibraryUi::default(),
+            library: LibraryUi::example_for_test(pattern),
             pads: PadsUi::default(),
             paint: None,
             press_modifiers: egui::Modifiers::NONE,
@@ -5637,5 +5637,22 @@ mod tests {
         assert_eq!(params.pattern.waiting_load(), None);
         click(&mut ui, "pattern-previous");
         assert_eq!(params.pattern.slot(2).snapshot().steps, saved.steps);
+
+        // The star beside the name, then the one in the list, which loads nothing and leaves the
+        // list open.
+        let favorites = crate::config::favorite_patterns;
+        click(&mut ui, "pattern-favorite");
+        assert_eq!(favorites(), ["Groove"]);
+        ui.patterns.shown = 3;
+        let empty = params.pattern.slot(3).snapshot();
+        click(&mut ui, "pattern-favorite");
+        assert_eq!(favorites(), ["Groove"], "none loaded in D");
+        click(&mut ui, "pattern-name");
+        click(&mut ui, "pattern-only-favorites");
+        let star = Id::new(("pattern-row-star", "Groove"));
+        super::tests::click(&ctx, &params, &mut ui, star, none, none);
+        assert!(favorites().is_empty());
+        assert_eq!(params.pattern.slot(3).snapshot(), empty);
+        assert!(ctx.memory(|mem| mem.any_popup_open()));
     }
 }

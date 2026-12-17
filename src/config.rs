@@ -6,7 +6,7 @@
 //! - macOS: `~/Library/Application Support/drumany`
 //!
 //! The last import and export folders, the language, help tips on or off, family colours (on or
-//! off, and the user's own colours), the favorite MIDI files, the velocity lane's height and the
+//! off, and the user's own colours), the favorite MIDI files and saved patterns, the velocity lane's height and the
 //! grid's hidden columns.
 //!
 //! GUI thread only. Reading is tolerant (a missing or broken file means defaults), and writing
@@ -22,6 +22,7 @@ const HELP_TIPS: &str = "help_tips";
 const FAMILY_COLOURS: &str = "family_colours";
 const OWN_FAMILY_COLOURS: &str = "own_family_colours";
 const FAVORITES: &str = "favorites";
+const FAVORITE_PATTERNS: &str = "favorite_patterns";
 const VELOCITY_LANE_ROWS: &str = "velocity_lane_rows";
 const HIDDEN_COLUMNS: &str = "hidden_columns";
 
@@ -309,6 +310,21 @@ pub fn set_favorites(paths: &[PathBuf]) {
     write(FAVORITES, Value::Array(paths));
 }
 
+/// The names of the favorite saved patterns, in the order they were starred.
+pub fn favorite_patterns() -> Vec<String> {
+    let map = read();
+    let names = map.get(FAVORITE_PATTERNS).and_then(Value::as_array);
+    names.map_or_else(Vec::new, |names| {
+        let names = names.iter().filter_map(Value::as_str);
+        names.map(str::to_owned).collect()
+    })
+}
+
+pub fn set_favorite_patterns(names: &[String]) {
+    let names = names.iter().map(|name| name.as_str().into()).collect();
+    write(FAVORITE_PATTERNS, Value::Array(names));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -321,6 +337,9 @@ mod tests {
         let paths = [PathBuf::from("/a/b.mid"), PathBuf::from("/c/d e.mid")];
         set_favorites(&paths);
         assert_eq!(favorites(), paths);
+        assert!(favorite_patterns().is_empty());
+        set_favorite_patterns(&["Groove Å".into()]);
+        assert_eq!(favorite_patterns(), ["Groove Å"]);
         assert_eq!(language().as_deref(), Some("SV"));
         set_favorites(&[]);
         assert!(favorites().is_empty());

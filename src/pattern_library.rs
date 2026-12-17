@@ -14,13 +14,14 @@
 //!
 //! GUI thread only.
 
+use crate::config;
 use crate::editor::corner_radius;
 use crate::history::History;
 use crate::i18n::t;
 use crate::pattern::{Pattern, Slot, NUM_PATTERNS};
 use crate::state::{PatternState, SlotState};
 use crate::theme::{BACKGROUND, DIM_TEXT, ORANGE, STEP_OFF, TEXT};
-use crate::widgets::{log_text, text_button, text_width};
+use crate::widgets::{log_text, star_toggle, text_button, text_width};
 use nih_plug::params::persist::PersistentField;
 use nih_plug_egui::egui::{self, Align2, Color32, FontId, Id, Key, Pos2, Rect, Sense, Vec2};
 use serde_json::{Map, Value};
@@ -198,8 +199,13 @@ pub struct LibraryUi {
     /// Per pattern: what it was before that load, and its name then, for after an Undo.
     before: [Option<(SlotState, Option<Named>)>; NUM_PATTERNS],
     naming: Option<Naming>,
-    /// The list, as read when it was opened.
+    /// The list, as read when it was opened: the favorites first. (A star clicked in the open
+    /// list moves nothing.)
     listed: Vec<String>,
+    /// The favorites, from the config file every Drumany shares; read again when they matter.
+    favorites: Option<Vec<String>>,
+    /// The list shows, and ◀ ▶ go through, only the favorites.
+    only_favorites: bool,
 }
 
 impl LibraryUi {
@@ -215,6 +221,51 @@ impl LibraryUi {
             replace: Some(name.into()),
         });
         library
+    }
+
+    /// The manual's pictures: the shown pattern saved under a name, with a star.
+    #[cfg(test)]
+    pub fn example_for_test(pattern: &Pattern) -> Self {
+        let mut library = Self::default();
+        library.names[0] = Some(("Groove 1".into(), pattern.slot(0).snapshot()));
+        library.favorites = Some(vec!["Groove 1".into()]);
+        library
+    }
+
+    /// The name in the box: the pattern waiting for the bar, or the one that is there.
+    fn current_name(&self, pattern: &Pattern, shown: usize) -> Option<&str> {
+        let named = if pattern.waiting_load() == Some(shown) {
+            self.names[shown].as_ref()
+        } else {
+            self.named(pattern, shown)
+        };
+        named.map(|(name, _)| name.as_str())
+    }
+
+    fn is_favorite(&self, name: &str) -> bool {
+        self.favorites
+            .as_ref()
+            .is_some_and(|favorites| favorites.iter().any(|favorite| favorite == name))
+    }
+
+    /// Star or unstar a saved pattern, in the config file too (as another Drumany left it).
+    fn toggle_favorite(&mut self, name: &str) {
+        let on = !self.is_favorite(name);
+        let mut favorites = config::favorite_patterns();
+        favorites.retain(|favorite| favorite != name);
+        if on {
+            favorites.push(name.to_owned());
+        }
+        config::set_favorite_patterns(&favorites);
+        self.favorites = Some(favorites);
+    }
+
+    /// Read the list for the open box: the favorites first, each part in order.
+    fn read_list(&mut self, synth: bool) {
+        self.favorites = Some(config::favorite_patterns());
+        let mut names = list(&folder(), synth);
+        names.sort_by_key(|name| !self.is_favorite(name));
+        self.listed = names;
     }
 
     /// Save with the typed name, or ask first if it is taken. What to tell.
@@ -284,8 +335,9 @@ impl LibraryUi {
         }
     }
 
-    /// ◀ ▶: load the next saved pattern, or the one before, in the list's order and round its
-    /// ends. With none loaded yet, the first or the last.
+    /// ◀ ▶: load the next saved pattern, or the one before, by name (so a star given on the way
+    /// doesn't change what comes next) and round the ends. With none loaded yet, the first or the
+    /// last.
     fn step(
         &mut self,
         forward: bool,
@@ -294,16 +346,18 @@ impl LibraryUi {
         at_bar: bool,
         history: &mut History,
     ) -> Option<String> {
-        let names = list(&folder(), pattern.is_synth());
+        self.favorites = Some(config::favorite_patterns());
+        let mut names = list(&folder(), pattern.is_synth());
         if names.is_empty() {
             return Some(none_saved(pattern.is_synth()).into());
         }
-        let current = if pattern.waiting_load() == Some(shown) {
-            self.names[shown].as_ref()
-        } else {
-            self.named(pattern, shown)
-        };
-        let next = neighbour(&names, current.map(|(name, _)| name.as_str()), forward);
+        if self.only_favorites {
+            names.retain(|name| self.is_favorite(name));
+            if names.is_empty() {
+                return Some(t().no_favorite_patterns.into());
+            }
+        }
+        let next = neighbour(&names, self.current_name(pattern, shown), forward);
         self.load(&names[next], pattern, shown, at_bar, history)
     }
 
@@ -372,7 +426,7 @@ fn same(a: &SlotState, b: &SlotState) -> bool {
     a == *b
 }
 
-/// Save, ◀, the name box and ▶, from the left of `rect`. `running`: steps go by, so a pattern
+/// Save, ◀, the name box, ▶ and the star, from the left of `rect`. `running`: steps go by, so a pattern
 /// that plays changes at the next bar. Returns something to tell in the MIDI panel's status.
 #[allow(clippy::too_many_arguments)]
 pub fn draw(
@@ -466,7 +520,31 @@ pub fn draw(
         ui.ctx().request_repaint();
     }
 
-    for (forward, x) in [(false, left), (true, right - ARROW_WIDTH * s)] {
+    // The star, for the pattern in the box.
+    let star = Rect::from_x_y_ranges(right - ARROW_WIDTH * s..=right, rect.y_range());
+    if library.favorites.is_none() {
+        library.favorites = Some(config::favorite_patterns());
+    }
+    let name = library.current_name(pattern, shown).map(str::to_owned);
+    let on = name.as_ref().is_some_and(|name| library.is_favorite(name));
+    let response = star_toggle(ui, s, "pattern-favorite", star, on);
+    // For the layout test: it takes room like a button.
+    log_text("Star", star, star, true);
+    if response.clicked() {
+        match &name {
+            Some(name) => library.toggle_favorite(name),
+            None => status = Some(t().favorite_needs_pattern.into()),
+        }
+    }
+    let tip = if on {
+        t().favorite_remove
+    } else {
+        t().favorite_add
+    };
+    response.on_hover_text(tip);
+    let name_box = name_box.with_max_x(star.left() - GAP * s);
+
+    for (forward, x) in [(false, left), (true, name_box.right() - ARROW_WIDTH * s)] {
         let arrow = Rect::from_x_y_ranges(x..=x + ARROW_WIDTH * s, rect.y_range());
         let id = if forward {
             "pattern-next"
@@ -485,7 +563,7 @@ pub fn draw(
     let response = ui.interact(name_box, Id::new("pattern-name"), Sense::click());
     let clicked = response.clicked();
     if clicked {
-        library.listed = list(&folder(), pattern.is_synth());
+        library.read_list(pattern.is_synth());
         ui.memory_mut(|mem| mem.toggle_popup(menu));
     }
     let fill = if response.hovered() {
@@ -534,7 +612,7 @@ pub fn draw(
             .fixed_pos(name_box.left_bottom() + Vec2::new(0.0, 2.0 * s))
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    chosen = draw_list(ui, s, &library.listed, pattern.is_synth());
+                    chosen = draw_list(ui, s, library, pattern.is_synth());
                 });
             })
             .response;
@@ -576,16 +654,43 @@ fn draw_shortened(ui: &egui::Ui, room: Rect, text: &str, font: FontId, color: Co
     drawn
 }
 
-/// The saved patterns; the one clicked.
-fn draw_list(ui: &mut egui::Ui, s: f32, names: &[String], synth: bool) -> Option<String> {
+/// "Only favorites" and the saved patterns, each with its star; the one clicked.
+fn draw_list(ui: &mut egui::Ui, s: f32, library: &mut LibraryUi, synth: bool) -> Option<String> {
     let mut chosen = None;
     let font = FontId::proportional(FONT_SIZE * s);
     let size = Vec2::new(LIST_WIDTH, LIST_ROW_HEIGHT) * s;
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     ui.set_width(size.x);
+    let (_, head) = ui.allocate_space(size);
+    let width = text_width(ui, s, t().only_favorites) + 2.0 * BUTTON_PADDING * s;
+    let button = Rect::from_min_size(head.min, Vec2::new(width, head.height() - 2.0 * s));
+    let only = library.only_favorites;
+    if text_button(
+        ui,
+        s,
+        "pattern-only-favorites",
+        button,
+        t().only_favorites,
+        only,
+        true,
+    ) {
+        library.only_favorites = !only;
+    }
+    crate::help::tip_at(ui, button, "pattern-only-favorites", t().only_favorites_tip);
+
+    let names: Vec<String> = library
+        .listed
+        .iter()
+        .filter(|name| !only || library.is_favorite(name))
+        .cloned()
+        .collect();
     if names.is_empty() {
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-        let text = none_saved(synth);
+        let text = if library.listed.is_empty() {
+            none_saved(synth)
+        } else {
+            t().no_favorite_patterns
+        };
         let drawn = draw_shortened(ui, rect, text, font, DIM_TEXT);
         log_text(text, rect, drawn, false);
         return None;
@@ -593,7 +698,7 @@ fn draw_list(ui: &mut egui::Ui, s: f32, names: &[String], synth: bool) -> Option
     egui::ScrollArea::vertical()
         .max_height(LIST_ROWS * size.y)
         .show(ui, |ui| {
-            for name in names {
+            for name in &names {
                 let (_, rect) = ui.allocate_space(size);
                 let response = ui.interact(rect, Id::new(("pattern-row", name)), Sense::click());
                 if !ui.is_rect_visible(rect) {
@@ -602,9 +707,17 @@ fn draw_list(ui: &mut egui::Ui, s: f32, names: &[String], synth: bool) -> Option
                 if response.hovered() {
                     ui.painter().rect_filled(rect, corner_radius(s), STEP_OFF);
                 }
-                let room = rect.shrink2(Vec2::new(5.0 * s, 0.0));
+                let star = rect.with_min_x(rect.right() - 2.0 * ARROW_WIDTH * s);
+                let star = star.with_max_x(star.left() + ARROW_WIDTH * s);
+                let room = Rect::from_min_max(
+                    Pos2::new(rect.left() + 5.0 * s, rect.top()),
+                    Pos2::new(star.left() - GAP * s, rect.bottom()),
+                );
                 draw_shortened(ui, room, name, font.clone(), TEXT);
-                if response.clicked() {
+                let on = library.is_favorite(name);
+                if star_toggle(ui, s, ("pattern-row-star", name), star, on).clicked() {
+                    library.toggle_favorite(name);
+                } else if response.clicked() {
                     chosen = Some(name.clone());
                 }
             }
@@ -881,5 +994,42 @@ pub mod tests {
         assert_eq!(frame(&mut library, &mut history, None), "–");
         history.redo(&pattern);
         assert!(pattern.slot(0).is_on(2, 2));
+    }
+
+    #[test]
+    fn favorites_come_first_and_can_be_the_only_ones() {
+        let dir = test_folder("favorites");
+        let pattern = Pattern::default();
+        for name in ["a", "b", "c", "d"] {
+            save(&dir, name, &pattern, 0).unwrap();
+        }
+        let mut library = LibraryUi::default();
+        let history = &mut History::default();
+        let step = |library: &mut LibraryUi, history: &mut History, forward| {
+            let told = library.step(forward, &pattern, 0, false, history);
+            (told, library.current_name(&pattern, 0).map(str::to_owned))
+        };
+        library.only_favorites = true;
+        assert!(step(&mut library, history, true).0.is_some());
+        library.toggle_favorite("d");
+        library.toggle_favorite("b");
+        // Kept for every Drumany, and read again: another one took "d" away and added "c".
+        assert_eq!(config::favorite_patterns(), ["d", "b"]);
+        library.read_list(false);
+        assert_eq!(library.listed, ["b", "d", "a", "c"]);
+        config::set_favorite_patterns(&["b".into(), "c".into()]);
+        library.read_list(false);
+        assert_eq!(library.listed, ["b", "c", "a", "d"]);
+
+        for name in ["b", "c", "b"] {
+            assert_eq!(step(&mut library, history, true), (None, Some(name.into())));
+        }
+        // No longer one: on from where it was.
+        library.toggle_favorite("b");
+        assert!(!library.is_favorite("b"));
+        assert_eq!(step(&mut library, history, true).1.as_deref(), Some("c"));
+        library.only_favorites = false;
+        assert_eq!(step(&mut library, history, true).1.as_deref(), Some("d"));
+        assert_eq!(step(&mut library, history, true).1.as_deref(), Some("a"));
     }
 }

@@ -10,6 +10,8 @@ All notable changes to Drumany are listed here.
   pattern, in any project.
 - **◀ ▶** beside the name box step through the saved patterns. While the pattern plays, the new one
   comes in at the next bar, from its step 1. Undo goes back to what you had before browsing.
+- The star beside them makes the pattern a favorite. Favorites come first in the list, and **Only
+  favorites** in it leaves the rest out, for ◀ ▶ too.
 - What the last import or export did is now shown in the MIDI panel's title strip.
 
 ## 0.14.0 – 2026-12-16

@@ -133,7 +133,7 @@ The window has four panels. You can resize it from its bottom-right corner; the 
 The small **EN / SV** buttons in the top-right corner switch the language between English and
 Swedish. The choice applies to every Drumany on your computer. It is kept in Drumany's settings file,
 not in your project, together with the last import and export folders, your favorite MIDI
-files and the velocity lane's height:
+files and saved patterns, and the velocity lane's height:
 
 - Linux: `~/.config/drumany/config.json`
 - Windows: `%APPDATA%\drumany\config.json`
@@ -200,7 +200,7 @@ From left to right:
   import, a short summary appears above it.
 - **Export** saves the shown pattern, or all of A–H, as a MIDI file (see [Exporting
   MIDI](#9-exporting-midi)).
-- **Save**, **◀**, the name box and **▶**: your saved patterns (see [Saving
+- **Save**, **◀**, the name box, **▶** and the star: your saved patterns (see [Saving
   patterns](#saving-patterns)).
 - On the right: the MIDI control settings (see [MIDI control](#7-midi-control)).
 
@@ -547,7 +547,7 @@ taken, the button says **Replace?**: once more replaces the saved pattern, or ty
 
 The box beside Save shows the name, with a star when the pattern has changed since. Click the box
 for the list, then a pattern in it to load it into the shown pattern, replacing what is there. **◀**
-and **▶** load the one before or after it in the list, and go round at the ends.
+and **▶** load the one before or after it by name, and go round at the ends.
 
 If the pattern is playing, the new one comes in at the next bar, from its step 1 (in a chain it keeps
 the chain's count). Until then its name is orange, and you can step on to another. If the pattern
@@ -556,6 +556,10 @@ isn't playing, it changes at once.
 **Undo** goes back to what you had before: several loaded after each other are one step, however
 many you listened to. While the name is orange, Undo cancels the change.
 
+The **star** after ▶ makes the pattern in the box a favorite; click again to take it away. The list
+has a star for each pattern too, and shows the favorites first. **Only favorites** at the top of the
+list leaves the rest out, and ◀ ▶ then go through the favorites only.
+
 - A saved pattern has its steps, accents, ratchets, velocities, note lengths, length, row lengths
   and Rate. Not Bars or In chain, and not the rows' notes, names or scale, which all eight patterns
   share.
@@ -563,7 +567,8 @@ many you listened to. While the name is orange, Undo cancels the change.
   in the root and scale you have chosen.
 - The files are in `Drumany/Patterns` in your music folder, named after the pattern
   (`Groove 1.drumany`). Rename, delete or copy them in your file manager; the list is read again
-  each time you open it.
+  each time you open it. The favorites are kept by name in `config.json`, so a renamed pattern needs
+  its star again.
 
 ### Rate per pattern
 
@@ -968,6 +973,7 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
 | Save (MIDI) | Click | Save the shown pattern under a name (Enter saves, Escape cancels) |
 | Name box (MIDI) | Click | The saved patterns: click one to load it |
 | ◀ ▶ (MIDI) | Click | Load the saved pattern before / after, at the next bar if it plays |
+| Star (MIDI) | Click | Make the pattern in the name box a favorite, or not |
 | Column headings, or Columns | Right-click / Click | Choose the columns shown (M and S always stay) |
 | M / S | Click | Mute / solo the row (all patterns) |
 | V | Click | Open/close the row's velocity lane |

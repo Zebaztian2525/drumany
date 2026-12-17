@@ -331,6 +331,10 @@ pub struct Text {
     pub save_pattern_tip: &'static str,
     pub pattern_list_tip: &'static str,
     pub pattern_step_tip: &'static str,
+    pub only_favorites: &'static str,
+    pub only_favorites_tip: &'static str,
+    pub no_favorite_patterns: &'static str,
+    pub favorite_needs_pattern: &'static str,
     pub no_drum_patterns: &'static str,
     pub no_synth_patterns: &'static str,
     pub pattern_needs_name: &'static str,
@@ -721,6 +725,11 @@ Drumany Helper.\nThe script goes in ~/Bitwig Studio/Controller Scripts/DrumanyHe
         "Load the saved pattern before or after this one into the shown pattern. While \
                        it plays, it changes at the next bar. Undo goes back to what you had before \
                        browsing.",
+    only_favorites: "Only favorites",
+    only_favorites_tip: "Show only the patterns with a star, here and for the arrows beside the \
+                         name.",
+    no_favorite_patterns: "No favorites yet: click a star",
+    favorite_needs_pattern: "Save or load a pattern first",
     no_drum_patterns: "No saved drum patterns yet",
     no_synth_patterns: "No saved synth patterns yet",
     pattern_needs_name: "Type a name, then Enter",
@@ -1115,6 +1124,10 @@ Drumany Helper.\nSkriptet ska ligga i ~/Bitwig Studio/Controller Scripts/Drumany
     pattern_step_tip: "Läs in det sparade mönstret före eller efter i det visade mönstret. Medan \
                        det spelar byts det på nästa takt. Ångra går tillbaka till det du hade \
                        innan du bläddrade.",
+    only_favorites: "Bara favoriter",
+    only_favorites_tip: "Visa bara mönstren med stjärna, här och för pilarna vid namnet.",
+    no_favorite_patterns: "Inga favoriter än: klicka på en stjärna",
+    favorite_needs_pattern: "Spara eller läs in ett mönster först",
     no_drum_patterns: "Inga sparade trummönster än",
     no_synth_patterns: "Inga sparade synthmönster än",
     pattern_needs_name: "Skriv ett namn och tryck Enter",
