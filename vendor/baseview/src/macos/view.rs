@@ -302,7 +302,11 @@ extern "C" fn view_did_change_backing_properties(this: &Object, _: Sel, _: id) {
 
         // Only send the event when the window's size has actually changed to be in line with the
         // other platform implementations
-        if new_window_info.physical_size() != window_info.physical_size() {
+        // Drumany: or its scale. (The size here is the last one told, not one set since by
+        // `Window::resize`, so the same number of pixels can be a new scale.)
+        if new_window_info.physical_size() != window_info.physical_size()
+            || new_window_info.scale() != window_info.scale()
+        {
             state.window_info.set(new_window_info);
             state.trigger_event(Event::Window(WindowEvent::Resized(new_window_info)));
         }

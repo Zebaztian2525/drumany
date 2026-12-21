@@ -108,19 +108,17 @@ where
                 let setter = ParamSetter::new(context.as_ref());
 
                 // If the window was requested to resize
-                if let Some(new_size) = egui_state.requested_size.swap(None) {
-                    // Ask the plugin host to resize to self.size()
-                    if context.request_resize() {
-                        // Resize the content of egui window
-                        queue.resize(PhySize::new(new_size.0, new_size.1));
-                        egui_ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(
-                            new_size.0 as f32,
-                            new_size.1 as f32,
-                        )));
-
-                        // Update the state
-                        egui_state.size.store(new_size);
-                    }
+                // Ask the plugin host to resize to self.size()
+                if let Some(new_size) = take_new_size(&egui_state, || context.request_resize()) {
+                    // Resize the content of egui window
+                    // Drumany: in physical pixels, as `Queue` wants it. In logical ones, a
+                    // Retina display (scale 2) got everything in the window's lower left
+                    // quarter (nih-plug's issues 245 and 253).
+                    queue.resize(physical_size(new_size, egui_ctx.pixels_per_point()));
+                    egui_ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(
+                        new_size.0 as f32,
+                        new_size.1 as f32,
+                    )));
                 }
 
                 // For now, just always redraw. Most plugin GUIs have meters, and those almost always
@@ -141,14 +139,7 @@ where
 
     /// Size of the editor window
     fn size(&self) -> (u32, u32) {
-        let new_size = self.egui_state.requested_size.load();
-        // This method will be used to ask the host for new size.
-        // If the editor is currently being resized and new size hasn't been consumed and set yet, return new requested size.
-        if let Some(new_size) = new_size {
-            new_size
-        } else {
-            self.egui_state.size()
-        }
+        size_for_host(&self.egui_state)
     }
 
     fn set_scale_factor(&self, factor: f32) -> bool {
@@ -172,6 +163,67 @@ where
 
     fn param_values_changed(&self) {
         // Same
+    }
+}
+
+/// This is used to ask the host for a new size. If the editor is currently being resized and the
+/// new size hasn't been consumed and set yet, return the new requested size.
+fn size_for_host(egui_state: &EguiState) -> (u32, u32) {
+    egui_state
+        .requested_size
+        .load()
+        .unwrap_or_else(|| egui_state.size())
+}
+
+/// Drumany: the size asked for, if there is one and the host agrees. `ask_host` looks the size up
+/// with [`size_for_host`], so it is only cleared afterwards. Upstream clears it first, and so asks
+/// the host for the size the window already has.
+fn take_new_size(egui_state: &EguiState, ask_host: impl FnOnce() -> bool) -> Option<(u32, u32)> {
+    let new_size = egui_state.requested_size.load()?;
+    let agreed = ask_host();
+    if agreed {
+        egui_state.size.store(new_size);
+    }
+    egui_state.requested_size.store(None);
+    agreed.then_some(new_size)
+}
+
+/// Drumany: a size in logical pixels, in physical ones.
+fn physical_size((width, height): (u32, u32), scale: f32) -> PhySize {
+    let physical = |size: u32| (size as f32 * scale).round() as u32;
+    PhySize::new(physical(width), physical(height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_host_is_asked_for_the_new_size() {
+        for agrees in [true, false] {
+            let state = EguiState::from_size(1000, 700);
+            assert_eq!(take_new_size(&state, || panic!("nothing asked for")), None);
+
+            state.set_requested_size((1240, 800));
+            let mut asked = None;
+            let taken = take_new_size(&state, || {
+                asked = Some(size_for_host(&state));
+                agrees
+            });
+            assert_eq!(asked, Some((1240, 800)));
+            assert_eq!(taken, agrees.then_some((1240, 800)));
+            // Refused: the window keeps its size, and the host is told so.
+            let now = if agrees { (1240, 800) } else { (1000, 700) };
+            assert_eq!(size_for_host(&state), now);
+            assert_eq!(state.requested_size(), None);
+        }
+    }
+
+    #[test]
+    fn a_new_size_is_in_the_displays_own_pixels() {
+        assert_eq!(physical_size((1240, 800), 1.0), PhySize::new(1240, 800));
+        assert_eq!(physical_size((1240, 800), 2.0), PhySize::new(2480, 1600));
+        assert_eq!(physical_size((801, 521), 1.5), PhySize::new(1202, 782));
     }
 }
 

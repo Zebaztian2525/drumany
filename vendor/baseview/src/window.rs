@@ -49,6 +49,16 @@ pub trait WindowHandler {
     fn on_event(&mut self, window: &mut Window, event: Event) -> EventStatus;
 }
 
+/// See [`Window::screen_place`]. In logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScreenPlace {
+    /// The pointer, from any fixed point on the screens, y downwards. Unlike the pointer events'
+    /// positions it doesn't change when the window moves or grows under the pointer.
+    pub pointer: crate::Point,
+    /// The largest size that fits on the window's screen, with what the host has around it.
+    pub room: Size,
+}
+
 pub struct Window<'a> {
     window: platform::Window<'a>,
 
@@ -108,6 +118,19 @@ impl<'a> Window<'a> {
 
     pub fn focus(&mut self) {
         self.window.focus()
+    }
+
+    /// Where the pointer is on the screen, and how large the window may be there (Drumany's own).
+    /// On macOS; `None` elsewhere, and while the window isn't on a screen.
+    pub fn screen_place(&self) -> Option<ScreenPlace> {
+        #[cfg(target_os = "macos")]
+        {
+            self.window.screen_place()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
     }
 
     /// Start dragging `data` out of the window, to drop it on another window or application.

@@ -325,6 +325,7 @@ pub struct Text {
     pub kit_name_removed: fn(&str) -> String,
 
     // Saved patterns.
+    pub resize_tip: &'static str,
     pub save_pattern: &'static str,
     pub replace_pattern: &'static str,
     pub pattern_name: &'static str,
@@ -712,6 +713,7 @@ Drumany Helper.\nThe script goes in ~/Bitwig Studio/Controller Scripts/DrumanyHe
     no_pad_title: "No pad (has steps, kept in red)",
     kit_name_removed: |kit| format!("Kit name left out of the row names: {kit}"),
 
+    resize_tip: "Drag to resize the window. Double-click for the normal size.",
     save_pattern: "Save",
     replace_pattern: "Replace?",
     pattern_name: "Name",
@@ -1111,6 +1113,7 @@ Drumany Helper.\nSkriptet ska ligga i ~/Bitwig Studio/Controller Scripts/Drumany
     no_pad_title: "Ingen pad (har steg, står kvar i rött)",
     kit_name_removed: |kit| format!("Kitnamnet utelämnat i radnamnen: {kit}"),
 
+    resize_tip: "Dra för att ändra fönstrets storlek. Dubbelklicka för normal storlek.",
     save_pattern: "Spara",
     replace_pattern: "Ersätt?",
     pattern_name: "Namn",

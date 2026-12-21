@@ -112,6 +112,11 @@ impl EguiState {
         self.open.load(Ordering::Acquire)
     }
 
+    /// The size asked for, until the window has it (Drumany: for tests).
+    pub fn requested_size(&self) -> Option<(u32, u32)> {
+        self.requested_size.load()
+    }
+
     /// Set the new size that will be used to resize the window if the host allows.
     fn set_requested_size(&self, new_size: (u32, u32)) {
         self.requested_size.store(Some(new_size));

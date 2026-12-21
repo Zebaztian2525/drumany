@@ -11,7 +11,7 @@ use cocoa::appkit::{
 use cocoa::base::{id, nil, BOOL, NO, YES};
 use cocoa::foundation::{NSAutoreleasePool, NSPoint, NSRect, NSSize, NSString};
 use core_foundation::runloop::{
-    CFRunLoop, CFRunLoopTimer, CFRunLoopTimerContext, __CFRunLoopTimer, kCFRunLoopDefaultMode,
+    CFRunLoop, CFRunLoopTimer, CFRunLoopTimerContext, __CFRunLoopTimer, kCFRunLoopCommonModes,
 };
 use keyboard_types::KeyboardEvent;
 use objc::class;
@@ -80,7 +80,7 @@ impl WindowInner {
 
                 // Cancel the frame timer
                 if let Some(frame_timer) = window_state.frame_timer.take() {
-                    CFRunLoop::get_current().remove_timer(&frame_timer, kCFRunLoopDefaultMode);
+                    CFRunLoop::get_current().remove_timer(&frame_timer, kCFRunLoopCommonModes);
                 }
 
                 // Deregister NSView from NotificationCenter.
@@ -121,6 +121,30 @@ impl WindowInner {
 
         RawWindowHandle::AppKit(AppKitWindowHandle::empty())
     }
+}
+
+/// The most that [`Window::screen_place`] takes the host to have around the view.
+const MAX_AROUND: f64 = 120.0;
+
+/// `NSViewMinYMargin`: the space below the view is what changes with its parent's height.
+const VIEW_MIN_Y_MARGIN: usize = 8;
+
+/// Drumany: a view keeps its lower left corner where it was, so a host view that isn't exactly as
+/// high (yet) left an empty strip above ours, or cut its top off. Keep to the top instead, now
+/// and when the host's view changes. (In a flipped view, the corner that stays is the upper left.)
+unsafe fn keep_at_top(view: id, size: NSSize) {
+    let parent: id = msg_send![view, superview];
+    if parent == nil {
+        return;
+    }
+    let flipped: BOOL = msg_send![parent, isFlipped];
+    if flipped != NO {
+        return;
+    }
+    let bounds: NSRect = msg_send![parent, bounds];
+    let origin = NSPoint::new(0.0, bounds.size.height - size.height);
+    let () = msg_send![view, setFrameOrigin: origin];
+    let () = msg_send![view, setAutoresizingMask: VIEW_MIN_Y_MARGIN];
 }
 
 pub struct Window<'a> {
@@ -317,6 +341,9 @@ impl<'a> Window<'a> {
             let size = NSSize::new(size.width.round(), size.height.round());
 
             unsafe { NSView::setFrameSize(self.inner.ns_view, size) };
+            if self.inner.ns_window.get().is_none() {
+                unsafe { keep_at_top(self.inner.ns_view, size) };
+            }
             unsafe {
                 let _: () = msg_send![self.inner.ns_view, setNeedsDisplay: YES];
             }
@@ -332,6 +359,38 @@ impl<'a> Window<'a> {
             if let Some(ns_window) = self.inner.ns_window.get() {
                 unsafe { NSWindow::setContentSize_(ns_window, size) };
             }
+        }
+    }
+
+    /// See [`crate::Window::screen_place`].
+    pub fn screen_place(&self) -> Option<crate::ScreenPlace> {
+        if !self.inner.open.get() {
+            return None;
+        }
+        unsafe {
+            let window: id = msg_send![self.inner.ns_view, window];
+            if window == nil {
+                return None;
+            }
+            let screen: id = msg_send![window, screen];
+            if screen == nil {
+                return None;
+            }
+            let visible: NSRect = msg_send![screen, visibleFrame];
+            let frame: NSRect = msg_send![window, frame];
+            let own: NSRect = msg_send![self.inner.ns_view, frame];
+            let pointer: NSPoint = msg_send![class!(NSEvent), mouseLocation];
+            // What the host has around the view: a title bar and a toolbar. (Not more, as when the
+            // window hasn't got its size yet.)
+            let around = |window: f64, own: f64| (window - own).max(0.0).min(MAX_AROUND);
+            Some(crate::ScreenPlace {
+                // AppKit's y goes upwards.
+                pointer: crate::Point::new(pointer.x, -pointer.y),
+                room: Size::new(
+                    visible.size.width - around(frame.size.width, own.size.width),
+                    visible.size.height - around(frame.size.height, own.size.height),
+                ),
+            })
         }
     }
 
@@ -408,7 +467,11 @@ impl WindowState {
 
     pub(super) fn trigger_frame(&self) {
         let mut window = crate::Window::new(Window { inner: &self.window_inner });
-        let mut window_handler = self.window_handler.borrow_mut();
+        // Drumany: the timer can also fire while the handler runs (the host may run the loop while
+        // it resizes its window): then there is a next frame.
+        let Ok(mut window_handler) = self.window_handler.try_borrow_mut() else {
+            return;
+        };
         window_handler.on_frame(&mut window);
         self.send_deferred_events(window_handler.as_mut());
     }
@@ -440,7 +503,9 @@ impl WindowState {
 
         let timer = CFRunLoopTimer::new(0.0, 0.015, 0, 0, timer_callback, &mut timer_context);
 
-        CFRunLoop::get_current().add_timer(&timer, kCFRunLoopDefaultMode);
+        // Drumany: the common modes, not only the default one, so frames are drawn while AppKit
+        // follows the mouse too (as upstream since its #336).
+        CFRunLoop::get_current().add_timer(&timer, kCFRunLoopCommonModes);
 
         (*window_state_ptr).frame_timer.set(Some(timer));
     }

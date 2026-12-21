@@ -129,6 +129,7 @@ Your pattern is saved with the Bitwig project, and with presets you save from th
 ## 4 The window
 
 The window has four panels. You can resize it from its bottom-right corner; the smallest size is 800 × 520.
+Double-click the corner for the normal size, 1240 × 800.
 
 The small **EN / SV** buttons in the top-right corner switch the language between English and
 Swedish. The choice applies to every Drumany on your computer. It is kept in Drumany's settings file,
@@ -1026,3 +1027,4 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
 | Colours (GRID) | Click | Open / close the colours panel: family colours on lit steps, own colours per family (for every Drumany) |
 | EN / SV | Click | Language (for every Drumany) |
 | Window corner | Drag | Resize |
+| Window corner | Double-click | The normal size |

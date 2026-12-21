@@ -2,6 +2,16 @@
 
 All notable changes to Drumany are listed here.
 
+## Unreleased
+
+- macOS: after a resize on a Retina display the window drew everything in its lower left part, with
+  the rest empty and the corner out of reach. Not yet confirmed on a Mac.
+- macOS: the window follows the pointer on the screen while you drag its corner, never gets larger
+  than the screen, and one saved larger is made to fit when it opens.
+- Resizing: Bitwig is told the window's new size at once; it was a step behind.
+- Double-click the window's corner for the normal size.
+- In a tall, narrow window the rows no longer stretch; the room left over is below them.
+
 ## 0.15.0 – 2026-12-17
 
 - **Save** in the MIDI panel saves the shown pattern under a name of its own, in

@@ -66,6 +66,9 @@ const MAX_VELOCITY_LANE_ROWS: f32 = 8.0;
 /// (pixels): a lane that would need more room is as high as fits (in the smallest window, about
 /// three rows).
 const MIN_ROW_HEIGHT: f32 = 13.0;
+/// The highest a row gets (at scale 1; the start size has 21): in a tall, narrow window the rest is
+/// left empty below the rows.
+const MAX_ROW_HEIGHT: f32 = 32.0;
 /// The grip on the velocity lane's bottom edge: how far it reaches up into the lane (points).
 const LANE_GRIP_INTO: f32 = 3.0;
 const CORNER_RADIUS: u8 = 3;
@@ -304,11 +307,12 @@ pub fn create(
             let playhead = (counter != crate::PLAYHEAD_STOPPED).then_some(counter);
             redraw_on_change(ctx, &params.pattern, playhead.is_some());
 
-            ResizableWindow::new("drumany-window")
-                .min_size(Vec2::new(MIN_WIDTH, MIN_HEIGHT))
-                .show(ctx, &egui_state, |ui| {
-                    draw_editor(ui, &params, setter, playhead, editor_ui);
-                });
+            window().show(ctx, &egui_state, |ui| {
+                draw_editor(ui, &params, setter, playhead, editor_ui);
+            });
+            if let Some(corner) = ctx.read_response(ResizableWindow::corner_id(WINDOW_ID)) {
+                crate::help::tip(corner, t().resize_tip);
+            }
 
             // Keep the playhead moving while the transport runs.
             if playhead.is_some() {
@@ -316,6 +320,15 @@ pub fn create(
             }
         },
     )
+}
+
+const WINDOW_ID: &str = "drumany-window";
+
+/// The window, resized by dragging its corner; a double-click there gives the start size.
+fn window() -> ResizableWindow {
+    ResizableWindow::new(WINDOW_ID)
+        .min_size(Vec2::new(MIN_WIDTH, MIN_HEIGHT))
+        .default_size(Vec2::new(WIDTH as f32, HEIGHT as f32))
 }
 
 /// The window is only redrawn when asked to (or on input): ask when what the audio thread tells
@@ -1256,7 +1269,7 @@ fn draw_grid(
         Some(_) => velocity_lane_rows(editor_ui.velocity_lane_rows, shared, lanes),
         None => 0.0,
     };
-    let cell_h = shared / (lanes + velocity_lanes);
+    let cell_h = (shared / (lanes + velocity_lanes)).min(MAX_ROW_HEIGHT * s);
     let velocity_lane_h = cell_h * velocity_lanes;
     #[cfg(test)]
     GRID_LAYOUT.with(|layout| {
@@ -3350,6 +3363,12 @@ mod tests {
         assert!((layout.cell_h - MIN_ROW_HEIGHT).abs() < 0.01, "{layout:?}");
         assert!(layout.velocity_lane_h / layout.cell_h < MAX_VELOCITY_LANE_ROWS);
         assert!(lane.bottom() <= layout.area.bottom() + 0.5);
+        // Tall and narrow: the rows don't stretch, with or without a lane open.
+        let (layout, lane) = layout_at(MIN_WIDTH, 1300.0, VELOCITY_LANE_ROWS);
+        let scale = MIN_WIDTH / WIDTH as f32;
+        assert!((layout.cell_h - MAX_ROW_HEIGHT * scale).abs() < 0.01);
+        assert!((layout.velocity_lane_h / layout.cell_h - 3.0).abs() < 0.01);
+        assert!(lane.bottom() < layout.area.bottom());
         // In the start size it has room.
         let (layout, _) = layout_at(WIDTH as f32, HEIGHT as f32, MAX_VELOCITY_LANE_ROWS);
         assert!((layout.velocity_lane_h / layout.cell_h - MAX_VELOCITY_LANE_ROWS).abs() < 0.01);
@@ -5654,5 +5673,104 @@ mod tests {
         assert!(favorites().is_empty());
         assert_eq!(params.pattern.slot(3).snapshot(), empty);
         assert!(ctx.memory(|mem| mem.any_popup_open()));
+    }
+
+    /// Runs frames of the window's corner, with the pointer in the window at `at` (and pressed or
+    /// not) and `place` on the screen. The size asked for in the end.
+    fn corner_frames(
+        size: (u32, u32),
+        frames: &[(Pos2, bool, Option<egui_baseview::ScreenPlace>)],
+    ) -> Option<(u32, u32)> {
+        let state = EguiState::from_size(size.0, size.1);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts());
+        let mut down = false;
+        for (i, &(at, pressed, place)) in frames.iter().enumerate() {
+            let mut events = vec![egui::Event::PointerMoved(at)];
+            if pressed != down {
+                events.push(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                down = pressed;
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(size.0 as f32, size.1 as f32),
+                )),
+                time: Some(i as f64 * 0.05),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui_baseview::set_screen_place(ctx, place);
+                window().show(ctx, &state, |_| ());
+            });
+        }
+        state.requested_size()
+    }
+
+    fn place(x: f32, y: f32, room: Vec2) -> Option<egui_baseview::ScreenPlace> {
+        Some(egui_baseview::ScreenPlace {
+            pointer: Pos2::new(x, y),
+            room,
+        })
+    }
+
+    #[test]
+    fn the_corner_follows_the_pointer_on_the_screen() {
+        let room = Vec2::new(1900.0, 1000.0);
+        let corner = Pos2::new(995.0, 695.0);
+        // The window moves up under the pointer as it grows: its place in the window says 900
+        // more, on the screen it moved 60 right and 40 down.
+        let frames = [
+            (corner, false, place(500.0, -300.0, room)),
+            (corner, true, place(500.0, -300.0, room)),
+            (Pos2::new(1055.0, 1600.0), true, place(560.0, -260.0, room)),
+        ];
+        assert_eq!(corner_frames((1000, 700), &frames), Some((1060, 740)));
+        // Never larger than the screen, nor smaller than the smallest size.
+        for (by, wanted) in [(3000.0, (1900, 1000)), (-3000.0, (800, 520))] {
+            let mut frames = frames;
+            frames[2].2 = place(500.0 + by, -300.0 + by, room);
+            assert_eq!(corner_frames((1000, 700), &frames), Some(wanted));
+        }
+        // A press alone changes nothing.
+        assert_eq!(corner_frames((1000, 700), &frames[..2]), None);
+
+        // Elsewhere than on macOS it follows the pointer in the window, as before.
+        let frames = [
+            (corner, false, None),
+            (corner, true, None),
+            (Pos2::new(1054.0, 734.0), true, None),
+        ];
+        assert_eq!(corner_frames((1000, 700), &frames), Some((1060, 740)));
+    }
+
+    #[test]
+    fn a_double_click_on_the_corner_gives_the_start_size_that_fits() {
+        let corner = Pos2::new(895.0, 1295.0);
+        for (room, wanted) in [
+            (None, (WIDTH, HEIGHT)),
+            (Some(Vec2::new(1900.0, 1400.0)), (WIDTH, HEIGHT)),
+            (Some(Vec2::new(1100.0, 1400.0)), (1100, HEIGHT)),
+        ] {
+            let place = room.and_then(|room| place(0.0, 0.0, room));
+            let frames = [false, true, false, true, false].map(|down| (corner, down, place));
+            assert_eq!(corner_frames((900, 1300), &frames[..3]), None);
+            assert_eq!(corner_frames((900, 1300), &frames), Some(wanted));
+        }
+    }
+
+    #[test]
+    fn a_window_too_large_for_the_screen_is_made_to_fit() {
+        let away = Pos2::new(100.0, 100.0);
+        let frames = [(away, false, place(0.0, 0.0, Vec2::new(1440.5, 860.0)))];
+        assert_eq!(corner_frames((1240, 2400), &frames), Some((1240, 860)));
+        assert_eq!(corner_frames((1240, 800), &frames), None);
+        assert_eq!(corner_frames((1240, 2400), &[(away, false, None)]), None);
     }
 }

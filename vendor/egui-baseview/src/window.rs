@@ -92,6 +92,31 @@ pub fn file_drag_supported() -> bool {
     cfg!(any(target_os = "linux", target_os = "windows"))
 }
 
+/// Where the pointer is on the screen and the largest window that fits there (Drumany); see
+/// baseview's `Window::screen_place`. In points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScreenPlace {
+    pub pointer: Pos2,
+    pub room: egui::Vec2,
+}
+
+fn place_id() -> egui::Id {
+    egui::Id::new("egui-baseview screen place")
+}
+
+/// This frame's [`ScreenPlace`]: on macOS, else `None`.
+pub fn screen_place(ctx: &egui::Context) -> Option<ScreenPlace> {
+    ctx.data(|data| data.get_temp(place_id()))
+}
+
+/// The window does this before each frame; public for tests.
+pub fn set_screen_place(ctx: &egui::Context, place: Option<ScreenPlace>) {
+    ctx.data_mut(|data| match place {
+        Some(place) => data.insert_temp(place_id(), place),
+        None => data.remove::<ScreenPlace>(place_id()),
+    });
+}
+
 pub struct EguiWindow<State, U>
 where
     State: 'static + Send,
@@ -330,6 +355,13 @@ where
             self.physical_size,
             self.points_per_pixel,
         ));
+
+        // Drumany: for resizing the window (see `ScreenPlace`).
+        let place = window.screen_place().map(|place| ScreenPlace {
+            pointer: pos2(place.pointer.x as f32, place.pointer.y as f32),
+            room: vec2(place.room.width as f32, place.room.height as f32),
+        });
+        set_screen_place(&self.egui_ctx, place);
 
         self.egui_ctx.begin_pass(self.egui_input.take());
 

@@ -20,6 +20,17 @@ Changes:
   rest are passed on as before), and `nih_plug` from git instead of from nih-plug's workspace.
 - `src/widgets/param_slider.rs`: `1.0_f32` in one `Stroke::new`, which newer Rust versions
   warn about (and will refuse).
+- `src/editor.rs`, `physical_size`: a new window size goes to egui-baseview's `Queue` in physical
+  pixels. Upstream gives it logical ones, so on a Retina display everything was drawn in the
+  window's lower left quarter after a resize (nih-plug's issues
+  [245](https://github.com/robbert-vdh/nih-plug/issues/245) and
+  [253](https://github.com/robbert-vdh/nih-plug/issues/253); the fix is that of its PR 247).
+- `src/editor.rs`, `take_new_size`: the host is asked for the new size. Upstream clears it before
+  asking, so the host got the old one and was a step behind until the next request (all systems).
+- `src/resizable_window.rs`, `wanted_size`: on macOS the corner follows the pointer on the screen
+  instead of its place in the window, and the size stays within the screen, also one saved larger;
+  a double-click on the corner gives `default_size`. `corner_id` and, in `src/lib.rs`,
+  `EguiState::requested_size` are for the app and its tests.
 
 Check: `cargo tree -i epaint_default_fonts` finds nothing.
 
@@ -52,6 +63,8 @@ Changes:
   `Window::start_drag`. `file_drag_supported()` says where that works (Linux and Windows). In
   egui's context rather than in `Queue` because nih_plug_egui doesn't hand `Queue` to the
   plugin.
+- `src/window.rs` and `src/lib.rs`: before each frame, baseview's `Window::screen_place` (below) is
+  left in egui's context, for nih_plug_egui's corner: `screen_place(ctx)`.
 
 ## baseview
 
@@ -59,7 +72,7 @@ From [baseview](https://github.com/RustAudio/baseview), rev
 `9a0b42c09d712777b2edb4c5e0cb6baf21e988f0` (MIT or Apache-2.0), the one egui-baseview uses.
 
 Why: dropping files on the window on Linux, and dragging files out of it (Linux and Windows); and
-finding out why a drop does nothing on Windows. Four changes.
+finding out why a drop does nothing on Windows; and resizing on macOS. Five changes.
 
 ### 1. Dropping files on the window (X11)
 
@@ -168,6 +181,21 @@ does it: the files as `CF_HDROP`.
   (answers none, no events), as on X11.
 - `src/window.rs`: `start_drag` on Windows too.
 - Test: by hand only, drag a pattern onto Bitwig's timeline on Windows.
+
+### 5. Resizing the window (macOS), Drumany's own
+
+- `src/window.rs`, `src/macos/window.rs`: `Window::screen_place` gives the pointer's place on the
+  screen and the largest size that fits there (the screen without menu bar and Dock, less what the
+  host has around the view, at most 120 points). `None` on other systems.
+- `src/macos/window.rs`, `keep_at_top`: after `Window::resize` the view keeps to the top of the
+  host's view. AppKit keeps the lower left corner, which left an empty strip on top while the
+  host's view was higher than ours.
+- `src/macos/window.rs`: the frame timer runs in the run loop's common modes, so frames are drawn
+  while AppKit follows the mouse (as upstream since its
+  [PR #336](https://github.com/RustAudio/baseview/pull/336)); a frame that comes while the
+  handler is running is skipped instead of a panic.
+- `src/macos/view.rs`: a new scale is told also when the number of pixels is the same.
+- Test: by hand only, on a Mac: resize by the corner on a Retina display and on one without.
 
 ## When updating nih-plug
 

@@ -1,6 +1,6 @@
-# Drumany: a copy of nih_plug_egui from nih-plug rev de42101 (ISC, see LICENSE). The only
-# changes: here, nih_plug from git instead of the workspace and egui-baseview without default
-# features; and in src/widgets/param_slider.rs a `1.0_f32` that newer Rust needs.
+# Drumany: a copy of nih_plug_egui from nih-plug rev de42101 (ISC, see LICENSE). Changes (more in
+# ../README.md): here, nih_plug from git instead of the workspace and egui-baseview without default
+# features; in src/widgets/param_slider.rs a `1.0_f32` that newer Rust needs; and resizing the window.
 [package]
 name = "nih_plug_egui"
 version = "0.0.0"
