@@ -1,6 +1,7 @@
-# Builds Drumany.clap for Windows and macOS to try out, without a release: when a branch named test/...
-# is pushed, or by hand (Actions → Test build → Run workflow). The zip is under "Artifacts" on
-# the run's page (signed in to GitHub), or: gh run download <run id> --repo <owner>/drumany
+# Tests and builds Drumany.clap for Linux to try out, without a release: when a branch named
+# test/... is pushed, or by hand (Actions → Test build → Run workflow). The zip is under
+# "Artifacts" on the run's page (signed in to GitHub), or:
+# gh run download <run id> --repo <owner>/drumany
 name: Test build
 
 on:
@@ -13,40 +14,29 @@ defaults:
   run:
     shell: bash
 
+env:
+  LINUX_PACKAGES: >-
+    libasound2-dev libgl-dev libjack-dev libx11-xcb-dev libxcb1-dev libxcb-dri2-0-dev
+    libxcb-icccm4-dev libxcursor-dev libxkbcommon-dev libxcb-shape0-dev libxcb-xfixes0-dev
+
 jobs:
   build:
-    name: Build (${{ matrix.platform }})
-    strategy:
-      # One system's build may fail without stopping the other's.
-      fail-fast: false
-      matrix:
-        include:
-          - { platform: windows, os: windows-latest }
-          - { platform: macos, os: macos-latest }
-    runs-on: ${{ matrix.os }}
+    name: Test and build
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.platform == 'macos' && 'x86_64-apple-darwin,aarch64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.platform }}
+          key: linux
+      - run: cargo test --locked
       - name: Build
-        if: matrix.platform != 'macos'
         run: cargo xtask bundle drumany --release
-      # As in release.yml.
-      - name: Build (universal) and sign ad hoc
-        if: matrix.platform == 'macos'
-        env:
-          MACOSX_DEPLOYMENT_TARGET: '10.13'
-        run: |
-          cargo xtask bundle-universal drumany --release
-          codesign --force --deep --sign - target/bundled/Drumany.clap
-          codesign --verify --verbose target/bundled/Drumany.clap
       - name: Collect the files
         run: |
-          dir="Drumany-test-${GITHUB_SHA::7}-${{ matrix.platform }}"
+          dir="Drumany-test-${GITHUB_SHA::7}-linux"
           mkdir -p "package/$dir/DrumanyHelper"
           cp -R target/bundled/Drumany.clap "package/$dir/"
           cp bitwig-script/DrumanyHelper.control.js "package/$dir/DrumanyHelper/"

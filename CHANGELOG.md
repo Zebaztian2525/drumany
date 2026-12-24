@@ -4,13 +4,14 @@ All notable changes to Drumany are listed here.
 
 ## Unreleased
 
-- macOS: after a resize on a Retina display the window drew everything in its lower left part, with
-  the rest empty and the corner out of reach. Not yet confirmed on a Mac.
-- macOS: the window follows the pointer on the screen while you drag its corner, never gets larger
-  than the screen, and one saved larger is made to fit when it opens.
+- From this version on, Drumany is built, tested and released for Linux (CLAP). Other platforms are
+  not supported, but the code is MIT-licensed, so anyone is welcome to build or fork it for other
+  systems. Older releases keep their Windows and macOS files, but those are no longer updated.
 - Resizing: Bitwig is told the window's new size at once; it was a step behind.
 - Double-click the window's corner for the normal size.
 - In a tall, narrow window the rows no longer stretch; the room left over is below them.
+- For anyone who builds Drumany for macOS: fixes for resizing the window on a Retina display and for
+  keeping it within the screen. Not tested on a Mac.
 
 ## 0.15.0 – 2026-12-17
 

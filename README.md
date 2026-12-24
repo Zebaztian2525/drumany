@@ -37,7 +37,7 @@ Bitwig's transport.
 - MIDI import with a file browser (or drag a .mid file onto the window), favorites, General MIDI or Bitwig note layouts, and
   splitting long files across patterns
 - MIDI export of one pattern or A–H, with the rows' notes or General MIDI, and swing baked in or
-  straight; on Linux and Windows, drag a pattern straight onto Bitwig's timeline as a MIDI clip
+  straight; or drag a pattern straight onto Bitwig's timeline as a MIDI clip
 - An on/off button that is Bitwig's own on/off for the device: off, a clip on the track plays
   through Drumany alone
 - With the small Drumany Helper script: rows take the names and notes of the pads in your Drum
@@ -48,16 +48,14 @@ Bitwig's transport.
 ## Download
 
 Get the latest version from the [Releases page](https://github.com/Zebaztian2525/drumany/releases).
-There is a zip for Linux, Windows and macOS (universal: Intel and Apple Silicon), each with
-`Drumany.clap` and the Drumany Helper script.
-
-Download the zip for your system: Drumany-vX.Y.Z-linux.zip, -windows.zip or -macos.zip. The
+Download Drumany-vX.Y.Z-linux.zip: it has `Drumany.clap` and the Drumany Helper script. The
 'Source code' files are only the code, not the plugin.
 
-Linux: tested with Bitwig Studio 6.1. Windows: dragging a `.mid` file onto the window and
-dragging patterns out onto Bitwig are tested on Windows 11 with Bitwig; the rest is beta.
-macOS: beta – built automatically but not yet tested on a real machine. Feedback is very
-welcome via [GitHub Issues](https://github.com/Zebaztian2525/drumany/issues).
+Drumany is built, tested and released for Linux. Other platforms are not supported, but the code
+is MIT-licensed, so anyone is welcome to build or fork it for other systems.
+
+Tested with Bitwig Studio 6.1. Feedback is very welcome via
+[GitHub Issues](https://github.com/Zebaztian2525/drumany/issues).
 
 Other CLAP hosts: a user has confirmed that Drumany works in Reaper. Get pad names and Match by
 name use Drumany Helper and only work in Bitwig. Dragging patterns out has only been tested in
@@ -79,11 +77,7 @@ Drumany does what I need it to do. Feature requests are welcome as
 
 ## Installation in short
 
-1. Copy `Drumany.clap` to your CLAP folder:
-   - Linux: `~/.clap/`
-   - Windows: `C:\Program Files\Common Files\CLAP\`
-   - macOS: `~/Library/Audio/Plug-Ins/CLAP/` (the plugin is unsigned: see the manual for how to
-     allow it)
+1. Copy `Drumany.clap` to your CLAP folder, `~/.clap/`.
 2. Optional: copy the `DrumanyHelper` folder to Bitwig's `Controller Scripts` folder and add it
    under *Settings → Controllers* (vendor Drumany).
 3. Restart Bitwig and put Drumany before the Drum Machine on a drum track.

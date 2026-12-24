@@ -48,7 +48,7 @@ stopped, and in **Note** it plays while you hold a key.
 ### System requirements
 
 - **Bitwig Studio**, a version with CLAP support.
-- **Linux**, **Windows** (64-bit) or **macOS** (Intel and Apple Silicon).
+- **Linux** (64-bit).
 - Drumany is a standard CLAP note effect, so other CLAP hosts may run it. Tested here only in
   Bitwig, but a user has confirmed that it works in **Reaper**.
 - Get pad names, Match by name and Match to kit use Drumany Helper and **only work in Bitwig**.
@@ -56,55 +56,27 @@ stopped, and in **Note** it plays while you hold a key.
 
 ### The plugin
 
-Download the zip for your system from the
+Download Drumany-vX.Y.Z-linux.zip from the
 [Releases page](https://github.com/Zebaztian2525/drumany/releases) and unpack it.
 
-> Linux: tested with Bitwig Studio 6.1. Windows: dragging a `.mid` file onto the window and
-> dragging patterns out onto Bitwig are tested on Windows 11 with Bitwig; the rest is beta.
-> macOS: beta – built automatically but not yet tested on a real machine. Feedback is very
-> welcome via [GitHub Issues](https://github.com/Zebaztian2525/drumany/issues).
+> Drumany is built, tested and released for Linux. Other platforms are not supported, but the code
+> is MIT-licensed, so anyone is welcome to build or fork it for other systems.
+>
+> Tested with Bitwig Studio 6.1. Feedback is very welcome via
+> [GitHub Issues](https://github.com/Zebaztian2525/drumany/issues).
 
-Drumany is a CLAP plugin: one file (on macOS, a bundle that looks like a file) called `Drumany.clap`. Copy it
-to the CLAP folder for your system:
-
-| System  | Folder |
-|---------|--------|
-| Linux   | `~/.clap/` (a folder named `.clap` in your home folder) |
-| Windows | `C:\Program Files\Common Files\CLAP\` |
-| macOS   | `~/Library/Audio/Plug-Ins/CLAP/` |
+Drumany is a CLAP plugin: one file called `Drumany.clap`. Copy it to the CLAP folder, `~/.clap/` (a
+folder named `.clap` in your home folder).
 
 Then restart Bitwig, or rescan plugins under *Settings → Locations*. Drumany appears in the
 device browser as a note effect, by the vendor **Janne**.
-
-### macOS: allowing an unsigned plugin
-
-Drumany is not signed with an Apple developer certificate, so macOS blocks it the first time:
-Bitwig doesn't list it, or macOS says that it "can't be opened" or that Apple "could not verify"
-it. Why? macOS marks everything downloaded from the internet and only runs it if Apple knows the
-developer. You can tell macOS that you trust this plugin in one of two ways:
-
-- **System Settings**: after the warning, open *System Settings → Privacy & Security*, scroll
-  down to the message about "Drumany.clap" and click **Open Anyway**. Then restart Bitwig.
-- **Terminal**: remove the download mark from the plugin, then restart Bitwig:
-
-  ```
-  xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/CLAP/Drumany.clap
-  ```
-
-Do the same once for each new version.
 
 ### The Drumany Helper script (optional, recommended)
 
 Drumany Helper is a small Bitwig controller script. It lets Drumany ask Bitwig for the pad names of your Drum Machine, which is what **Get pad names**, **Match by name** and **Match to kit** use. Everything else works without it.
 
 1. Copy the folder `DrumanyHelper` (with `DrumanyHelper.control.js` in it) to Bitwig's
-   controller script folder:
-
-   | System          | Folder |
-   |-----------------|--------|
-   | Linux           | `~/Bitwig Studio/Controller Scripts/` |
-   | Windows / macOS | `Documents/Bitwig Studio/Controller Scripts/` |
-
+   controller script folder, `~/Bitwig Studio/Controller Scripts/`.
 2. In Bitwig, open *Settings → Controllers*, click **Add controller**, pick the vendor
    **Drumany** and then **Drumany Helper**.
 
@@ -134,11 +106,7 @@ Double-click the corner for the normal size, 1240 × 800.
 The small **EN / SV** buttons in the top-right corner switch the language between English and
 Swedish. The choice applies to every Drumany on your computer. It is kept in Drumany's settings file,
 not in your project, together with the last import and export folders, your favorite MIDI
-files and saved patterns, and the velocity lane's height:
-
-- Linux: `~/.config/drumany/config.json`
-- Windows: `%APPDATA%\drumany\config.json`
-- macOS: `~/Library/Application Support/drumany/config.json`
+files and saved patterns, and the velocity lane's height: `~/.config/drumany/config.json`.
 
 The **?** button left of EN / SV turns help tips on (lit, the default) and off. Help tips
 explain how something is used: clicking and dragging in the grid, Note, Acc, L, M, S and V, the
@@ -157,9 +125,9 @@ From left to right:
 - **⏻** (top left) turns Drumany on (lit orange) and off (dimmed). It is the same switch as
   Bitwig's own on/off button for the device, and it can be automated. Off, Drumany plays nothing
   of its own, and every note that comes into it passes through, so a clip on the same track
-  plays alone (see [Dragging to Bitwig](#dragging-to-bitwig-linux-and-windows)).
-- **A–H** with a grip (Linux and Windows, above the pattern buttons): drag it onto Bitwig for all eight
-  patterns as one MIDI clip (see [Dragging to Bitwig](#dragging-to-bitwig-linux-and-windows)).
+  plays alone (see [Dragging to Bitwig](#dragging-to-bitwig)).
+- **A–H** with a grip (above the pattern buttons): drag it onto Bitwig for all eight
+  patterns as one MIDI clip (see [Dragging to Bitwig](#dragging-to-bitwig)).
 - **Reset** (above the pattern buttons): start the playing pattern over from step 1 at the next
   step (see [Reset to step 1](#reset-to-step-1)).
 - **Transport / Free / Note**, **Run** in Free, **Hold** and **Sync** in Note: what makes Drumany play (see
@@ -169,7 +137,7 @@ From left to right:
 - **A–H**: the eight patterns. The note under each button is the note that selects it with MIDI
   control. A pattern with its own Rate shows it in the corner, in short (here "32" on B, for
   1/32; "16T" would be 1/16T; hover over the button to see "Rate 1/32"). The pattern you see has a frame. The one that plays has a small amber bar at the bottom. A pattern waiting to start blinks softly, and empty patterns are dimmed.
-  On Linux and Windows you can also drag a pattern button onto Bitwig for a MIDI clip of that
+  You can also drag a pattern button onto Bitwig for a MIDI clip of that
   pattern.
 - **Playing A**: shown when MIDI control is on, so you can tell what plays even when you look at another pattern. "Playing –" means nothing plays (Gate with no note held).
 - **Length**: how many steps the shown pattern has, 1–32.
@@ -219,7 +187,7 @@ The grid is where the beat lives.
 - **Columns** (left of Draw) chooses which row controls are shown (see
   [Choosing the columns](#choosing-the-columns)).
 - **Accent**, the top lane: an accented step makes *every* row that plays on it louder. For a
-  single row, Ctrl+click its step instead (Cmd+click on macOS; see
+  single row, Ctrl+click its step instead (see
   [Accents](#accents-two-kinds)).
 - **The rows**: up to 16 sounds. Each row has:
   - a **colour strip**, chosen from the name (kick, snare, hi-hat, tom, cymbal, percussion), so you can find your way at a glance. With **Steps in family colours** on, the row's lit steps have the same family colour (see [Family colours](#family-colours));
@@ -297,7 +265,7 @@ pattern is shown or playing, and the MIDI settings. The history lives only while
 Drumany is loaded; it isn't saved with the project.
 
 If the plugin window gets your keys, **Ctrl+Z** is Undo and **Ctrl+Shift+Z** or **Ctrl+Y** is
-Redo (**⌘** on macOS). Bitwig keeps many keys for itself, so the buttons always work where the
+Redo. Bitwig keeps many keys for itself, so the buttons always work where the
 keys don't.
 
 ---
@@ -322,8 +290,8 @@ Why two? Because sometimes you want the whole band to hit hard on the one, and s
 
 - **The Accent lane** (top) accents a *step*: every row that plays on that step is accented.
   Click or drag in it like in any row.
-- **A row accent** accents *one row on one step*. **Ctrl+click** a step (**⌘+click** on macOS),
-  or Ctrl+drag (⌘+drag), to set it. The step turns on if it was off, and gets a light orange
+- **A row accent** accents *one row on one step*. **Ctrl+click** a step,
+  or Ctrl+drag, to set it. The step turns on if it was off, and gets a light orange
   frame. Dragging like that from an accented step removes accents but leaves the steps on. A plain click that turns a step off removes its accent too.
 
 With help tips on (**?**), hovering over the **Accent** label says the same in short.
@@ -349,7 +317,7 @@ Click **V** on a row to open its velocity lane under it.
 - **Click** a bar to set its velocity (1–127) from where you click.
 - **Drag** across the lane to draw freely: every bar the pointer passes gets the pointer's height,
   and none is skipped however fast you move. One Undo step.
-- **Ctrl+drag** (**⌘+drag** on macOS) draws a straight line from where you start to the pointer,
+- **Ctrl+drag** draws a straight line from where you start to the pointer,
   with the velocity at its end. Let go, and every step along the line gets the velocity on the
   line: a crescendo or a fade in one stroke. One Undo step.
 - **Double-click** a bar to return it to "follow Velocity Normal", shown faded.
@@ -369,8 +337,8 @@ ratio, so short notes get as much room as long ones.
 
 ![A note length lane](images/gate.png)
 
-It works like the velocity lane: **click** or **drag** to draw, **Ctrl+drag** (**⌘+drag** on
-macOS) for a straight line, **double-click** a bar to return it to the default, shown faded. The
+It works like the velocity lane: **click** or **drag** to draw, **Ctrl+drag**
+for a straight line, **double-click** a bar to return it to the default, shown faded. The
 default is 90 % of a step, as Drumany has always played. The lane has the same height as the
 velocity lane, and its bottom edge sets it the same way.
 
@@ -745,9 +713,9 @@ In General MIDI, two rows of the same drum keep apart where General MIDI has two
 a second snare plays Electric Snare (40), a second kick Bass Drum 2 (35), a second crash
 Crash 2, a second ride Ride 2.
 
-### Dragging to Bitwig (Linux and Windows)
+### Dragging to Bitwig
 
-On Linux and Windows you can skip the file and drag a pattern straight into Bitwig:
+You can skip the file and drag a pattern straight into Bitwig:
 
 - Press a pattern button **A–H** and drag it out of Drumany's window onto Bitwig's timeline or a
   launcher slot. Let go, and Bitwig makes a MIDI clip of that pattern.
@@ -769,9 +737,6 @@ drag. Click **⏻** at the top left of the PATTERN panel (or Bitwig's on/off but
 device): switched off, Drumany ends the notes it is playing, plays nothing more of its own and
 lets the clip's notes through, whatever **Pass through** says. Turn it on again to play from
 Drumany.
-
-On macOS dragging out isn't there yet: the pattern buttons are only buttons, and **Export**
-saves the file.
 
 ---
 
@@ -908,8 +873,8 @@ patterns, a long evolving groove. Add a little **Drift** to make it breathe.
 1. Load an 808 kit with accent pads ("BD" and "BD Acc", "SD" and "SD Acc", …) in the Drum Machine.
 2. Select the track and click **Match by name**. The accent pads become the **Acc** notes of
    their rows.
-3. Click steps in the **Accent** lane for accents on the whole kit, or **Ctrl+click** (**⌘+click** on
-   macOS) single steps for one drum only.
+3. Click steps in the **Accent** lane for accents on the whole kit, or **Ctrl+click**
+   single steps for one drum only.
 
 The accented hits now play the real accent samples, as on the original machine, and louder too.
 
@@ -939,7 +904,7 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
   Sampler). Drumany sends the right velocity – the sound decides how much it reacts.
 - **Every note twice?** A clip on the track (one you dragged out, say) and Drumany both play.
   Turn Drumany off with **⏻** to hear only the clip (see
-  [Dragging to Bitwig](#dragging-to-bitwig-linux-and-windows)).
+  [Dragging to Bitwig](#dragging-to-bitwig)).
 - **The wrong drums play.** The rows' notes don't match the kit: use **Match by name**, or set
   each row's **Note**.
 - **A row name is red.** Your kit has no pad for that row, but it has steps, so Drumany kept it.
@@ -948,12 +913,6 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
   **Undo** right away, or import into a new Drumany.
 - **Pattern clicks don't switch the pattern.** Auto-Advance or MIDI control is on: they decide
   what plays, and a click only shows the pattern.
-- **Windows: a dropped `.mid` file does nothing.** Drag it from Explorer on the same computer.
-  In a virtual machine, a file dragged in from the host often never arrives (the virtual
-  machine's drag and drop doesn't hand it over): copy it into the virtual machine first. To see
-  what happens, create an empty file `drumany-drop.log` in `%TEMP%` (type `%TEMP%` in
-  Explorer's address bar), try again and look in the file; delete it to stop the log. Please
-  attach it to a [GitHub issue](https://github.com/Zebaztian2525/drumany/issues).
 
 ---
 
@@ -964,7 +923,7 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
 | Step | Click | Step on/off |
 | Step | Drag | Draw or erase (the first step decides), across rows too |
 | Draw 1 · 2 · 3 · 4 (GRID) | Click | A drawing drag lights every step, or every 2nd, 3rd or 4th from where it starts |
-| Step | Ctrl+click / Ctrl+drag (⌘+click / ⌘+drag on macOS) | The row's own accent (turns the step on) |
+| Step | Ctrl+click / Ctrl+drag | The row's own accent (turns the step on) |
 | Step | Shift+click | The row ends on this step (row length) |
 | Step | Right-click | Ratchets 1 → 2 → 3 → 4 → 1 |
 | Accent lane | Click / drag | Accent on/off for the whole step |
@@ -980,12 +939,12 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
 | V | Click | Open/close the row's velocity lane |
 | ▶ | Click | Play the row's note once (stopped or muted too) |
 | Velocity lane | Click / drag | Set the step's velocity; a drag draws freely across the bars |
-| Velocity lane | Ctrl+drag (⌘+drag on macOS) | A straight line; set along it on release |
+| Velocity lane | Ctrl+drag | A straight line; set along it on release |
 | Velocity lane | Double-click | Back to Velocity Normal |
 | Velocity lane, bottom edge | Drag | Make the lane higher or lower (remembered) |
 | G | Click | Open or close the row's note length lane |
 | Note length lane | Click / drag | Set the step's note length (5 % – 8 steps); a drag draws freely |
-| Note length lane | Ctrl+drag (⌘+drag on macOS) | A straight line; set on release |
+| Note length lane | Ctrl+drag | A straight line; set on release |
 | Note length lane | Double-click | Back to the default (90 %) |
 | Note box | Scroll / drag | Change the row's note |
 | Note box | Double-click | Back to the row's default note |
@@ -1001,8 +960,8 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
 | Oct − / Oct + (Synth) | Click | Every row an octave down or up |
 | ⏻, PATTERN panel | Click | Drumany on/off (Bitwig's on/off for the device); off, notes pass through |
 | A–H | Click | Show the pattern (and queue it, without Auto-Advance or MIDI control) |
-| A–H (Linux, Windows) | Drag onto Bitwig | A MIDI clip of the pattern |
-| Grip A–H, PATTERN panel (Linux, Windows) | Drag onto Bitwig | One MIDI clip of A–H, 2 bars each |
+| A–H | Drag onto Bitwig | A MIDI clip of the pattern |
+| Grip A–H, PATTERN panel | Drag onto Bitwig | One MIDI clip of A–H, 2 bars each |
 | Transport / Free / Note, PATTERN panel | Click | Play with Bitwig's transport only, also on its own with Run, or while a MIDI note is held |
 | Run / Stop, PATTERN panel (Free) | Click | Start from step 1 or stop, while Bitwig is stopped |
 | Hold, PATTERN panel (Note) | Click | Keep playing after the key is let go; off stops |
@@ -1022,7 +981,7 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
 | Export panel | Enter | Export |
 | Status line | Hover | Details of the last Get/Match |
 | Undo / Redo arrows (↶ ↷) | Click | Take back / bring back the last change (hover: which) |
-| Window | Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y (⌘ on macOS) | Undo / Redo, if the window gets the keys |
+| Window | Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y | Undo / Redo, if the window gets the keys |
 | ? | Click | Help tips on / off (for every Drumany) |
 | Colours (GRID) | Click | Open / close the colours panel: family colours on lit steps, own colours per family (for every Drumany) |
 | EN / SV | Click | Language (for every Drumany) |
