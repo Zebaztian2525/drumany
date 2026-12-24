@@ -4,9 +4,8 @@ All notable changes to Drumany are listed here.
 
 ## Unreleased
 
-- From this version on, Drumany is built, tested and released for Linux (CLAP). Other platforms are
-  not supported, but the code is MIT-licensed, so anyone is welcome to build or fork it for other
-  systems. Older releases keep their Windows and macOS files, but those are no longer updated.
+- Drumany is now published for Linux only (CLAP). The code is MIT-licensed, so anyone who wants to
+  is welcome to build it for other systems.
 - Resizing: Bitwig is told the window's new size at once; it was a step behind.
 - Double-click the window's corner for the normal size.
 - In a tall, narrow window the rows no longer stretch; the room left over is below them.
