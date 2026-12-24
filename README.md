@@ -1,6 +1,6 @@
 # Drumany
 
-A drum step sequencer for Bitwig Studio, as a CLAP plugin. Drumany makes no sound of its own: it
+A drum step sequencer for Bitwig Studio on Linux, as a CLAP plugin. Drumany makes no sound of its own: it
 plays MIDI notes into the drum instrument after it, usually Bitwig's Drum Machine, and follows
 Bitwig's transport.
 
