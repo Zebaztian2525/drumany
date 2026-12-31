@@ -383,8 +383,9 @@ middle. Close to the middle line the bar snaps to **C**.
 Why? Hi-hats or percussion that move from side to side, or toms that roll across the room, all
 from one row.
 
-Drumany sends the pan as a CLAP note expression. Bitwig's Drum Machine follows it. Another
-instrument has to support pan per note itself: if nothing changes, it doesn't.
+Pan per step works with Bitwig's own instruments (Drum Machine, Polymer and others) and with
+plugins that support per-note pan. Many third-party synths don't. (Drumany sends the pan as a CLAP
+note expression.)
 
 ### Hearing a row
 
