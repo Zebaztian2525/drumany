@@ -2,7 +2,7 @@
 
 All notable changes to Drumany are listed here.
 
-## Unreleased
+## 0.16.0 – 2026-12-31
 
 - **Pan per step**: **P** on a row opens its pan lane, beside V and G. Up is right, down is left;
   draw, Ctrl+drag for a straight line, double-click for the middle. Each hit is panned on its own
