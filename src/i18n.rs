@@ -188,12 +188,14 @@ pub struct Text {
     pub velocity_lane_grip_tip: &'static str,
     /// A row's G button.
     pub note_length_tip: &'static str,
+    /// A row's P button.
+    pub pan_tip: &'static str,
     /// The mode switch in the PATTERN panel: drum mode, synth mode, and its tip.
     pub mode_drums: &'static str,
     pub mode_synth: &'static str,
     pub mode_tip: &'static str,
     /// The grid's column menu: a line per column, the Columns button, its tip and the headings'.
-    pub column_names: [&'static str; 9],
+    pub column_names: [&'static str; 10],
     pub columns_button: &'static str,
     pub columns_tip: &'static str,
     pub column_headings_tip: &'static str,
@@ -219,6 +221,9 @@ pub struct Text {
     pub power_tip: &'static str,
     /// After a pattern is dragged out while Drumany is on.
     pub drag_out_still_plays: &'static str,
+    /// After a pattern with pan is dragged out: while Drumany is on, and off.
+    pub drag_out_no_pan_still_plays: &'static str,
+    pub drag_out_no_pan: &'static str,
     pub get_pad_names_tip: &'static str,
     pub match_by_name_tip: &'static str,
     pub pattern_length_tip: &'static str,
@@ -263,6 +268,7 @@ pub struct Text {
     pub undo_ratchets: fn(&str) -> String,
     pub undo_velocity: fn(&str) -> String,
     pub undo_gate: fn(&str) -> String,
+    pub undo_pan: fn(&str) -> String,
     pub undo_length: fn(&str) -> String,
     pub undo_rate: fn(&str) -> String,
     pub undo_bars: fn(&str) -> String,
@@ -421,6 +427,8 @@ pub struct Text {
     pub export_button: &'static str,
     pub replace_button: &'static str,
     pub exported: fn(&str) -> String,
+    /// The same, when the pattern has pan.
+    pub exported_no_pan: fn(&str) -> String,
     pub could_not_write_file: fn(&str) -> String,
 }
 
@@ -537,6 +545,7 @@ note no pad uses; give it a note or a name that is in the kit.",
         "S  Solo",
         "V  Velocity",
         "G  Note length",
+        "P  Pan",
         "Play: hear the row",
         "Note",
         "Acc  Accent note",
@@ -579,6 +588,10 @@ note no pad uses; give it a note or a name that is in the kit.",
         "Open the row's note length lane (gate): how long each step's note sounds, 5 % to 8 \
                steps. Click or drag to draw, Ctrl+drag (Cmd+drag on macOS) for a straight line, \
                double-click for the default (90 %).",
+    pan_tip:
+        "Open the row's pan lane: each step's place from left (L100) to right (R100). Up is right, \
+              down is left. Click or drag to draw, Ctrl+drag for a straight line, double-click for \
+              the middle (C).",
     gate_steps: |steps| {
         let text = format!("{steps:.1}");
         let text = text.strip_suffix(".0").unwrap_or(&text);
@@ -592,6 +605,8 @@ note no pad uses; give it a note or a name that is in the kit.",
                 plays nothing of its own and lets every incoming note through, so a clip on \
                 the track plays alone.",
     drag_out_still_plays: "Drumany still plays – turn it off to hear only the clip.",
+    drag_out_no_pan_still_plays: "The clip has no pan. Drumany still plays – turn it off.",
+    drag_out_no_pan: "The clip has no pan: MIDI files can't carry it.",
     preview_tip: "Hear the row: plays its note once, at Velocity Normal, also when stopped or \
                   muted.",
     get_pad_names_tip: "Name every row after the pad on its note, in the Drum Machine on the \
@@ -651,6 +666,7 @@ note no pad uses; give it a note or a name that is in the kit.",
     undo_ratchets: |p| format!("Ratchets {p}"),
     undo_velocity: |p| format!("Velocity {p}"),
     undo_gate: |p| format!("Note length {p}"),
+    undo_pan: |p| format!("Pan {p}"),
     undo_length: |p| format!("Length {p}"),
     undo_rate: |p| format!("Rate {p}"),
     undo_bars: |p| format!("Bars {p}"),
@@ -822,6 +838,7 @@ out.",
     export_button: "Export",
     replace_button: "Replace",
     exported: |name| format!("Exported {name}"),
+    exported_no_pan: |name| format!("Exported {name} – pan only comes back in Drumany"),
     could_not_write_file: |e| format!("Could not save the file: {e}"),
 };
 
@@ -940,6 +957,7 @@ kitet.",
         "S  Solo",
         "V  Velocity",
         "G  Notlängd",
+        "P  Panorering",
         "Spela: lyssna på raden",
         "Note  Ton",
         "Acc  Accentton",
@@ -981,6 +999,10 @@ kitet.",
         "Öppna radens notlängdsfält (gate): hur länge varje stegs ton klingar, 5 % till 8 \
                steg. Klicka eller dra för att rita, Ctrl+dra (Cmd+dra på macOS) för en rak \
                linje, dubbelklicka för standard (90 %).",
+    pan_tip:
+        "Öppna radens panoreringsfält: varje stegs plats från vänster (L100) till höger (R100). \
+              Uppåt är höger, nedåt är vänster. Klicka eller dra för att rita, Ctrl+dra för en rak \
+              linje, dubbelklicka för mitten (C).",
     gate_steps: |steps| {
         let text = format!("{steps:.1}").replace('.', ",");
         let text = text.strip_suffix(",0").unwrap_or(&text);
@@ -990,6 +1012,8 @@ kitet.",
                 inget eget och släpper igenom alla inkommande noter, så att ett klipp på spåret \
                 spelar ensamt.",
     drag_out_still_plays: "Drumany spelar än – stäng av den för att bara höra klippet.",
+    drag_out_no_pan_still_plays: "Klippet saknar panorering. Drumany spelar än – stäng av den.",
+    drag_out_no_pan: "Klippet saknar panorering: MIDI-filer har ingen.",
     preview_tip: "Lyssna på raden: spelar dess not en gång, med Velocity Normal, även när \
                   transporten står still eller raden är tystad (M).",
     get_pad_names_tip: "Ge varje rad namnet på paden på dess not, i Drum Machine på det \
@@ -1051,6 +1075,7 @@ kitet.",
     undo_ratchets: |p| format!("Upprepningar {p}"),
     undo_velocity: |p| format!("Velocity {p}"),
     undo_gate: |p| format!("Notlängd {p}"),
+    undo_pan: |p| format!("Panorering {p}"),
     undo_length: |p| format!("Längd {p}"),
     undo_rate: |p| format!("Rate {p}"),
     undo_bars: |p| format!("Takter {p}"),
@@ -1220,6 +1245,7 @@ med.",
     export_button: "Exportera",
     replace_button: "Ersätt",
     exported: |name| format!("Exporterade {name}"),
+    exported_no_pan: |name| format!("Exporterade {name} – panorering läses bara av Drumany"),
     could_not_write_file: |e| format!("Kunde inte spara filen: {e}"),
 };
 

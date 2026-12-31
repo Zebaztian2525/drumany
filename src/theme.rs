@@ -55,6 +55,8 @@ pub const ROW_ACCENT: Color32 = rgb(0xf0a060);
 /// Bitwig's blue, sampled from the transport display and loop region; the same blue Bitwig gives
 /// note / MIDI things (Note FX). Used for V and for selected or active modes.
 pub const BLUE: Color32 = rgb(0x3ebaff);
+/// The pan lane's bars.
+pub const PAN_BAR: Color32 = rgb(0x4fc48a);
 /// Mute on: Bitwig's active M button.
 pub const MUTE_ON: Color32 = ORANGE;
 /// Solo on: Bitwig's active S button.

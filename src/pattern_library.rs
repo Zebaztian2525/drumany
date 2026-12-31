@@ -749,6 +749,7 @@ pub mod tests {
         slot.set_accent(7, true);
         slot.set_step_velocity(2, 5, 33);
         slot.set_step_gate(15, 31, 400);
+        slot.set_step_pan(2, 5, -80);
         slot.set_length(27);
         slot.set_row_length(3, 5);
         slot.set_rate(crate::rate::parse("1/8T"));

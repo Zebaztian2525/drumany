@@ -82,9 +82,14 @@ impl ImportUi {
         match outcome {
             Outcome::Open => {}
             Outcome::Closed => self.export = None,
-            Outcome::Exported(name) => {
+            Outcome::Exported { name, pan } => {
                 self.export = None;
-                self.status = Some((t().exported)(&name));
+                let text = if pan {
+                    t().exported_no_pan
+                } else {
+                    t().exported
+                };
+                self.status = Some(text(&name));
             }
         }
     }
@@ -217,6 +222,7 @@ impl ImportUi {
                     name: crate::pattern::DEFAULT_NAMES[row].into(),
                 })
                 .collect(),
+            pans: Default::default(),
         });
         selected.file = Ok(MidiFile {
             hits,

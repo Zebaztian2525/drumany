@@ -195,6 +195,7 @@ The grid is where the beat lives.
   - **M** (mute) and **S** (solo). They apply to the row in all patterns. When any row is soloed, only soloed rows play;
   - **V** opens the row's velocity lane;
   - **G** opens the row's note length lane (see [Note length per step](#note-length-per-step-gate));
+  - **P** opens the row's pan lane (see [Pan per step](#pan-per-step));
   - **▶** plays the row's note once, so you can hear which sound it is (see
     [Hearing a row](#hearing-a-row));
   - **Note**: the MIDI note the row plays;
@@ -210,13 +211,13 @@ Row names can be up to 32 characters. A name that doesn't fit ends in "…"; hov
 
 ### Choosing the columns
 
-**Right-click** the column headings (M S V G ▶ Note Acc L Ch), or click **Columns** in the GRID
+**Right-click** the column headings (M S V G P ▶ Note Acc L Ch), or click **Columns** in the GRID
 title strip, for a menu with a check per column. Uncheck the ones you don't use: the steps get
 their room, so they are wider. **M** and **S** always stay. The choice is kept for every Drumany
 (in the settings file, like the language). All columns are shown at first.
 
 A hidden column only hides its control: a row's note, length and channel still play as set.
-Hiding **V** or **G** closes its lane if it is open.
+Hiding **V**, **G** or **P** closes its lane if it is open.
 
 ### Family colours
 
@@ -255,7 +256,7 @@ changed in the window, one step at a time, up to 100 steps:
 - **Get pad names** and **Match by name**;
 - **Drums / Synth**, and synth mode's root, scale and octave.
 
-A whole drag (drawing or erasing steps, a velocity or note length lane or a straight line in it, dragging a
+A whole drag (drawing or erasing steps, a velocity, note length or pan lane or a straight line in it, dragging a
 Note, Acc, L or Ch box) is one step, and so are mouse-wheel turns on one box close together.
 Hover over a button to see what it will undo or redo ("Undo: Import Groove 09.mid"); a dimmed
 button has nothing to do. Changing something after an Undo clears what Redo could bring back.
@@ -360,6 +361,31 @@ Why? Many drum sounds play out whatever the note length, but some listen to it:
 If nothing changes, the sound ignores note length (many one-shot samples do): look for a gate
 or "one shot" setting on the pad.
 
+### Pan per step
+
+Click **P** on a row to open its pan lane, in place of the velocity or note length lane. Each bar is
+where that step is heard: up from the middle line is right, down is left. While you drag, the bar
+shows its value, from **L100** (far left) through **C** (the middle) to **R100** (far right).
+
+![A pan lane](images/pan.png)
+
+It works like the other two: **click** or **drag** to draw, **Ctrl+drag** for a straight line (a
+sound that wanders from one side to the other), **double-click** a bar to put it back in the
+middle. Close to the middle line the bar snaps to **C**.
+
+- The pan goes with each note, not with the channel: only that hit is panned, and one still ringing
+  stays where it was. The pad's or the track's own pan works as before, on top of it.
+- With **ratchets** every hit of the step has the step's pan.
+- Chaos's ghost notes and the row's **▶** play in the middle.
+- Projects and saved patterns from before Drumany had pan open with every step in the middle, and
+  play as they did.
+
+Why? Hi-hats or percussion that move from side to side, or toms that roll across the room, all
+from one row.
+
+Drumany sends the pan as a CLAP note expression. Bitwig's Drum Machine follows it. Another
+instrument has to support pan per note itself: if nothing changes, it doesn't.
+
 ### Hearing a row
 
 Click **▶** on a row to hear it: Drumany plays the row's note once, on the row's channel, at
@@ -417,7 +443,7 @@ The Accent lane always follows the pattern's length, not the row's.
 
 ## 6 Patterns A–H
 
-Each instance of Drumany has eight patterns. The rows (names, notes, mute and solo) are shared by all of them, while each pattern has its own steps, accents, ratchets, velocities, lengths and Rate.
+Each instance of Drumany has eight patterns. The rows (names, notes, mute and solo) are shared by all of them, while each pattern has its own steps, accents, ratchets, velocities, note lengths, pan, lengths and Rate.
 
 ### Showing and playing
 
@@ -503,7 +529,7 @@ key. Use one of them: with both on, turning one off doesn't stop the pattern.
 ### Copy, Paste and Clear
 
 - **Copy** remembers the shown pattern.
-- **Paste** replaces the shown pattern with it: steps, accents, ratchets, velocities, length, row lengths and Rate (not Bars or In chain).
+- **Paste** replaces the shown pattern with it: steps, accents, ratchets, velocities, note lengths, pan, length, row lengths and Rate (not Bars or In chain).
 - **Clear** empties the shown pattern. Its length, row lengths, Rate, Bars and In chain stay.
 
 Copy A to B and change a few steps: a quick way to make a fill.
@@ -529,8 +555,8 @@ The **star** after ▶ makes the pattern in the box a favorite; click again to t
 has a star for each pattern too, and shows the favorites first. **Only favorites** at the top of the
 list leaves the rest out, and ◀ ▶ then go through the favorites only.
 
-- A saved pattern has its steps, accents, ratchets, velocities, note lengths, length, row lengths
-  and Rate. Not Bars or In chain, and not the rows' notes, names or scale, which all eight patterns
+- A saved pattern has its steps, accents, ratchets, velocities, note lengths, pan, length, row
+  lengths and Rate. Not Bars or In chain, and not the rows' notes, names or scale, which all eight patterns
   share.
 - The list shows drum patterns in drum mode and synth patterns in synth mode. A synth pattern plays
   in the root and scale you have chosen.
@@ -649,7 +675,7 @@ Drumany takes the first and says how many it left out.
 6. Check the preview (the rows, and where each one comes from), then click **Import**.
    **Cancel** or **Escape** closes the panel.
 
-Notes are rounded to the nearest 16th. Two to four even hits of one note within a step become a ratchet. A note's length becomes the step's note length, counted in steps (a 1/16 note is one step, 100 %); a note the file never ends gets the default. Files are read as 4/4; you get a warning when a file says otherwise. If the file uses more than 16 different notes, the rest are left out, and the summary says which.
+Notes are rounded to the nearest 16th. Two to four even hits of one note within a step become a ratchet. A note's length becomes the step's note length, counted in steps (a 1/16 note is one step, 100 %); a note the file never ends gets the default. Pan is only read from Drumany's own exports (with **Auto**); everything else comes in in the middle. Files are read as 4/4; you get a warning when a file says otherwise. If the file uses more than 16 different notes, the rest are left out, and the summary says which.
 
 The rows are shared by all patterns, so an import renames them for every pattern.
 **Undo** puts every row and pattern back as it was before the import (and before the match to
@@ -709,6 +735,10 @@ too; a long note that met the next hit comes back as long as it played.) The pat
 own length written out; a row accent comes back as the loud velocity it played. Import an A–H
 file with **Split across patterns** and 2 bars from bar 1.
 
+**Pan** can't be written as sound in a MIDI file: in a clip or another program every note is in the
+middle, and the status line says so when the pattern has pan. Drumany writes it in the text events
+instead, so importing the file into Drumany with **Auto** gives the steps their pan back.
+
 In General MIDI, two rows of the same drum keep apart where General MIDI has two notes for it:
 a second snare plays Electric Snare (40), a second kick Bass Drum 2 (35), a second crash
 Crash 2, a second ride Ride 2.
@@ -727,7 +757,8 @@ A–H still shows the pattern, as always. While you drag, the cursor shows wheth
 it takes the clip.
 
 The clip has what **Export** writes with **As the rows** and Swing **Baked in**: the rows' notes,
-each row on its own channel, Humanize, Drift and Chaos left out. Drumany writes it as a file
+each row on its own channel, Humanize, Drift and Chaos left out. **Pan per step isn't in the clip**
+(the status line says so when the pattern has any). Drumany writes it as a file
 named after the pattern ("Drumany A.mid", "Drumany A–H.mid") in a folder for temporary files, and
 deletes old ones from there itself.
 
@@ -831,8 +862,8 @@ In synth mode the rows are notes:
   notes) and the family colours. Lit steps all have the same colour. Every row plays, named or
   not, and Chaos adds no ghost notes.
 
-Everything else works as in drum mode: steps and accents, ratchets, velocity and note length
-per step (**V** and **G**: note length matters to most synths, see
+Everything else works as in drum mode: steps and accents, ratchets, velocity, note
+length and pan per step (**V**, **G** and **P**: note length matters to most synths, see
 [Note length per step](#note-length-per-step-gate)), patterns A–H, MIDI control, Export and
 dragging out, Undo.
 
@@ -946,6 +977,10 @@ trick works with 1/8 for a half-time breakdown, or 1/16T for a triplet bar.
 | Note length lane | Click / drag | Set the step's note length (5 % – 8 steps); a drag draws freely |
 | Note length lane | Ctrl+drag | A straight line; set on release |
 | Note length lane | Double-click | Back to the default (90 %) |
+| P | Click | Open or close the row's pan lane |
+| Pan lane | Click / drag | Set the step's pan (L100 – C – R100); a drag draws freely |
+| Pan lane | Ctrl+drag | A straight line; set on release |
+| Pan lane | Double-click | Back to the middle (C) |
 | Note box | Scroll / drag | Change the row's note |
 | Note box | Double-click | Back to the row's default note |
 | Acc box | Scroll / drag | Set the accent note |

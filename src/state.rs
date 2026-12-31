@@ -56,10 +56,12 @@ use serde_json::{Map, Value};
 ///   `play_mode`: "transport", "free" or "note". Older states get none, and "transport".
 /// - 18: `note_sync`: Note in synth mode follows the host's grid. Older states get false and play
 ///   exactly as before.
+/// - 19: pan per step: `pans` in each of `patterns[n]`, per row and step −100 (left) to 100
+///   (right), 0 = the middle. Older states get 0 everywhere and play exactly as before.
 ///
 /// Bump this when fields are added or their meaning changes, and add the conversion to
 /// [`migrate`].
-pub const STATE_VERSION: u32 = 18;
+pub const STATE_VERSION: u32 = 19;
 
 /// Added to a pre-version-5 pattern by `Plugin::filter_state`: the Length parameter's value, which
 /// becomes pattern A's own length. (The pattern field can't see the parameters otherwise.)
@@ -86,6 +88,8 @@ pub struct SlotState {
     /// Per row and step: the note length in percent of the time to the next hit, 5–800, or 0 =
     /// the default (90 %).
     pub gates: [[u16; NUM_STEPS]; NUM_ROWS],
+    /// Per row and step: pan, −100 (left) to 100 (right), 0 = the middle.
+    pub pans: [[i8; NUM_STEPS]; NUM_ROWS],
     /// The pattern's own length in steps, 1–32. The Length parameter caps it.
     pub length: u8,
     /// Per row: its own length in steps, 1–32, or 0 = follow the pattern's length. The Length
@@ -109,6 +113,7 @@ impl SlotState {
             ratchets: [0; NUM_ROWS],
             velocities: [[0; NUM_STEPS]; NUM_ROWS],
             gates: [[0; NUM_STEPS]; NUM_ROWS],
+            pans: [[0; NUM_STEPS]; NUM_ROWS],
             length: DEFAULT_PATTERN_LENGTH,
             row_lengths: [0; NUM_ROWS],
             rate: 0,
@@ -164,6 +169,16 @@ impl SlotState {
                         if let Some(gate) = value.as_u64() {
                             *slot = crate::pattern::clamp_gate(gate.min(u16::MAX as u64) as u16);
                         }
+                    }
+                }
+            }
+        }
+        if let Some(rows) = map.get("pans").and_then(Value::as_array) {
+            let max = crate::pattern::MAX_PAN as i64;
+            for (target, row) in slot.pans.iter_mut().zip(rows) {
+                for (slot, value) in target.iter_mut().zip(row.as_array().into_iter().flatten()) {
+                    if let Some(pan) = value.as_i64() {
+                        *slot = pan.clamp(-max, max) as i8;
                     }
                 }
             }
@@ -594,6 +609,14 @@ fn migrate(mut map: Map<String, Value>, version: u32) -> Map<String, Value> {
     if version < 18 {
         // Version 17 → 18: no Sync, whatever the data says.
         map.remove("note_sync");
+    }
+    if version < 19 {
+        // Version 18 → 19: no pan, whatever the data says: every step in the middle.
+        if let Some(patterns) = map.get_mut("patterns").and_then(Value::as_array_mut) {
+            for slot in patterns.iter_mut().filter_map(Value::as_object_mut) {
+                slot.remove("pans");
+            }
+        }
     }
     if version < 15 {
         // Version 14 → 15: no gates. Every step plays the default note length, whatever the
@@ -1227,6 +1250,29 @@ mod tests {
             loaded.patterns[2].gates[4][..11],
             [0, 0, 0, 0, 0, 0, 0, 45, 800, 5, 800]
         );
+    }
+
+    #[test]
+    fn version_18_and_older_are_all_in_the_middle_and_pans_round_trip() {
+        let (_, state) = load_like_plugin(include_str!("../tests/fixtures/state-version18.json"));
+        assert_eq!(state.version, STATE_VERSION);
+        assert!(state
+            .patterns
+            .iter()
+            .all(|slot| slot.pans == [[0; NUM_STEPS]; NUM_ROWS]));
+        // Nor by pans in older data.
+        let old: PatternState =
+            serde_json::from_str(r#"{"version":18,"patterns":[{"pans":[[50]]}]}"#).unwrap();
+        assert_eq!(old.patterns[0].pans[0][0], 0);
+
+        let mut saved = PatternState::default();
+        saved.patterns[2].pans[4][7] = -100;
+        saved.patterns[2].pans[4][8] = 35;
+        let mut json = serde_json::to_value(&saved).unwrap();
+        json["patterns"][2]["pans"][4][9] = (-900).into();
+        json["patterns"][2]["pans"][4][10] = "x".into();
+        let loaded: PatternState = serde_json::from_value(json).unwrap();
+        assert_eq!(loaded.patterns[2].pans[4][6..12], [0, -100, 35, -100, 0, 0]);
     }
 
     #[test]

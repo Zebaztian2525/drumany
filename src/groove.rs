@@ -48,6 +48,8 @@ pub struct StepPlan {
     /// Each hit's note length, as a part of the time to the next hit (0.05–8; 0.9 by default).
     /// Humanize and Drift leave it alone.
     pub gate: f64,
+    /// Every hit's pan, −100 (left) to 100 (right).
+    pub pan: i8,
 }
 
 /// A step's note length as a part of the time to the next hit: its own gate, or the default.
@@ -132,6 +134,7 @@ impl Groove {
                 hits: slot.ratchet(row, index),
                 delay_ms,
                 gate: gate_fraction(slot.step_gate(row, index)) * self.gate_scale(),
+                pan: slot.step_pan(row, index),
             });
         }
 
@@ -146,6 +149,7 @@ impl Groove {
                 hits: 1,
                 delay_ms,
                 gate: gate_fraction(0) * self.gate_scale(),
+                pan: 0,
             });
         }
 

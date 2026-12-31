@@ -47,7 +47,11 @@ pub enum Outcome {
     Open,
     Closed,
     /// Saved: the file name, for the status line.
-    Exported(String),
+    Exported {
+        name: String,
+        /// It has pan, which only Drumany reads back.
+        pan: bool,
+    },
 }
 
 impl ExportDialog {
@@ -446,7 +450,8 @@ pub fn draw(
     ) || (enter && can_export)
     {
         if let Some(name) = dialog.export(params, shown) {
-            return Outcome::Exported(name);
+            let pan = midi_export::has_pan(params, dialog.options(shown).which);
+            return Outcome::Exported { name, pan };
         }
     }
     if text_button(ui, s, "export-cancel", cancel_rect, t().cancel, false, true) {

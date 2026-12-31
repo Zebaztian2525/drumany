@@ -1,4 +1,4 @@
-//! The grid's row controls as columns the user can hide (M S V G ▶ Note Acc L Ch), for more room
+//! The grid's row controls as columns the user can hide (M S V G P ▶ Note Acc L Ch), for more room
 //! for the steps. M and S always stay. Kept in `config.json` for every Drumany.
 
 use crate::i18n::t;
@@ -10,6 +10,7 @@ pub enum Column {
     Solo,
     Velocity,
     Gate,
+    Pan,
     Preview,
     Note,
     AccentNote,
@@ -19,11 +20,12 @@ pub enum Column {
 
 impl Column {
     /// In the order they stand, left to right.
-    pub const ALL: [Column; 9] = [
+    pub const ALL: [Column; 10] = [
         Column::Mute,
         Column::Solo,
         Column::Velocity,
         Column::Gate,
+        Column::Pan,
         Column::Preview,
         Column::Note,
         Column::AccentNote,
@@ -42,6 +44,7 @@ impl Column {
             Column::Solo => "solo",
             Column::Velocity => "velocity",
             Column::Gate => "gate",
+            Column::Pan => "pan",
             Column::Preview => "preview",
             Column::Note => "note",
             Column::AccentNote => "accent_note",
@@ -68,12 +71,12 @@ impl Column {
 /// Which columns are shown. All of them by default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Columns {
-    shown: [bool; 9],
+    shown: [bool; 10],
 }
 
 impl Default for Columns {
     fn default() -> Self {
-        Columns { shown: [true; 9] }
+        Columns { shown: [true; 10] }
     }
 }
 

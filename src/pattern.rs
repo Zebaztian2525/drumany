@@ -44,6 +44,8 @@ pub const MAX_GATE: u16 = 800;
 /// The default note length, in percent: what a step with no gate of its own plays (and what
 /// every step played before gates).
 pub const DEFAULT_GATE: u16 = 90;
+/// A step's pan: −[`MAX_PAN`] (left) to [`MAX_PAN`] (right), 0 in the middle.
+pub const MAX_PAN: i8 = 100;
 
 /// Bitwig Drum Machine pads, starting at C1 (36).
 pub const DEFAULT_NOTES: [u8; NUM_ROWS] = [
@@ -101,6 +103,7 @@ pub struct RowSteps {
     ratchets: u64,
     velocities: [u8; NUM_STEPS],
     gates: [u16; NUM_STEPS],
+    pans: [i8; NUM_STEPS],
     /// Own length (0 = follow the pattern's).
     length: u8,
 }
@@ -118,6 +121,8 @@ pub struct Slot {
     velocities: [[AtomicU8; NUM_STEPS]; NUM_ROWS],
     /// Note length per step, [`MIN_GATE`]–[`MAX_GATE`] percent, or 0 = [`DEFAULT_GATE`].
     gates: [[AtomicU16; NUM_STEPS]; NUM_ROWS],
+    /// Pan per step, −100 (left) to 100 (right), 0 = the middle.
+    pans: [[AtomicI8; NUM_STEPS]; NUM_ROWS],
     /// Own length in steps, 1–32.
     length: AtomicU8,
     /// Per row: own length in steps, 1–32, or 0 = follow the pattern's length.
@@ -138,6 +143,7 @@ impl Slot {
             row_accents: Default::default(),
             velocities: Default::default(),
             gates: Default::default(),
+            pans: Default::default(),
             length: AtomicU8::new(DEFAULT_PATTERN_LENGTH),
             row_lengths: Default::default(),
             rate: AtomicU8::new(0),
@@ -241,6 +247,15 @@ impl Slot {
         self.gates[row][step].store(clamp_gate(gate), Ordering::Relaxed);
     }
 
+    /// Pan of `step` in `row`: −100 (left) to 100 (right), 0 = the middle.
+    pub fn step_pan(&self, row: usize, step: usize) -> i8 {
+        self.pans[row][step].load(Ordering::Relaxed)
+    }
+
+    pub fn set_step_pan(&self, row: usize, step: usize, pan: i8) {
+        self.pans[row][step].store(pan.clamp(-MAX_PAN, MAX_PAN), Ordering::Relaxed);
+    }
+
     /// Own length in steps, 1–32 (before the Length cap).
     pub fn length(&self) -> usize {
         (self.length.load(Ordering::Relaxed) as usize).clamp(1, NUM_STEPS)
@@ -313,7 +328,7 @@ impl Slot {
         self.in_chain.store(on, Ordering::Relaxed);
     }
 
-    /// `row`'s steps, with their row accents, ratchets, velocities, gates and the row's own
+    /// `row`'s steps, with their row accents, ratchets, velocities, gates, pans and the row's own
     /// length.
     pub fn row(&self, row: usize) -> RowSteps {
         RowSteps {
@@ -322,6 +337,7 @@ impl Slot {
             ratchets: self.ratchets[row].load(Ordering::Relaxed),
             velocities: std::array::from_fn(|step| self.step_velocity(row, step)),
             gates: std::array::from_fn(|step| self.step_gate(row, step)),
+            pans: std::array::from_fn(|step| self.step_pan(row, step)),
             length: self.row_length(row) as u8,
         }
     }
@@ -337,6 +353,9 @@ impl Slot {
         for (step, &gate) in steps.gates.iter().enumerate() {
             self.set_step_gate(row, step, gate);
         }
+        for (step, &pan) in steps.pans.iter().enumerate() {
+            self.set_step_pan(row, step, pan);
+        }
         self.set_row_length(row, steps.length as usize);
     }
 
@@ -347,7 +366,7 @@ impl Slot {
         self.set_row(b, &steps_a);
     }
 
-    /// No steps in `row`: no row accents, ratchets, velocities or gates either. Its length stays, as
+    /// No steps in `row`: no row accents, ratchets, velocities, gates or pans either. Its length stays, as
     /// Clear keeps the pattern's.
     pub fn clear_row(&self, row: usize) {
         self.set_row(
@@ -358,6 +377,7 @@ impl Slot {
                 ratchets: 0,
                 velocities: [0; NUM_STEPS],
                 gates: [0; NUM_STEPS],
+                pans: [0; NUM_STEPS],
                 length: self.row_length(row) as u8,
             },
         );
@@ -384,6 +404,7 @@ impl Slot {
                 std::array::from_fn(|step| self.step_velocity(row, step))
             }),
             gates: std::array::from_fn(|row| std::array::from_fn(|step| self.step_gate(row, step))),
+            pans: std::array::from_fn(|row| std::array::from_fn(|step| self.step_pan(row, step))),
             length: self.length() as u8,
             row_lengths: std::array::from_fn(|row| self.row_length(row) as u8),
             rate: self.rate.load(Ordering::Relaxed),
@@ -399,7 +420,7 @@ impl Slot {
         self.set_in_chain(state.in_chain);
     }
 
-    /// Steps, accent, ratchets, velocities, gates, length, row lengths and Rate; not the Auto-Advance
+    /// Steps, accent, ratchets, velocities, gates, pans, length, row lengths and Rate; not the Auto-Advance
     /// settings. Paste.
     pub fn set_content(&self, state: &SlotState) {
         self.set_hits(state);
@@ -408,7 +429,7 @@ impl Slot {
             .store(state.rate.min(crate::rate::RATES as u8), Ordering::Relaxed);
     }
 
-    /// Steps, row accents, ratchets, velocities, gates, length and row lengths; not the accent lane,
+    /// Steps, row accents, ratchets, velocities, gates, pans, length and row lengths; not the accent lane,
     /// Rate or Auto-Advance.
     /// MIDI import (which sets every row length to 0) and its undo.
     pub fn set_hits(&self, state: &SlotState) {
@@ -422,6 +443,9 @@ impl Slot {
             }
             for (step, &gate) in state.gates[row].iter().enumerate() {
                 self.set_step_gate(row, step, gate);
+            }
+            for (step, &pan) in state.pans[row].iter().enumerate() {
+                self.set_step_pan(row, step, pan);
             }
             self.set_row_length(row, state.row_lengths[row] as usize);
         }
@@ -1489,6 +1513,7 @@ mod tests {
         hits.steps[5] = 0b101;
         hits.velocities[5][2] = 77;
         hits.gates[5][2] = 40;
+        hits.pans[5][2] = -60;
         hits.ratchets[5] = 0b11 << 4;
         hits.length = 32;
         let mut notes = DEFAULT_NOTES;
@@ -1510,6 +1535,7 @@ mod tests {
         assert_eq!(pattern.name(5), "Ride");
         assert_eq!(slot.step_velocity(5, 2), 77);
         assert_eq!(slot.step_gate(5, 2), 40);
+        assert_eq!(slot.step_pan(5, 2), -60);
         assert_eq!(slot.ratchet(5, 2), 4);
         // Other patterns untouched.
         assert_eq!(pattern.slot(0).row_steps(0), DEFAULT_STEPS[0]);

@@ -83,6 +83,9 @@ const BEATS_PER_BAR: f64 = STEPS_PER_BAR as f64 / SIXTEENTHS_PER_BEAT;
 /// The tempo of Drumany's own clock if the host has never told one.
 const FALLBACK_TEMPO: f64 = 120.0;
 
+/// Panned notes' ids start here, away from the low ones a host may give the notes passed through.
+const PANNED_IDS: i32 = 1 << 30;
+
 /// A note that is sounding on one row.
 #[derive(Clone, Copy)]
 struct SoundingNote {
@@ -90,11 +93,14 @@ struct SoundingNote {
     note: u8,
     /// Its channel, likewise.
     channel: u8,
+    /// Its note id, if it is panned (see [`Drumany::send_note_on`]).
+    voice_id: Option<i32>,
     /// Samples from the start of the current block until the NoteOff.
     off_in: u64,
     /// Samples from the start of the current block to its NoteOn: negative if that was before.
     on_at: i64,
     velocity: f32,
+    pan: i8,
 }
 
 /// The hits of one step on one row (1 + ratchets), positioned in global steps (see
@@ -121,6 +127,8 @@ struct Drumany {
     sample_rate: f32,
     /// One sounding note per row.
     sounding: [Option<SoundingNote>; NUM_ROWS],
+    /// Panned notes sent so far, for their note ids.
+    panned: u32,
     /// Scheduled steps per row, oldest first.
     scheduled: [[Option<ScheduledStep>; QUEUE_LEN]; NUM_ROWS],
     /// Global step of the last step triggered, to avoid double-triggering a boundary that falls
@@ -387,6 +395,7 @@ impl Default for Drumany {
             playhead: Arc::new(AtomicI64::new(PLAYHEAD_STOPPED)),
             sample_rate: 44100.0,
             sounding: [None; NUM_ROWS],
+            panned: 0,
             scheduled: [[None; QUEUE_LEN]; NUM_ROWS],
             last_step: None,
             bars: Bars::default(),
@@ -602,7 +611,7 @@ impl Drumany {
         if let Some(sounding) = self.sounding[row].take() {
             out(NoteEvent::NoteOff {
                 timing: timing + self.out_offset,
-                voice_id: None,
+                voice_id: sounding.voice_id,
                 channel: sounding.channel,
                 note: sounding.note,
                 velocity: 0.0,
@@ -632,29 +641,50 @@ impl Drumany {
         self.scheduled = [[None; QUEUE_LEN]; NUM_ROWS];
     }
 
+    /// `pan` (−100–100) goes with the note as a CLAP note expression, right after its NoteOn. Such a
+    /// note has an id of its own, so the pan can't reach another one still ringing on the same
+    /// key. A note in the middle is sent without either, as before there was pan: every new note
+    /// starts in the middle.
+    #[allow(clippy::too_many_arguments)]
     fn send_note_on(
         &mut self,
         out: &mut Out,
         row: usize,
         note: u8,
         velocity: f32,
+        pan: i8,
         offset: u64,
         length: u64,
     ) {
         let channel = self.params.pattern.channel(row);
+        let voice_id = (pan != 0).then(|| {
+            self.panned = self.panned.wrapping_add(1);
+            PANNED_IDS | (self.panned % PANNED_IDS as u32) as i32
+        });
         out(NoteEvent::NoteOn {
             timing: offset as u32 + self.out_offset,
-            voice_id: None,
+            voice_id,
             channel,
             note,
             velocity,
         });
+        if voice_id.is_some() {
+            out(NoteEvent::PolyPan {
+                timing: offset as u32 + self.out_offset,
+                voice_id,
+                channel,
+                note,
+                pan: pan as f32 / pattern::MAX_PAN as f32,
+            });
+        }
         self.sounding[row] = Some(SoundingNote {
             note,
             channel,
+            voice_id,
             off_in: offset + length,
             on_at: offset as i64,
             velocity,
+            pan,
         });
     }
 
@@ -1221,7 +1251,7 @@ impl Drumany {
                         let Some(s) = sounding else { continue };
                         let note = s.note as i32 + moved;
                         if (0..=127).contains(&note) {
-                            self.send_note_on(out, row, note as u8, s.velocity, 0, s.off_in);
+                            self.send_note_on(out, row, note as u8, s.velocity, s.pan, 0, s.off_in);
                         }
                     }
                 }
@@ -1338,9 +1368,11 @@ impl Drumany {
                 *preview = Some(SoundingNote {
                     note,
                     channel,
+                    voice_id: None,
                     off_in: length,
                     on_at: 0,
                     velocity,
+                    pan: 0,
                 });
             }
             if let Some(sounding) = preview {
@@ -1734,7 +1766,8 @@ impl Drumany {
                     // Transposed off the keyboard, it isn't played.
                     let note = hit.plan.note as i32 + self.transpose;
                     if (0..=127).contains(&note) {
-                        self.send_note_on(out, row, note as u8, velocity, offset, length);
+                        let pan = hit.plan.pan;
+                        self.send_note_on(out, row, note as u8, velocity, pan, offset, length);
                     }
                 }
                 self.hit_done(row);
@@ -2111,6 +2144,19 @@ mod engine_tests {
                 note,
                 velocity,
             },
+            NoteEvent::PolyPan {
+                voice_id,
+                channel,
+                note,
+                pan,
+                ..
+            } => NoteEvent::PolyPan {
+                timing,
+                voice_id,
+                channel,
+                note,
+                pan,
+            },
             other => other,
         }
     }
@@ -2196,6 +2242,85 @@ mod engine_tests {
             start += len as i64;
         }
         result
+    }
+
+    /// Raw events from playing from the song start to sample `to`.
+    fn run_raw(plugin: &mut Drumany, to: i64) -> Vec<NoteEvent<()>> {
+        let mut sent = Vec::new();
+        for start in (0..to).step_by(BLOCK as usize) {
+            let transport = BlockTransport {
+                playing: true,
+                pos_beats: Some(start as f64 / (STEP * 4) as f64),
+                tempo: Some(TEMPO),
+                loop_range: None,
+            };
+            plugin.run_block(transport, BLOCK, &[], &mut |e| {
+                sent.push(with_timing(e, start as u32 + e.timing()))
+            });
+        }
+        sent
+    }
+
+    #[test]
+    fn a_panned_step_sends_its_pan_right_after_its_note_with_an_id_of_its_own() {
+        for synth in [false, true] {
+            let mut plugin = setup();
+            plugin.params.pattern.set_synth(synth);
+            let slot = plugin.params.pattern.slot(0);
+            slot.clear();
+            for (step, pan) in [(0, -100), (1, 0), (2, 40), (3, 100)] {
+                slot.set_step(3, step, true);
+                slot.set_step_pan(3, step, pan);
+            }
+            slot.set_ratchet(3, 2, 2);
+            // Off: its pan does nothing.
+            slot.set_step_pan(3, 5, 70);
+            let sent = run_raw(&mut plugin, STEP * 8);
+
+            let mut ids = Vec::new();
+            let mut pans = Vec::new();
+            for (i, event) in sent.iter().enumerate() {
+                let NoteEvent::NoteOn {
+                    timing,
+                    voice_id,
+                    channel,
+                    note,
+                    ..
+                } = *event
+                else {
+                    continue;
+                };
+                // Its NoteOff has the same id.
+                let off = sent[i..].iter().find_map(|e| match *e {
+                    NoteEvent::NoteOff { voice_id, .. } => Some(voice_id),
+                    _ => None,
+                });
+                assert_eq!(off, Some(voice_id));
+                match sent[i + 1] {
+                    NoteEvent::PolyPan {
+                        timing: at,
+                        voice_id: id,
+                        channel: on,
+                        note: key,
+                        pan,
+                    } => {
+                        assert_eq!((at, id, on, key), (timing, voice_id, channel, note));
+                        ids.push(id.expect("an id"));
+                        pans.push((pan * 100.0).round() as i32);
+                    }
+                    _ => {
+                        assert_eq!(voice_id, None);
+                        pans.push(0);
+                    }
+                }
+            }
+            assert_eq!(pans, [-100, 0, 40, 40, 100]);
+            ids.dedup();
+            assert_eq!(ids.len(), 4);
+            assert!(ids.iter().all(|&id| id >= PANNED_IDS));
+            let count = |f: fn(&NoteEvent<()>) -> bool| sent.iter().filter(|e| f(e)).count();
+            assert_eq!(count(|e| matches!(e, NoteEvent::PolyPan { .. })), 4);
+        }
     }
 
     #[test]
@@ -3105,6 +3230,51 @@ mod engine_tests {
     }
 
     /// Drums: every key plays the same, so a change of key cuts nothing.
+    #[test]
+    fn a_note_moved_to_a_new_key_keeps_its_pan() {
+        let mut plugin = one_row_synth();
+        let slot = plugin.params.pattern.slot(0);
+        slot.set_row_steps(NUM_ROWS - 1, 0b11);
+        for step in 0..2 {
+            slot.set_step_pan(NUM_ROWS - 1, step, 60);
+        }
+        // Step 2 goes out at the end of a block, and the new key comes at the start of the next.
+        let events = [(112, note_on(48)), (6149, note_on(50))];
+        let mut sent = Vec::new();
+        for start in (0..9000).step_by(BLOCK as usize) {
+            let input: Vec<_> = events
+                .iter()
+                .filter(|(at, _)| (start..start + BLOCK as i64).contains(at))
+                .map(|&(at, e)| with_timing(e, (at - start) as u32))
+                .collect();
+            let transport = BlockTransport {
+                playing: false,
+                pos_beats: None,
+                tempo: Some(TEMPO),
+                loop_range: None,
+            };
+            plugin.run_block(transport, BLOCK, &input, &mut |e| {
+                sent.push(with_timing(e, start as u32 + e.timing()))
+            });
+        }
+        let ons: Vec<_> = sent
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| matches!(e, NoteEvent::NoteOn { .. }))
+            .map(|(i, e)| (e.timing(), sent[i + 1]))
+            .collect();
+        assert_eq!(
+            ons.iter().map(|on| on.0).collect::<Vec<_>>(),
+            [112, 6112, 6144]
+        );
+        for (_, next) in ons {
+            assert!(
+                matches!(next, NoteEvent::PolyPan { pan, .. } if pan == 0.6),
+                "{next:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_new_key_cuts_nothing_when_the_notes_stay_the_same() {
         let mut plugin = note_mode();

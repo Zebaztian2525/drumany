@@ -18,7 +18,7 @@
 //! back the same steps, ratchets and velocities on the same rows; A–H come back with "Split across
 //! patterns" from bar 1, two bars each.
 
-use crate::export_tag::{Tag, TagRow};
+use crate::export_tag::{Pans, Tag, TagRow};
 use crate::groove::Groove;
 use crate::midi_import::gm_name;
 use crate::pattern::{Pattern, NUM_PATTERNS, NUM_ROWS, STEPS_PER_BAR};
@@ -98,6 +98,11 @@ pub struct Note {
     pub velocity: u8,
     /// MIDI channel, 0–15.
     pub channel: u8,
+    /// The row it is from, its pan (which a MIDI file can't have: see [`pans`]) and which hit of its
+    /// step it is.
+    pub row: usize,
+    pub pan: i8,
+    pub hit: u8,
 }
 
 /// Pattern `p`'s Rate (its own or the parameter's) in steps per bar.
@@ -178,6 +183,9 @@ pub fn notes(pattern: &Pattern, settings: &Settings, options: Options) -> Vec<No
                         note,
                         velocity: velocity.round().clamp(1.0, 127.0) as u8,
                         channel,
+                        row,
+                        pan: plan.pan,
+                        hit,
                     });
                 }
             }
@@ -214,6 +222,33 @@ pub fn notes(pattern: &Pattern, settings: &Settings, options: Options) -> Vec<No
     notes
 }
 
+/// The notes' pan for the label, by row and sixteenth. The sixteenth is the step the import puts
+/// the note on, so at 1/16 it all comes back; at a faster Rate the first of the notes that share a
+/// step decides. A ratchet's later hits come after every step's first: the import may put them on a
+/// step of their own (at slow Rates, or with swing baked in), and skips them otherwise.
+fn pans(notes: &[Note]) -> Pans {
+    let mut pans = Pans::new();
+    let (first, later): (Vec<&Note>, Vec<&Note>) = notes.iter().partition(|note| note.hit == 0);
+    for note in first.into_iter().chain(later) {
+        let step = note.start.round() as i64;
+        pans.entry((note.row, step)).or_insert(note.pan);
+    }
+    pans.retain(|_, pan| *pan != 0);
+    pans
+}
+
+/// Whether any note of `which` is panned: a MIDI file, or a clip dragged out, loses it.
+pub fn has_pan(params: &crate::DrumanyParams, which: Which) -> bool {
+    let options = Options {
+        which,
+        layout: Layout::Rows,
+        swing: false,
+    };
+    notes(&params.pattern, &Settings::of(params), options)
+        .iter()
+        .any(|note| note.pan != 0)
+}
+
 /// How late swing makes every odd step, in steps (as in the plugin), or 0 if it isn't baked in.
 fn swing_delay(settings: &Settings, options: Options) -> f64 {
     if options.swing {
@@ -229,7 +264,8 @@ pub fn write(pattern: &Pattern, settings: &Settings, options: Options) -> Vec<u8
     let end = ticks((bars(pattern, settings, options.which) * STEPS_PER_BAR) as f64);
     // (tick, note-offs first, channel, message)
     let mut timed: Vec<(u64, bool, u8, MidiMessage)> = Vec::new();
-    for note in notes(pattern, settings, options) {
+    let notes = notes(pattern, settings, options);
+    for note in &notes {
         let on = ticks(note.start);
         // (The length rounded on its own, so it reads back as it was set.)
         let off = (on + ticks(note.length)).max(on + 1);
@@ -258,6 +294,7 @@ pub fn write(pattern: &Pattern, settings: &Settings, options: Options) -> Vec<u8
     let mut tag = tag(pattern, options.layout);
     tag.swing = (swing_delay(settings, options) * 10_000.0).round() as u16;
     tag.gate = settings.gate.round() as u16;
+    tag.pans = pans(&notes);
     let texts = tag.texts();
     let mut track = vec![meta(0, MetaMessage::TrackName(b"Drumany"))];
     // The label that tells Drumany's import how to read the file back (see `export_tag`).
@@ -324,6 +361,7 @@ fn tag(pattern: &Pattern, layout: Layout) -> Tag {
                 }
             })
             .collect(),
+        pans: Pans::new(),
     }
 }
 
@@ -590,6 +628,68 @@ mod tests {
                     played(pattern, p, row, step),
                     "{p} row {row} step {step}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn pan_comes_back_in_drumany_and_changes_no_note() {
+        let pattern = Pattern::default();
+        busy(0, &pattern);
+        for which in [Which::Pattern(0), Which::All] {
+            for (layout, percent) in [
+                (Layout::Rows, 50.0),
+                (Layout::Rows, 66.7),
+                (Layout::Gm, 66.7),
+            ] {
+                let slot = pattern.slot(0);
+                let set = |by: i32| {
+                    for step in 0..32 {
+                        for row in 0..NUM_ROWS {
+                            slot.set_step_pan(row, step, (by * (step as i32 * 6 - 96)) as i8);
+                        }
+                    }
+                };
+                let settings = Settings {
+                    swing: percent,
+                    ..settings()
+                };
+                let options = Options {
+                    which,
+                    layout,
+                    swing: true,
+                };
+                set(0);
+                let centred = midi_import::read(&write(&pattern, &settings, options)).unwrap();
+                set(1);
+                let file = midi_import::read(&write(&pattern, &settings, options)).unwrap();
+                assert_eq!(file.hits, centred.hits);
+                let ranges = [
+                    BarRange { from: 1, count: 1 },
+                    BarRange { from: 2, count: 1 },
+                ];
+                let back = midi_import::build(&file, Mode::Auto, &ranges);
+                let mut panned = 0;
+                for (i, imported) in back.patterns.iter().enumerate() {
+                    for row in 0..NUM_ROWS {
+                        for step in 0..16 {
+                            let on = imported.steps[row] & (1 << step) != 0;
+                            // (With swing a ratchet's later hit can be on the next step.)
+                            let from = (16 * i + step) % slot.played_row_length(row, 32);
+                            let from = from - !slot.is_on(row, from) as usize * on as usize;
+                            let pan = if on { slot.step_pan(row, from) } else { 0 };
+                            assert_eq!(
+                                imported.pans[row][step], pan,
+                                "{i} {row} {step} {layout:?} {percent}"
+                            );
+                            panned += (pan != 0) as usize;
+                        }
+                    }
+                }
+                assert!(panned > 20, "{panned}");
+                // Another layout chosen by hand: no label, and all in the middle.
+                let plain = midi_import::build(&file, Mode::Bitwig, &ranges);
+                assert_eq!(plain.patterns[0].pans, SlotState::empty().pans);
             }
         }
     }

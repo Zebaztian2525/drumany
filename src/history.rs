@@ -398,13 +398,14 @@ fn describe(before: &Snapshot, after: &Snapshot) -> String {
             set(&mut same);
             only(same)
         };
-        let kinds: [Kind; 9] = [
+        let kinds: [Kind; 10] = [
             (&|s| s.length = b.length, t.undo_length),
             (&|s| s.rate = b.rate, t.undo_rate),
             (&|s| s.bars = b.bars, t.undo_bars),
             (&|s| s.in_chain = b.in_chain, t.undo_in_chain),
             (&|s| s.velocities = b.velocities, t.undo_velocity),
             (&|s| s.gates = b.gates, t.undo_gate),
+            (&|s| s.pans = b.pans, t.undo_pan),
             (&|s| s.ratchets = b.ratchets, t.undo_ratchets),
             (
                 &|s| {
@@ -420,6 +421,7 @@ fn describe(before: &Snapshot, after: &Snapshot) -> String {
                     s.row_accents = b.row_accents;
                     s.velocities = b.velocities;
                     s.gates = b.gates;
+                    s.pans = b.pans;
                     s.ratchets = b.ratchets;
                 },
                 t.undo_steps,

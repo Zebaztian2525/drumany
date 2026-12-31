@@ -18,7 +18,7 @@ use crate::midi_export::Which;
 use crate::pad_names::{self, PadsUi};
 use crate::pattern::{
     note_name, Pattern, Slot, DEFAULT_GATE, DEFAULT_NOTES, MAX_CHANNEL, MAX_GATE, MAX_NAME_CHARS,
-    MIN_GATE, NUM_ROWS, NUM_STEPS,
+    MAX_PAN, MIN_GATE, NUM_ROWS, NUM_STEPS,
 };
 use crate::pattern_bar::{self, PatternBarUi};
 use crate::pattern_library::LibraryUi;
@@ -190,6 +190,9 @@ const PIANO_WHITE: Color32 = Color32::from_rgb(0xc8, 0xc8, 0xc8);
 const PIANO_BLACK: Color32 = Color32::from_rgb(0x14, 0x14, 0x14);
 /// Note length bars in the gate lane: Bitwig's blue, as for G (and the V and G buttons).
 const GATE_BAR: Color32 = BLUE;
+/// A pan bar in the middle is this high (points), and a pan this close to the middle is the middle.
+const PAN_BAR_MIN: f32 = 3.0;
+const PAN_SNAP: i8 = 4;
 const VELOCITY_LINE_WIDTH: f32 = 2.0;
 const VELOCITY_LINE_DOT: f32 = 2.5;
 
@@ -459,10 +462,18 @@ pub(crate) fn draw_editor(
     if let Some(which) = drag {
         match crate::drag_out::start(ui.ctx(), params, which) {
             Err(error) => editor_ui.import.set_status(error),
-            Ok(()) if !params.bypass.value() => editor_ui
-                .import
-                .set_status(t().drag_out_still_plays.to_owned()),
-            Ok(()) => {}
+            Ok(()) => {
+                let pan = crate::midi_export::has_pan(params, which);
+                let text = match (params.bypass.value(), pan) {
+                    (false, false) => t().drag_out_still_plays,
+                    (false, true) => t().drag_out_no_pan_still_plays,
+                    (true, true) => t().drag_out_no_pan,
+                    (true, false) => "",
+                };
+                if !text.is_empty() {
+                    editor_ui.import.set_status(text.to_owned());
+                }
+            }
         }
     }
 
@@ -1235,7 +1246,7 @@ fn draw_grid(
 
     // The row controls the user shows (synth mode has no Acc column), left to right: each one's
     // left edge. The cells fill the space left over.
-    let mut column_x: [Option<f32>; 9] = [None; 9];
+    let mut column_x: [Option<f32>; 10] = [None; 10];
     let mut x = area.left() + name_width;
     for column in Column::ALL {
         if editor_ui.columns.is_drawn(column, synth) {
@@ -1475,6 +1486,13 @@ fn draw_grid(
                 "G",
                 t().note_length_tip,
             ),
+            (
+                LaneKind::Pan,
+                at(Column::Pan),
+                "pan-button",
+                "P",
+                t().pan_tip,
+            ),
         ] {
             let Some(x) = x else {
                 continue;
@@ -1590,6 +1608,9 @@ fn draw_grid(
             if kind == LaneKind::Gate {
                 paint_one_step_mark(ui, s, lane);
             }
+            if kind == LaneKind::Pan {
+                paint_pan_sides(ui, s, lane);
+            }
             if let Some(line) = line {
                 paint_lane_line(ui, kind, s, lane, line);
             }
@@ -1628,6 +1649,7 @@ fn column_heading(column: Column) -> &'static str {
         Column::Solo => "S",
         Column::Velocity => "V",
         Column::Gate => "G",
+        Column::Pan => "P",
         Column::Preview => "",
         Column::Note => t().note_heading,
         Column::AccentNote => t().accent_note_heading,
@@ -1637,7 +1659,7 @@ fn column_heading(column: Column) -> &'static str {
 }
 
 /// The columns as the menu left them: saved in `config.json` when they changed. A lane whose
-/// button (V or G) was hidden closes.
+/// button (V, G or P) was hidden closes.
 fn set_columns(editor_ui: &mut EditorUi, columns: Columns) {
     if columns == editor_ui.columns {
         return;
@@ -1646,6 +1668,7 @@ fn set_columns(editor_ui: &mut EditorUi, columns: Columns) {
     let button = match editor_ui.lane_kind {
         LaneKind::Velocity => Column::Velocity,
         LaneKind::Gate => Column::Gate,
+        LaneKind::Pan => Column::Pan,
     };
     if !columns.is_shown(button) {
         editor_ui.lane_row = None;
@@ -1940,11 +1963,37 @@ fn velocity_at(lane: Rect, y: f32) -> u8 {
     (fraction * 127.0).round().clamp(1.0, 127.0) as u8
 }
 
-/// Which lane is open under a row: velocity (V) or note length (G).
+/// Which lane is open under a row: velocity (V), note length (G) or pan (P).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LaneKind {
     Velocity,
     Gate,
+    Pan,
+}
+
+/// The pan lane's scale: right (100) at the top, left (−100) at the bottom.
+fn pan_height(pan: i8) -> f32 {
+    0.5 + pan as f32 / (2.0 * MAX_PAN as f32)
+}
+
+/// The pan at `y` in the pan lane `lane`. Close to the middle is the middle.
+fn pan_at(lane: Rect, y: f32) -> i8 {
+    let fraction = ((lane.bottom() - y) / lane.height()).clamp(0.0, 1.0);
+    let pan = ((2.0 * fraction - 1.0) * MAX_PAN as f32).round() as i8;
+    if pan.abs() <= PAN_SNAP {
+        0
+    } else {
+        pan
+    }
+}
+
+/// A pan as shown: "L40", "C" and "R40".
+fn pan_label(pan: i8) -> String {
+    match pan {
+        0 => "C".to_owned(),
+        ..=-1 => format!("L{}", -(pan as i32)),
+        _ => format!("R{pan}"),
+    }
 }
 
 /// The gate lane's scale: the bottom is [`MIN_GATE`] %, the top [`MAX_GATE`] %, evenly by ratio
@@ -2019,6 +2068,7 @@ fn set_from_lane(kind: LaneKind, lane: Rect, slot: &Slot, row: usize, step: usiz
     match kind {
         LaneKind::Velocity => slot.set_step_velocity(row, step, velocity_at(lane, y)),
         LaneKind::Gate => slot.set_step_gate(row, step, gate_at(lane, y)),
+        LaneKind::Pan => slot.set_step_pan(row, step, pan_at(lane, y)),
     }
 }
 
@@ -2027,6 +2077,7 @@ fn lane_label(kind: LaneKind, lane: Rect, y: f32) -> String {
     match kind {
         LaneKind::Velocity => velocity_at(lane, y).to_string(),
         LaneKind::Gate => gate_label(gate_at(lane, y)),
+        LaneKind::Pan => pan_label(pan_at(lane, y)),
     }
 }
 
@@ -2152,7 +2203,25 @@ fn paint_one_step_mark(ui: &egui::Ui, s: f32, lane: Rect) {
     );
 }
 
-/// One step's bar in the lane of `kind`: its velocity, or its note length. While it follows the
+/// The pan lane's middle line, and "R" and "L" beside its top and bottom.
+fn paint_pan_sides(ui: &egui::Ui, s: f32, lane: Rect) {
+    let color = crate::theme::DIM_TEXT;
+    let y = lane.center().y;
+    ui.painter().line_segment(
+        [Pos2::new(lane.left(), y), Pos2::new(lane.right(), y)],
+        Stroke::new(1.0 * s, color.gamma_multiply(0.5)),
+    );
+    let x = lane.left() - 4.0 * s;
+    for (y, align, text) in [
+        (lane.top(), Align2::RIGHT_TOP, "R"),
+        (lane.bottom(), Align2::RIGHT_BOTTOM, "L"),
+    ] {
+        let font = FontId::proportional(VALUE_FONT_SIZE * s);
+        ui.painter().text(Pos2::new(x, y), align, text, font, color);
+    }
+}
+
+/// One step's bar in the lane of `kind`: its velocity, its note length or (from the middle) its pan. While it follows the
 /// default (0: Velocity Normal, or 90 %), faded at that height. Double click returns it to that.
 /// Clicks and drags that set it are the lane's (see [`follow_lane_drag`]); `drawing` says what
 /// the lane's drag does, so the bar under a free drag shows its value and a straight line leaves
@@ -2173,6 +2242,7 @@ fn lane_bar(
     let id = match kind {
         LaneKind::Velocity => Id::new(("velocity", row, step)),
         LaneKind::Gate => Id::new(("gate", row, step)),
+        LaneKind::Pan => Id::new(("pan", row, step)),
     };
     let response = ui.interact(column, id, Sense::click_and_drag());
     let editing = drawing == LaneDrag::Free(step);
@@ -2180,6 +2250,7 @@ fn lane_bar(
         match kind {
             LaneKind::Velocity => slot.set_step_velocity(row, step, 0),
             LaneKind::Gate => slot.set_step_gate(row, step, 0),
+            LaneKind::Pan => slot.set_step_pan(row, step, 0),
         }
     }
 
@@ -2195,6 +2266,10 @@ fn lane_bar(
             let shown = if gate == 0 { DEFAULT_GATE } else { gate };
             (gate_height(shown), gate == 0, gate_label(shown))
         }
+        LaneKind::Pan => {
+            let pan = slot.step_pan(row, step);
+            (pan_height(pan), pan == 0, pan_label(pan))
+        }
     };
 
     let painter = ui.painter();
@@ -2208,6 +2283,7 @@ fn lane_bar(
     let mut color = match kind {
         LaneKind::Velocity => VELOCITY_BAR,
         LaneKind::Gate => GATE_BAR,
+        LaneKind::Pan => crate::theme::PAN_BAR,
     };
     if follows_global {
         color = color.gamma_multiply(FOLLOW_GLOBAL_ALPHA);
@@ -2215,11 +2291,18 @@ fn lane_bar(
     if !slot.is_on(row, step) {
         color = color.gamma_multiply(STEP_OFF_BAR_ALPHA);
     }
-    let bar_h = column.height() * height;
-    let bar = Rect::from_min_max(
-        Pos2::new(column.left(), column.bottom() - bar_h),
-        column.max,
-    );
+    let y = column.bottom() - column.height() * height;
+    let bar = if kind == LaneKind::Pan {
+        // From the middle, up or down; in the middle a thin one.
+        let middle = column.center().y;
+        let half = PAN_BAR_MIN * s / 2.0;
+        Rect::from_min_max(
+            Pos2::new(column.left(), y.min(middle - half)),
+            Pos2::new(column.right(), y.max(middle + half)),
+        )
+    } else {
+        Rect::from_min_max(Pos2::new(column.left(), y), column.max)
+    };
     painter.rect_filled(bar, radius, dim_if_outside(color, step, length));
 
     // The value while dragging: dark on the bar if the bar reaches the text, otherwise light.
@@ -3124,6 +3207,8 @@ mod tests {
         Velocity,
         /// The same with its gate lane open.
         Gate,
+        /// And with its pan lane.
+        Pan,
         /// Synth mode, at its widest scale name, with the last row's gate lane open.
         Synth,
         /// The import browser in synth mode, on a file.
@@ -3141,7 +3226,7 @@ mod tests {
         columns
     }
 
-    const EVERY_PANEL: [Shown; 16] = [
+    const EVERY_PANEL: [Shown; 17] = [
         Shown::Grid,
         Shown::Saving,
         Shown::FewColumns(false),
@@ -3150,6 +3235,7 @@ mod tests {
         Shown::SynthImport,
         Shown::Velocity,
         Shown::Gate,
+        Shown::Pan,
         Shown::Colours,
         Shown::Import(false),
         Shown::Import(true),
@@ -3197,11 +3283,14 @@ mod tests {
             | Shown::Colours
             | Shown::Velocity
             | Shown::Gate
+            | Shown::Pan
             | Shown::Synth
             | Shown::FewColumns(_) => {
                 import_ui.close_for_test();
                 // The longest status, the tip after a drag out.
-                import_ui.set_status(t().drag_out_still_plays.to_owned());
+                let texts = [t().drag_out_still_plays, t().drag_out_no_pan_still_plays];
+                let longest = texts.into_iter().max_by_key(|text| text.chars().count());
+                import_ui.set_status(longest.unwrap().to_owned());
             }
             Shown::Favorites => import_ui.open_favorites_for_test(),
             Shown::Export(exists) => {
@@ -3213,12 +3302,15 @@ mod tests {
         let import = import_ui;
         let mut editor_ui = EditorUi {
             patterns: PatternBarUi::new(&params.pattern),
-            lane_row: matches!(shown, Shown::Velocity | Shown::Gate | Shown::Synth)
-                .then_some(NUM_ROWS - 1),
-            lane_kind: if matches!(shown, Shown::Gate | Shown::Synth) {
-                LaneKind::Gate
-            } else {
-                LaneKind::Velocity
+            lane_row: matches!(
+                shown,
+                Shown::Velocity | Shown::Gate | Shown::Pan | Shown::Synth
+            )
+            .then_some(NUM_ROWS - 1),
+            lane_kind: match shown {
+                Shown::Gate | Shown::Synth => LaneKind::Gate,
+                Shown::Pan => LaneKind::Pan,
+                _ => LaneKind::Velocity,
             },
             name_edit: None,
             row_clipboard: None,
@@ -3667,6 +3759,10 @@ mod tests {
         a.set_step_gate(0, 0, 400);
         a.set_step_gate(0, 6, 150);
         a.set_step_gate(0, 10, 40);
+        // Hi-hats from side to side.
+        for (step, pan) in [(0, -80), (2, 45), (4, -45), (6, 80), (10, -60), (12, 30)] {
+            a.set_step_pan(2, step, pan);
+        }
         // Softer hi-hats off the beat.
         for step in [2, 6, 10] {
             a.set_step_velocity(2, step, 70);
@@ -3688,6 +3784,7 @@ mod tests {
             ("overview.ppm", None, ""),
             ("velocity.ppm", Some(2), ""),
             ("gate.ppm", Some(0), "gate"),
+            ("pan.ppm", Some(2), "pan"),
             ("import.ppm", None, "import"),
             ("export.ppm", None, "export"),
             ("favorites.ppm", None, "favorites"),
@@ -3712,10 +3809,10 @@ mod tests {
             let mut editor_ui = EditorUi {
                 patterns: PatternBarUi::new(pattern),
                 lane_row,
-                lane_kind: if panel == "gate" {
-                    LaneKind::Gate
-                } else {
-                    LaneKind::Velocity
+                lane_kind: match panel {
+                    "gate" => LaneKind::Gate,
+                    "pan" => LaneKind::Pan,
+                    _ => LaneKind::Velocity,
                 },
                 name_edit: None,
                 row_clipboard: None,
@@ -4084,10 +4181,25 @@ mod tests {
         assert!(file("Drumany D.mid").is_file());
         assert_eq!(ui.patterns.shown, 2, "a drag doesn't show D");
 
+        let status = |ui: &EditorUi| ui.import.chosen_for_test().1;
+        let en = i18n::t();
+        assert_eq!(status(&ui).as_deref(), Some(en.drag_out_still_plays));
+
         // The handle: A–H in one file.
         let moves = [Vec2::new(0.0, 20.0)];
         press_move_release(&ctx, &params, &mut ui, Id::new("drag-all"), &moves);
         assert_eq!(crate::drag_out::take_started(), [file("Drumany A–H.mid")]);
+        assert_eq!(status(&ui).as_deref(), Some(en.drag_out_still_plays));
+
+        // With pan on a step that plays, the status line says the clip has none.
+        let slot = params.pattern.slot(3);
+        slot.set_step_pan(0, 0, 50);
+        press_move_release(&ctx, &params, &mut ui, d, &[Vec2::new(20.0, 0.0)]);
+        assert_eq!(status(&ui).as_deref(), Some(en.drag_out_still_plays));
+        slot.set_step(0, 0, true);
+        press_move_release(&ctx, &params, &mut ui, d, &[Vec2::new(20.0, 0.0)]);
+        assert_eq!(status(&ui).as_deref(), Some(en.drag_out_no_pan_still_plays));
+        crate::drag_out::take_started();
 
         // A plain click again: only a click.
         let none = egui::Modifiers::NONE;
@@ -5185,6 +5297,91 @@ mod tests {
         i18n::set_lang(Lang::Sv);
         assert_eq!(gate_label(250), "2,5 steg");
         i18n::set_lang(Lang::En);
+    }
+
+    #[test]
+    fn pan_values_go_from_left_at_the_bottom_to_right_at_the_top() {
+        let lane = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        for pan in [-100, -40, 0, 6, 100] {
+            assert_eq!(
+                pan_at(lane, lane.bottom() - lane.height() * pan_height(pan)),
+                pan
+            );
+        }
+        // Outside the lane, and close to the middle.
+        assert_eq!(pan_at(lane, 500.0), -100);
+        assert_eq!(pan_at(lane, -500.0), 100);
+        assert_eq!((pan_at(lane, 48.5), pan_at(lane, 51.5)), (0, 0));
+        assert_eq!(
+            [-100, -7, 0, 7, 100].map(pan_label),
+            ["L100", "L7", "C", "R7", "R100"]
+        );
+    }
+
+    #[test]
+    fn p_opens_the_pan_lane_in_place_of_g_and_it_draws_lines_and_resets_like_the_others() {
+        i18n::set_lang(Lang::En);
+        for synth in [false, true] {
+            let (ctx, params, mut ui) = empty_editor();
+            params.pattern.set_synth(synth);
+            let slot = params.pattern.slot(0);
+            let none = egui::Modifiers::NONE;
+            for button in ["gate-button", "pan-button"] {
+                click(&ctx, &params, &mut ui, Id::new((button, 3)), none, none);
+                // (The lane settles a frame after it opens.)
+                frame(&ctx, &params, &mut ui, vec![], none);
+                frame(&ctx, &params, &mut ui, vec![], none);
+            }
+            assert_eq!((ui.lane_row, ui.lane_kind), (Some(3), LaneKind::Pan));
+            assert!(ctx.read_response(Id::new(("gate", 3, 0))).is_none());
+            let at = |step: usize, pan: i8| {
+                let rect = ctx
+                    .read_response(Id::new(("pan", 3, step)))
+                    .expect("pan bar drawn")
+                    .rect;
+                let y = rect.bottom() - rect.height() * pan_height(pan);
+                Pos2::new(rect.center().x, y)
+            };
+            let near = |step: usize, pan: i8| {
+                let got = slot.step_pan(3, step);
+                assert!((got - pan).abs() <= 4, "step {step}: {got}, not {pan}");
+            };
+
+            // A free drag sets each bar it passes, one Undo step.
+            let path = [at(4, -70), at(5, 50), at(6, 90)];
+            drag(&ctx, &params, &mut ui, &path, none, 1);
+            near(4, -70);
+            near(5, 50);
+            near(6, 90);
+            assert_eq!(ui.history.undo_label(), Some("Pan A"));
+            ui.history.undo(&params.pattern);
+            assert!((0..NUM_STEPS).all(|step| slot.step_pan(3, step) == 0));
+
+            // Ctrl+drag: a straight line from left to right.
+            frame(&ctx, &params, &mut ui, vec![], none);
+            let ctrl = egui::Modifiers::COMMAND;
+            let path = [at(8, -80), at(10, 80)];
+            drag(&ctx, &params, &mut ui, &path, ctrl, 4);
+            near(8, -80);
+            near(9, 0);
+            near(10, 80);
+
+            // A double-click on a bar: back to the middle.
+            for _ in 0..30 {
+                frame(&ctx, &params, &mut ui, vec![], none);
+            }
+            let bar = Id::new(("pan", 3, 10));
+            click(&ctx, &params, &mut ui, bar, none, none);
+            click(&ctx, &params, &mut ui, bar, none, none);
+            assert_eq!(slot.step_pan(3, 10), 0);
+            assert_ne!(slot.step_pan(3, 8), 0);
+
+            // P again closes it.
+            frame(&ctx, &params, &mut ui, vec![], none);
+            let button = Id::new(("pan-button", 3));
+            click(&ctx, &params, &mut ui, button, none, none);
+            assert_eq!(ui.lane_row, None);
+        }
     }
 
     #[test]

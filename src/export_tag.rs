@@ -10,19 +10,26 @@
 //! Drumany gate: 45                           (only when the Gate knob isn't at 90)
 //! Drumany row 1: note 36 accent - file 36 channel 1 name Kick
 //! Drumany row 5: note 42 accent 50 file 42 channel 3 name Snare 2
+//! Drumany-pan row 5: 1 L100 9 R40           (only rows with pan)
 //! ```
 //!
 //! All 16 rows are written; a label that doesn't have all of them is ignored. Labels from 0.1
 //! have no channel: every row is on channel 1. The swing line (from 0.9) lets the import read
 //! note lengths back exactly: a swung step is longer or shorter than a step.
+//!
+//! A MIDI file has no pan per note, so it is written here, by sixteenth from the start of the file
+//! (from 1). The lines start with "Drumany-pan", not "Drumany ", so versions up to 0.15 skip them
+//! instead of dropping the label.
 
-use crate::pattern::NUM_ROWS;
+use crate::pattern::{MAX_PAN, NUM_ROWS};
+use std::collections::BTreeMap;
 
 const PREFIX: &str = "Drumany ";
 const LAYOUT: &str = "Drumany layout: ";
 const SWING: &str = "Drumany swing: ";
 const GATE: &str = "Drumany gate: ";
 const ROW: &str = "Drumany row ";
+const PAN: &str = "Drumany-pan row ";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tag {
@@ -36,7 +43,12 @@ pub struct Tag {
     pub gate: u16,
     /// Every row, in order.
     pub rows: Vec<TagRow>,
+    /// Every hit that isn't in the middle.
+    pub pans: Pans,
 }
+
+/// (row, sixteenth from the start of the file) → pan, −100–100.
+pub type Pans = BTreeMap<(usize, i64), i8>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TagRow {
@@ -73,6 +85,19 @@ impl Tag {
                 row.name
             ));
         }
+        for row in 0..NUM_ROWS {
+            let pans: String = self
+                .pans
+                .range((row, i64::MIN)..=(row, i64::MAX))
+                .map(|(&(_, step), &pan)| {
+                    let side = if pan < 0 { 'L' } else { 'R' };
+                    format!(" {} {side}{}", step + 1, pan.unsigned_abs())
+                })
+                .collect();
+            if !pans.is_empty() {
+                texts.push(format!("{PAN}{}:{pans}", row + 1));
+            }
+        }
         texts
     }
 
@@ -83,6 +108,7 @@ impl Tag {
         let mut swing = 0;
         let mut gate = crate::pattern::DEFAULT_GATE;
         let mut rows: Vec<Option<TagRow>> = vec![None; NUM_ROWS];
+        let mut pans = Pans::new();
         for text in texts {
             if let Some(rest) = text.strip_prefix(LAYOUT) {
                 gm = match rest.trim() {
@@ -106,6 +132,8 @@ impl Tag {
                 {
                     gate = percent;
                 }
+            } else if let Some(rest) = text.strip_prefix(PAN) {
+                pans.extend(parse_pans(rest).into_iter().flatten());
             } else if let Some(rest) = text.strip_prefix(ROW) {
                 let (number, row) = parse_row(rest)?;
                 *rows.get_mut(number.checked_sub(1)?)? = Some(row);
@@ -119,8 +147,28 @@ impl Tag {
             swing,
             gate,
             rows: rows.into_iter().collect::<Option<Vec<_>>>()?,
+            pans,
         })
     }
+}
+
+/// "5: 1 L100 9 R40" → row 5's pans. What can't be read is left in the middle.
+fn parse_pans(text: &str) -> Option<Vec<((usize, i64), i8)>> {
+    let (number, rest) = text.split_once(':')?;
+    let number: usize = number.trim().parse().ok()?;
+    let row = number.checked_sub(1).filter(|&row| row < NUM_ROWS)?;
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    let pans = words.as_chunks::<2>().0.iter().filter_map(|pair| {
+        let step = pair[0].parse::<u32>().ok()?.checked_sub(1)?;
+        let sign = match pair[1].chars().next()? {
+            'L' => -1,
+            'R' => 1,
+            _ => return None,
+        };
+        let pan = pair[1][1..].parse::<u8>().ok()?.min(MAX_PAN as u8) as i8;
+        Some(((row, step as i64), sign * pan))
+    });
+    Some(pans.collect())
 }
 
 /// "3: note 38 accent - file 42 channel 2 name HH Closed" → (3, row). Without "channel N" (0.1):
@@ -185,7 +233,39 @@ mod tests {
                     },
                 })
                 .collect(),
+            pans: Pans::new(),
         }
+    }
+
+    #[test]
+    fn pans_have_lines_of_their_own_that_older_versions_skip() {
+        let panned = Tag {
+            pans: [((4, 0), -100), ((4, 8), 40), ((15, 255), 7)].into(),
+            ..tag()
+        };
+        let texts = panned.texts();
+        assert_eq!(
+            texts[texts.len() - 2..],
+            [
+                "Drumany-pan row 5: 1 L100 9 R40",
+                "Drumany-pan row 16: 256 R7"
+            ]
+        );
+        assert!(!texts[texts.len() - 1].starts_with(PREFIX));
+        assert_eq!(Tag::parse(&texts), Some(panned));
+        // Broken ones are in the middle; the rest of the label still counts.
+        let mut broken = tag().texts();
+        for text in [
+            "17: 1 L5",
+            "0: 1 L5",
+            "2: 0 L5 x R5 3 Q5 4 é 5 R",
+            "3",
+            "1: 2 R200 7",
+        ] {
+            broken.push(format!("{PAN}{text}"));
+        }
+        let read = Tag::parse(&broken).unwrap();
+        assert_eq!(read.pans, [((0, 1), 100)].into());
     }
 
     #[test]

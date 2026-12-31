@@ -382,7 +382,7 @@ pub struct Imported {
     /// Every row's note and name (shared by all patterns).
     pub notes: [u8; NUM_ROWS],
     pub names: [String; NUM_ROWS],
-    /// One per range: steps, ratchets, velocities and length (16 per bar). Accent and the
+    /// One per range: steps, ratchets, velocities, pan (a Drumany export's) and length (16 per bar). Accent and the
     /// Auto-Advance settings are unused.
     pub patterns: Vec<SlotState>,
     /// The rows that get steps, in row order.
@@ -554,6 +554,10 @@ pub fn build(file: &MidiFile, mode: Mode, ranges: &[BarRange]) -> Imported {
                         | (((ratchet - 1) as u64) << (2 * step));
                     slot.velocities[row][step] = velocity.max(old_velocity);
                     slot.gates[row][step] = gate.max(old_gate);
+                    let at = ((range.from - 1) * STEPS_PER_BAR + step) as i64;
+                    if let Some(&pan) = tag.and_then(|tag| tag.pans.get(&(row, at))) {
+                        slot.pans[row][step] = pan;
+                    }
                 }
             }
             slot

@@ -8,8 +8,8 @@ Bitwig's transport.
 
 ## Features
 
-- 16 rows × 32 steps with accents, ratchets, velocity and note length (gate) per step, all in
-  the grid; Ctrl+drag draws a straight line (a crescendo or a fade in one stroke)
+- 16 rows × 32 steps with accents, ratchets, velocity, note length (gate) and pan per step, all
+  in the grid; Ctrl+drag draws a straight line (a crescendo or a fade in one stroke)
 - A ▶ button per row to hear its sound, also while stopped
 - Choose which row controls are shown, for wider steps
 - Synth mode: the rows become the notes of a scale (root, scale, octave), shown as piano keys,

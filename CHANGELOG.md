@@ -4,6 +4,13 @@ All notable changes to Drumany are listed here.
 
 ## Unreleased
 
+- **Pan per step**: **P** on a row opens its pan lane, beside V and G. Up is right, down is left;
+  draw, Ctrl+drag for a straight line, double-click for the middle. Each hit is panned on its own
+  (as a CLAP note expression), so one still ringing stays where it was. In drum and synth mode, and
+  with Undo, Copy/Paste and saved patterns. Older projects and saved patterns open with everything
+  in the middle and play as before.
+- A MIDI file can't carry pan, so a clip dragged out or an exported file plays in the middle (the
+  status line says so). Importing the export into Drumany brings the pan back.
 - Drumany is now published for Linux only (CLAP). The code is MIT-licensed, so anyone who wants to
   is welcome to build it for other systems.
 - Resizing: Bitwig is told the window's new size at once; it was a step behind.
